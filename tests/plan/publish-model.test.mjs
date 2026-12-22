@@ -14,7 +14,7 @@ const told = (events, decision) => { const r = play(events, decision); return r 
 /** 'edit A, publish take base' as events. */
 const events = (text) => text.split(', ').map((part) => {
   const [op, a, b] = part.split(' ');
-  return a === 'take' ? { op, take: b } : { op, node: a, pick: Number(b ?? 0) };
+  return a === 'take' ? { op, take: b } : op === 'rewrite' ? { op, pick: Number(a) } : { op, node: a, pick: Number(b ?? 0) };
 });
 
 test('no sequence of events brings back what was reverted, or loses an edit or a decision without a conflict', () => {
@@ -36,7 +36,12 @@ const FOUND = {
   'a rewrite hid that the target branch had come back': 'foreign A, publishFails take base, rewrite 6, foreignRemove B, remove B, revert B 3, publish take base',
   'a closed pull request was opened again after a discard': 'edit A, publish, close, discard A, publish, reopen, merge, publish',
 };
-for (const [name, text] of Object.entries(FOUND)) test(`found by the model: ${name}`, () => assert.equal(told(events(text)), null));
+for (const [name, text] of Object.entries(FOUND)) {
+  test(`found by the model: ${name}`, () => {
+    assert.equal(inWords(events(text)), text); // read as it is written
+    assert.equal(told(events(text)), null);
+  });
+}
 
 test('one pull request after the other: publish remembers no more than a few batches', () => {
   let most = 0;
