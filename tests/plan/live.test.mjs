@@ -335,7 +335,7 @@ const EXAMPLES = {
   'gate add': ['gate', 'add', 'G'], 'gate open': ['gate', 'open', 'G'], 'gate close': ['gate', 'close', 'G'], 'repo alias': ['repo', 'alias', 'o/r'], 'repo rm': ['repo', 'rm', 'o/r'],
   'sync --apply': ['sync', '--apply'], 'sync --accept-history': ['sync', 'main', '--accept-history', 'o/r'], 'repair --keep-current': ['repair', '--keep-current', '--note', 'x'],
   'claim take': ['claim', 'take', 'A'], 'claim takeover': ['claim', 'takeover', 'A', '--note', 'x'], 'claim drop': ['claim', 'drop', 'A', '--note', 'x'], 'claim reconcile': ['claim', 'reconcile'], 'claim reset': ['claim', 'reset', '--note', 'x'],
-  'live init': ['live', 'init', '--name', 'x', '--dir', 'y', '--base', 'main'],
+  'live init': ['live', 'init', '--name', 'x', '--dir', 'y', '--base', 'main'], 'live adopt': ['live', 'adopt', '--from', 'x', '--dry-run'], publish: ['publish'], 'history --verify': ['history', '--verify'],
 };
 
 test('S2.5 every root command is refused on a live plan without the role, says what is allowed, and never how to lift it', (t) => {
@@ -473,8 +473,8 @@ test('the history names actor, fields and revisions, never text, and survives a 
 test('a flag that takes a value declares whether it names items by number, and anything not plain needs --if-node', () => {
   // A new flag has to be put into one of these two groups here as well, on purpose.
   const numbered = ['check', 'evidence', 'met', 'part', 'uncheck', 'unmet'];
-  const plain = ['accept', 'accept-history', 'actor', 'alias-map', 'as', 'base', 'blocked', 'branch', 'depends', 'dir', 'free', 'group', 'held', 'holder', 'if-graph', 'if-node', 'if-revision', 'issue', 'kind', 'made-at', 'made-from', 'max-seconds', 'name',
-    'node', 'note', 'notes', 'out', 'part-title', 'path', 'plan', 'pr', 'prs', 'reason', 'repo', 'revert-cleared', 'since', 'size', 'source-ref', 'status', 'title', 'title-covered', 'token', 'worktree'].filter((f) => f !== 'blocked');
+  const plain = ['accept', 'accept-history', 'actor', 'alias-map', 'as', 'base', 'blocked', 'branch', 'depends', 'dir', 'discard', 'free', 'from', 'group', 'held', 'holder', 'if-graph', 'if-node', 'if-revision', 'issue', 'kind', 'made-at', 'made-from', 'max-seconds', 'name',
+    'node', 'note', 'notes', 'out', 'part-title', 'path', 'plan', 'pr', 'prs', 'reason', 'repo', 'revert-cleared', 'since', 'size', 'source-ref', 'status', 'take', 'title', 'title-covered', 'token', 'worktree'].filter((f) => f !== 'blocked');
   assert.deepEqual(Object.keys(VALUE_FLAGS).sort(), [...numbered, ...plain].sort());
   for (const [flag, kind] of Object.entries(VALUE_FLAGS)) assert.equal(kind, numbered.includes(flag) ? 'number' : 'plain', flag);
 });

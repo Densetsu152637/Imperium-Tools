@@ -53,6 +53,7 @@ Every command takes `--plan <dir>`. An edit either changes the plan or changes n
 | `oversplit` | Chains of pending, non-security `pr` nodes in one group with overlapping paths, joined by direct dependencies, each with at most 2 acceptance items. Prints the `merge` command for each and changes nothing. A chain whose merge would be refused is left out. |
 | `check [--strict]` | Schema, unknown dependencies (an alias or a moved node is named), self edges, cycles (reported as a path), duplicate IDs, alias completeness (every ID a merge retired still resolves), unknown groups and gate targets, and size sanity (warnings: a `pr` node without a size, a large minor set, a done node with unchecked items). Warnings fail only with `--strict`. |
 | `live init`, `live list`, `history` | [One live plan](#one-live-plan-for-many-worktrees) and who changed what in it. |
+| `publish`, `history --verify`, `live adopt --from <folder> --dry-run` | [Bring the live plan back into a branch](#publishing-the-live-plan), find edits that went past the tool, compare another copy. |
 | `claim ...`, `update` | [Claims](#claims) and what an agent reports about its own node. |
 | `repair [--keep-current --note <why>]` | Show what an interrupted change left, or keep the files as they are and forget that change. See [interrupted changes](#interrupted-changes). |
 | `render [--out <dir>]` | Write `plan.md` (overview counts, a node table per group, the Mermaid graph, node bodies), `plan.mmd` and `plan.dot` to `<plan>/render` by default. Deterministic: no clock, sorted IDs, marked "generated, do not edit". |
@@ -213,7 +214,7 @@ plan.mjs list --plan @roadmap
 - An edit of another branch's copy of the plan is refused (exit code 6). Reading it works, with a remark. The same holds when it cannot be known what a copy is: Git gives no answer, or `live.json` is lost or in another state folder. The live folder itself then refuses edits too. A plain file copy of the live folder counts as the live plan, because it holds the history; to try something out, use a checkout of the plan.
 - **Older copies of this tool,** release 0.1.0 included, know nothing of live plans. They edit the live folder and branch copies without roles, claims or history. Do not use them on a plan that has a live copy.
 - `history [<ID>] [--actor <who>] [--since <time>]` shows who changed which fields, never the text. It is kept in the live folder and not in Git.
-- There is no command yet that brings the live plan back into a branch. Until then, use a live plan only for trials.
+- `publish` brings the live plan back into a branch; see [publishing](#publishing-the-live-plan). `history` says how many plan files are not in a published batch yet.
 
 ### Claims
 
@@ -257,6 +258,31 @@ On a live plan, only the coordinating session changes the graph and decides what
 A claim belongs to a folder, not to one agent. If you end a claim and give a node to the same folder again, an agent that still runs there goes on with the new claim. The tool cannot tell the two apart, so stop the old agent first or use a new worktree.
 
 `--branch-copy` allows an edit of a branch's own copy, for example for a trial. On a live plan every replaced value needs `--if-node`.
+
+### Publishing the live plan
+
+`publish` is for the coordinating session. It makes one commit of everything that changed, on top of the branch named with `--base` at `live init`, pushes it to `plan/<name>-batch` and opens one pull request, or updates the one that is open. Agents can go on editing meanwhile; an edit that comes too late for this batch is in the next one.
+
+```text
+plan.mjs publish --plan @roadmap --as root
+```
+
+- **What others see.** The pull request holds only plan files. Its title and text give counts and node IDs. The commit message also names the changed fields and who changed them. The files themselves hold the whole plan, so only a private repository is written without a question; for a public or an internal one, add `--allow-public`. That is asked again directly before the push. `publish` follows the address of `origin` to its end, with `pushurl`, `insteadOf` and `pushInsteadOf`, and stops unless every address is the same repository on github.com. One thing it cannot see: an entry for `github.com` in your SSH configuration (`~/.ssh/config`) with another `HostName` sends SSH addresses to that server. If you have such an entry, use an `https` address for `origin`.
+- **What it never does.** It never forces a push, and it writes no branch except `plan/<name>-batch`. If that branch ends in a commit that this tool did not make here, it stops. It merges nothing: that is up to you, with a merge commit or squashed.
+- **Changes on the target branch** are taken into the live plan, and so are reverts and deletions there, also of nodes that an earlier batch brought. If a node was changed there and in the live plan too, or was changed there after you had discarded our edit of it, `publish` changes nothing and names the nodes (exit code 5). After somebody rewrote the target branch (a forced push), it asks in the same way about every node that an earlier batch of ours touched, because contents may have come and gone unseen. Decide with `--take live=<ID,...>` or `--take base=<ID,...>`; `plan.json` and `policy.json` work as IDs here. IDs must be written exactly, as for `--discard`. It also stops, without a change, when both sides together do not pass `check`.
+- **One at a time.** A second publisher stops and says which process is at work. After a publisher was killed, the next one can start about 30 seconds later and goes on from what is there.
+- **When GitHub or the network refuses,** the live plan stays usable and the commit is kept. Run `publish` again.
+- `--no-push` makes the commit without any use of the network, and takes nothing in from the target branch. The next `publish` pushes it.
+- **The one thing a content cannot tell:** if you discard an edit that is already in our open pull request, and somebody then makes the very same change on the target branch, that looks like our pull request being merged. Your discard stands, and the next pull request shows it.
+- `publish --discard <ID> --note <why>` sets one node back to what the target branch had when it was last taken in.
+- `history --verify` names files that were changed by hand or by an older copy of this tool, and says when the history is damaged. `publish` names them too, and publishes them. `policy.json` is meant to be edited by hand, so neither names it.
+- `live adopt --from <folder> --dry-run` shows field by field where another copy differs from the live plan, for example an old branch. It changes nothing; take over what is still valid with normal edits.
+
+**Your own Git hooks run.** `publish` uses normal Git commands, so hooks of the repository or of your settings run as always: `reference-transaction`, `post-checkout` and `post-index-change` while the plan lock is held, so a slow one makes agents wait, and `pre-push` without that lock. A hook that refuses stops `publish`.
+
+With the environment variable `IMPERIUM_PLAN_OFFLINE` set, the tool never starts `gh`: `publish` then needs `--no-push`, and `sync` says that GitHub was not asked.
+
+The commits need a `user.name` and `user.email` in Git, and pull requests need the GitHub command line tool `gh`, signed in.
 
 ### What this really prevents
 

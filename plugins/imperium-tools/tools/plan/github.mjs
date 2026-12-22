@@ -54,6 +54,7 @@ export const RUN_SECONDS = 300;
 
 /** Run `gh` with an argument list, without a shell, for at most `timeout` ms. Returns its output, or the failure with whatever it printed. */
 export function runGh(args, { timeout = REQUEST_MS } = {}) {
+  if (process.env.IMPERIUM_PLAN_OFFLINE) return { ...err('gh is not started, because IMPERIUM_PLAN_OFFLINE is set'), stdout: '' };
   try {
     return ok(execFileSync('gh', args, {
       encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
@@ -68,6 +69,7 @@ const failure = (kind, error) => ({ ...err(error), kind });
 /** Turn what gh printed into one of a few causes, each with a sentence a person can act on. */
 function explain(text) {
   if (/^gh: not installed/.test(text)) return failure('no-gh', 'the GitHub command line tool gh is not installed or not on PATH');
+  if (/IMPERIUM_PLAN_OFFLINE/.test(text)) return failure('offline', 'GitHub is not asked, because IMPERIUM_PLAN_OFFLINE is set');
   if (/^gh: no answer in time/.test(text)) return failure('slow', `GitHub did not answer a request within ${REQUEST_MS / 1000} seconds`);
   if (/rate limit/i.test(text)) return failure('rate-limit', 'GitHub refused the request because of its rate limit; try again later');
   if (/could not resolve to a|HTTP 404|NOT_FOUND/i.test(text)) return failure('not-found', 'GitHub does not show this repository to the signed-in account');

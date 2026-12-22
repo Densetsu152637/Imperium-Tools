@@ -17,7 +17,8 @@ import { withLock } from './store.mjs';
 /** Exit code when a command would write to a branch's own copy of a plan that has a live one. */
 const COPY_EXIT = 6;
 const FORMAT = 1;
-const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+// The name becomes part of a branch name, so Git's rules for these apply too.
+const NAME_RE = /^(?!.*\.\.)(?!.*\.lock$)[A-Za-z0-9](?:[A-Za-z0-9._-]{0,38}[A-Za-z0-9_-])?$/;
 const CLAIM_FILE = 'plan-claim.json';
 const MARKER_FILE = 'plan-live.json';
 const registryFile = (env) => path.join(stateDir(env), 'live.json');
@@ -196,7 +197,7 @@ const sparsePattern = (inside) => `/${inside.replace(/[\\*?[\]!#]/g, '\\$&')}/`;
 /** Create and register the live copy of the plan in `source`. input: { name, dir, base } */
 export function initLive(ctx, source, { name, dir, base }) {
   if (!name || !dir || !base) return usageErr('live init needs --plan <folder>, --name <name>, --dir <new folder> and --base <branch>');
-  if (!NAME_RE.test(name)) return usageErr('--name takes 1 to 40 letters, digits, dots, dashes and underscores');
+  if (!NAME_RE.test(name)) return usageErr('--name takes 1 to 40 letters, digits, dashes, underscores and single dots, and does not end in .lock');
   if (isNetworkPath(dir)) return err(`${dir} is on another machine. File times and locks are not reliable there, so a live plan needs a local disk`);
   const target = path.resolve(dir);
   if (fs.existsSync(target)) return err(`${target} exists already; name a new folder`);

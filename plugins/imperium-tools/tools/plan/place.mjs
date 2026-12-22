@@ -1,9 +1,11 @@
 // Where a command works and in whose name: the plan it means, whether the caller may run it there, and the line it leaves in
 // the history of a live plan.
+import fs from 'node:fs';
 import path from 'node:path';
 import { appendHistory, historyLine } from './history.mjs';
 import { checkKey, locatePlan, planOfClaim, readClaimFile, refuseCopy } from './live.mjs';
-import { ok, usageErr } from './result.mjs';
+import { attempt, ok, usageErr } from './result.mjs';
+import { nodeRevision } from './revision.mjs';
 import { checkRight } from './rights.mjs';
 
 /** Which host and session this is, for claims and the history. It is a label, not a proof. */
@@ -41,6 +43,7 @@ export function findPlan({ env, cwd, flags, right, isRoot, given }) {
 export function recordEdit(ctx, command, change) {
   const who = { at: ctx.now.toISOString(), ...ctx.who, command };
   const line = change.announced ? { v: 1, ...who, nodes: [{ id: change.announced, fields: ['announcedPr'], before: null, after: null }] } : historyLine(who, change);
+  if (line.plan) line.planAfter = attempt(() => nodeRevision(fs.readFileSync(path.join(ctx.dir, 'plan.json')))).value ?? null;
   const added = appendHistory(ctx.dir, line);
   if (!added.ok) ctx.onRepair(`the edit was made, but the history could not be written: ${added.error}`);
 }
