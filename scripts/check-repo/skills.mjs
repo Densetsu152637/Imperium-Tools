@@ -16,10 +16,12 @@ const policyLines = (text) => {
   return end < 0 ? rest : rest.slice(0, end);
 };
 
+/** Windows and macOS hosts would read `skill.md` as a skill, so only the exact name is accepted. */
 export const checkSkills = (root, files) =>
   files
-    .filter((path) => pluginOf(path) && posix.basename(path) === 'SKILL.md')
+    .filter((path) => pluginOf(path) && posix.basename(path).toLowerCase() === 'skill.md')
     .flatMap((path) => {
+      if (posix.basename(path) !== 'SKILL.md') return [`${path}: skills run only when called: the file must be named SKILL.md`];
       const openai = `${posix.dirname(path)}/agents/openai.yaml`;
       const claude = frontMatter(readText(root, path)).some((line) => CLAUDE_OFF.test(line));
       const codex = existsSync(join(root, openai)) && policyLines(readText(root, openai)).some((line) => CODEX_OFF.test(line));

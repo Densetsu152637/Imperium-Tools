@@ -26,10 +26,22 @@ const resolveSource = (root, source) => {
   if (!isInside(root, target)) return { ok: false, error: 'leaves the repository' };
   if (!existsSync(target) || !statSync(target).isDirectory()) return { ok: false, error: 'does not exist' };
   const real = realpathSync(target);
-  return isInside(root, real)
-    ? { ok: true, value: relative(root, real).split(sep).join('/') }
-    : { ok: false, error: 'leaves the repository' };
+  if (!isInside(root, real)) return { ok: false, error: 'leaves the repository' };
+  // Only plugins/<name> is checked as a plugin, so nothing else may be installed.
+  const folder = relative(root, real).split(sep).join('/');
+  return /^plugins\/[^/]+$/.test(folder) ? { ok: true, value: folder } : { ok: false, error: 'is not a folder directly under plugins/' };
 };
+
+export const linkProblems = (links) =>
+  links
+    .filter((path) => path === 'plugins' || path.startsWith('plugins/'))
+    .map((path) => `${path}: nothing automatic: a link under plugins/`);
+
+/** The Codex catalogue may only offer a plugin; other policy values install it without being asked. */
+const policyProblems = (path, entries) =>
+  entries
+    .filter(({ entry }) => entry.policy?.installation !== 'AVAILABLE' || entry.policy?.authentication !== 'ON_INSTALL')
+    .map(({ entry }) => `${path}: nothing automatic: the policy of "${entry.name}" must be AVAILABLE and ON_INSTALL`);
 
 const readCatalogue = (root, { host, path, source }) => {
   const json = readJson(root, path);
@@ -44,6 +56,7 @@ const readCatalogue = (root, { host, path, source }) => {
       .map(({ entry, folder }) => `${path}: catalogue: source path of "${entry.name}" ${folder.error}`),
     ...keyProblems(path, json.value, CATALOGUE_KEYS[host].top),
     ...entries.flatMap(({ entry }) => keyProblems(path, entry, CATALOGUE_KEYS[host].entry)),
+    ...(host === 'codex' ? policyProblems(path, entries) : []),
   ];
   return { path, problems, entries };
 };

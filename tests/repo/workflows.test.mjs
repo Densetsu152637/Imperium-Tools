@@ -58,6 +58,26 @@ test('the gate needs exactly the listed jobs and always runs', () => {
   assert.match(jobBlock('gate'), /\n    if: \$\{\{ always\(\) \}\}\n/);
 });
 
+test('each job runs its check', () => {
+  const lines = (block) => runScripts(`${block}\n`).flatMap((script) => script.split('\n').map((line) => line.trim())).filter((line) => line && line !== '|');
+  assert.deepEqual(lines(jobBlock('scope')), ['node .github/ci-scope.mjs scope']);
+  assert.deepEqual(lines(jobBlock('gate')), ['node .github/ci-scope.mjs gate']);
+  assert.deepEqual(lines(jobBlock('repo')), [
+    'if [[ -n "$RELEASE_REF" ]]; then',
+    'node scripts/check-repo.mjs --release "${RELEASE_REF#release/}"',
+    'else',
+    'node scripts/check-repo.mjs',
+    'fi',
+  ]);
+  for (const command of [
+    'node scripts/check-repo.mjs --release "$VERSION"',
+    'node --test "tests/**/*.test.mjs"',
+    'node scripts/check-repo/release.mjs "$VERSION" > "$out/release-notes.md"',
+  ]) {
+    assert.ok(lines(release).includes(command), command);
+  }
+});
+
 test('the tests run on the systems the scope decides', () => {
   assert.match(jobBlock('node'), /\n      fail-fast: false\n      matrix:\n        os: \$\{\{ fromJSON\(needs\.scope\.outputs\.os\) \}\}\n/);
   assert.match(jobBlock('node'), /run: node --test "tests\/\*\*\/\*\.test\.mjs"(\n|$)/);

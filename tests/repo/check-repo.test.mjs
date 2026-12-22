@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +22,16 @@ const OPENAI = `${PLUGIN}/skills/hello/agents/openai.yaml`;
 const validFiles = () => ({
   LICENSE: 'A made-up licence.\n',
   [CLAUDE_MARKET]: { name: 'sample', owner: { name: 'Sample' }, plugins: [{ name: 'sample', source: `./${PLUGIN}` }] },
-  [CODEX_MARKET]: { name: 'sample', plugins: [{ name: 'sample', source: { source: 'local', path: `./${PLUGIN}` } }] },
+  [CODEX_MARKET]: {
+    name: 'sample',
+    plugins: [
+      {
+        name: 'sample',
+        source: { source: 'local', path: `./${PLUGIN}` },
+        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+      },
+    ],
+  },
   [CLAUDE]: { name: 'sample', version: '1.2.3' },
   [CODEX]: { name: 'sample', version: '1.2.3', skills: './skills/' },
   [`${PLUGIN}/LICENSE`]: 'A made-up licence.\n',
@@ -34,7 +43,7 @@ const validFiles = () => ({
 });
 
 /** Writes a valid repository changed by `change` (null removes a file), checks it and removes it. */
-const check = (change = {}, options) => {
+const check = (change = {}, options, prepare = () => {}) => {
   const root = mkdtempSync(join(tmpdir(), 'check-repo-'));
   try {
     for (const [path, content] of Object.entries({ ...validFiles(), ...change })) {
@@ -42,14 +51,15 @@ const check = (change = {}, options) => {
       mkdirSync(dirname(join(root, path)), { recursive: true });
       writeFileSync(join(root, path), typeof content === 'string' || Buffer.isBuffer(content) ? content : JSON.stringify(content, null, 2));
     }
+    prepare(root);
     return checkRepo(root, options);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 };
 
-const expectProblem = (change, message, options) => {
-  const result = check(change, options);
+const expectProblem = (change, message, options, prepare) => {
+  const result = check(change, options, prepare);
   assert.equal(result.ok, false, `expected a problem: ${message}`);
   assert.ok(result.error.some((line) => line.includes(message)), `no "${message}" in:\n${result.error.join('\n')}`);
   return result.error;
@@ -194,6 +204,9 @@ const secrets = () => ({
   'Anthropic key': ['sk', 'ant', 'api03', 'a1B2'.repeat(8)].join('-'),
   'OpenAI key': ['sk', 'proj', 'a1B2'.repeat(8)].join('-'),
   'AWS key': ['AKIA', 'ABCD2345'.repeat(2)].join(''),
+  'home path (encoded Windows)': ['C', '', 'Users', 'someone', 'project'].join('-'),
+  'home path (encoded Linux)': ['', 'home', 'someone', 'project'].join('-'),
+  'home path (encoded macOS)': ['', 'Users', 'someone', 'project'].join('-'),
 });
 
 test('private data: each kind is reported with file and line, and never echoed', () => {
@@ -220,12 +233,76 @@ test('private data: placeholders, allowed addresses, URLs and binary files pass'
     ['https://host.invalid', 'home', 'page'].join('/'),
     ['', 'home', '<user>', 'file'].join('/'),
     'actions/checkout@v7.0.1',
+    'tool --home-dir here, and a go-home-button',
   ].join('\n');
-  const binary = Buffer.from(`\0${secrets()['e-mail address']}`);
+  const binary = Buffer.from([0, 1, 2, 3, 0, 255]);
   assert.equal(check({ 'docs/note.md': text, 'docs/image.bin': binary }).error, undefined);
 });
 
-test('skipped folders are not read', () => {
+test('catalogues: a source that is not a folder directly under plugins/', () => {
+  const extra = { 'extra/hooks/hooks.json': '{}\n', 'plugins/sample/tools/x.txt': 'x\n' };
+  for (const source of ['./extra', './plugins', './plugins/sample/tools']) {
+    const change = {
+      ...extra,
+      ...edited(CLAUDE_MARKET, (c) => (c.plugins[0].source = source)),
+      ...edited(CODEX_MARKET, (c) => (c.plugins[0].source.path = source)),
+    };
+    for (const path of [CLAUDE_MARKET, CODEX_MARKET]) expectProblem(change, `${path}: catalogue: source path of "sample" is not a folder directly under plugins/`);
+  }
+});
+
+test('nothing automatic: a Codex policy other than on request', () => {
+  const message = `${CODEX_MARKET}: nothing automatic: the policy of "sample"`;
+  expectProblem(edited(CODEX_MARKET, (c) => (c.plugins[0].policy.installation = 'INSTALLED_BY_DEFAULT')), message);
+  expectProblem(edited(CODEX_MARKET, (c) => (c.plugins[0].policy.authentication = 'ON_USE')), message);
+  expectProblem(edited(CODEX_MARKET, (c) => delete c.plugins[0].policy), message);
+});
+
+test('skills: a case variant of SKILL.md', () => {
+  for (const name of ['skill.md', 'Skill.MD']) {
+    const path = `${PLUGIN}/skills/other/${name}`;
+    expectProblem({ [path]: '---\nname: other\n---\n' }, `${path}: skills run only when called: the file must be named SKILL.md`);
+  }
+});
+
+// A junction needs no privilege on Windows; the type is ignored elsewhere, where this is a symbolic link.
+test('nothing automatic: a link under plugins/', () => {
+  for (const link of [`${PLUGIN}/skills/linked`, 'plugins/linked']) {
+    const prepare = (root) => symlinkSync(join(root, PLUGIN, 'skills', 'hello'), join(root, link), 'junction');
+    expectProblem({}, `${link}: nothing automatic: a link under plugins/`, undefined, prepare);
+  }
+});
+
+const git = (root, ...args) => assert.equal(spawnSync('git', args, { cwd: root }).status, 0, args.join(' '));
+
+test('tracked files are read even in a skipped folder', () => {
+  const prepare = (root) => {
+    git(root, 'init', '-q');
+    git(root, 'add', '-f', 'dist/b.txt');
+  };
+  expectProblem({ 'dist/b.txt': secrets()['e-mail address'] }, 'dist/b.txt:1: private data: e-mail address', undefined, prepare);
+});
+
+// Where Git checks links out as plain files, only the index still says that this is a link.
+test('nothing automatic: a link recorded in the Git index under plugins/', () => {
+  const path = `${PLUGIN}/tools/linked`;
+  const prepare = (root) => {
+    git(root, 'init', '-q');
+    const blob = spawnSync('git', ['hash-object', '-w', path], { cwd: root, encoding: 'utf8' }).stdout.trim();
+    git(root, 'update-index', '--add', '--cacheinfo', `120000,${blob},${path}`);
+  };
+  expectProblem({ [path]: '../../..' }, `${path}: nothing automatic: a link under plugins/`, undefined, prepare);
+});
+
+test('private data: UTF-16 text is read', () => {
+  const text = `first\nsee ${secrets()['e-mail address']} here\n`;
+  const little = Buffer.from(`\uFEFF${text}`, 'utf16le');
+  for (const content of [little, Buffer.from(little).swap16()]) {
+    expectProblem({ 'docs/note.txt': content }, 'docs/note.txt:2: private data: e-mail address');
+  }
+});
+
+test('untracked files in skipped folders are not read', () => {
   const text = secrets()['e-mail address'];
   assert.equal(check({ 'node_modules/a.txt': text, 'dist/b.txt': text, '.venv/c.txt': text }).error, undefined);
 });

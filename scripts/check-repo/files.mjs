@@ -1,18 +1,44 @@
 // File listing and reading shared by the repository checks.
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const SKIPPED = new Set(['.git', 'node_modules', '.venv', '__pycache__', 'dist']);
 
-/** Repository-relative paths with `/`, of every file and symbolic link. Links are listed, never followed. */
-export const listFiles = (root, folder = '') =>
+const walk = (root, folder = '') =>
   readdirSync(join(root, folder), { withFileTypes: true })
     .filter((entry) => !SKIPPED.has(entry.name))
     .flatMap((entry) => {
       const path = folder ? `${folder}/${entry.name}` : entry.name;
-      return entry.isDirectory() ? listFiles(root, path) : [path];
-    })
-    .sort();
+      return entry.isDirectory() ? walk(root, path) : [path];
+    });
+
+/** `{ mode, path }` of every entry of the Git index, or none where `root` is not a checkout. A Git failure throws. */
+const readIndex = (root) =>
+  existsSync(join(root, '.git'))
+    ? execFileSync('git', ['ls-files', '-s', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+        .split('\0')
+        .filter(Boolean)
+        .map((record) => ({ mode: record.slice(0, 6), path: record.slice(record.indexOf('\t') + 1) }))
+    : [];
+
+const statOf = (root, path) => lstatSync(join(root, path), { throwIfNoEntry: false });
+
+/**
+ * `{ files, links }`: repository-relative paths with `/`. `files` holds every file and link on disk outside the
+ * skipped folders, and every tracked one inside them. `links` are those that are links on disk or in the index
+ * (Git may check a link out as a plain file). Links are never followed.
+ */
+export const listFiles = (root) => {
+  const index = readIndex(root);
+  const tracked = index.map(({ path }) => path).filter((path) => {
+    const stat = statOf(root, path);
+    return stat !== undefined && !stat.isDirectory();
+  });
+  const files = [...new Set([...walk(root), ...tracked])].sort();
+  const recorded = new Set(index.filter(({ mode }) => mode === '120000').map(({ path }) => path));
+  return { files, links: files.filter((path) => recorded.has(path) || statOf(root, path).isSymbolicLink()) };
+};
 
 export const readText = (root, path) => readFileSync(join(root, path), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 
