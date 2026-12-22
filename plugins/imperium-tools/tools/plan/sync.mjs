@@ -1,6 +1,8 @@
 // The commands that connect the plan with GitHub: sync, complete, accept, and the facts that `ready` uses.
 // GitHub is asked before the plan lock is taken. Without --apply no plan file changes; the facts cache always may.
+import fs from 'node:fs';
 import { complete, accept } from './accept.mjs';
+import { activeClaims } from './claims.mjs';
 import { acceptHistory, cacheDir, journalFile, openPullFiles, readFacts, refreshRepo, writeRepoFacts } from './facts.mjs';
 import { connect, RUN_SECONDS, runGh, stopsEverything } from './github.mjs';
 import { readyNodes } from './graph.mjs';
@@ -8,9 +10,10 @@ import { openJournal } from './journal.mjs';
 import { logRevision } from './ops.mjs';
 import { isListed, readPolicy } from './policy.mjs';
 import { canonicalRepo, githubRepo, nodeRepoKeys, parseRef, repoKey } from './repos.mjs';
-import { err, idCompare, ok, uniqSorted, usageErr } from './result.mjs';
+import { attempt, err, idCompare, ok, uniqSorted, usageErr } from './result.mjs';
 import { editing, reading } from './snapshot.mjs';
 import { annotate, mayRecord, nextStatus, stageOf } from './stages.mjs';
+import { planKey, stateDir, withStore } from './state.mjs';
 import { nodeFile, planPaths, planRevision, stringify } from './store.mjs';
 import { age, clean } from './text.mjs';
 import { deliveryOf, openReverts, setProblem, startable, usable } from './usable.mjs';
@@ -28,13 +31,24 @@ function planRepos({ plan, nodes }, policy) {
   return { found, unresolved: uniqSorted([...nodes.values()].flatMap((n) => nodeRepoKeys(plan, n).unresolved.map((r) => canonicalRepo(plan, r)))) };
 }
 
+/** The active claims of the plan: Map<id, claim>. Most plans have no store, and then nothing is asked. */
+function heldNodes(ctx) {
+  const any = attempt(() => fs.readdirSync(stateDir(ctx.env)).some((f) => f.endsWith('.sqlite')));
+  if (!any.ok || !any.value) return ok(new Map());
+  const key = ctx.live ? ok(ctx.live.key) : planKey(ctx.dir);
+  const claims = key.ok ? withStore(ctx.env, key.value, (db) => ok(activeClaims(db))) : ok(null);
+  return claims.ok ? ok(new Map((claims.value ?? []).map((c) => [c.node, c]))) : claims;
+}
+
 /** The cached facts and the policy for a plan state, with the owners of the pull requests worked out. */
-function known(ctx, state) {
+export function known(ctx, state) {
   const policy = readPolicy(ctx.dir, state.plan);
   if (!policy.ok) return policy;
   const repos = planRepos(state, policy.value);
-  const { facts, matches } = annotate(state, readFacts(cacheDir(ctx.env), [...repos.found.keys()]));
-  return ok({ policy: policy.value, facts, matches, repos });
+  const claims = heldNodes(ctx);
+  if (!claims.ok) return claims;
+  const { facts, matches } = annotate(state, readFacts(cacheDir(ctx.env), [...repos.found.keys()]), claims.value);
+  return ok({ policy: policy.value, facts, matches, repos, claims: claims.value });
 }
 
 /** What one repository's refresh has to cover, worked out from the plan. Only numbers leave this function for a request. */
@@ -166,7 +180,7 @@ function uncountedLines({ total, repository, author, missing, undeclared }) {
 }
 
 /** Compare plan and facts: stages, and the records and moves that `--apply` would write. Nodes of unread repositories stay as they are. */
-function compare(state, { facts, policy, matches }, fresh) {
+function compare(state, { facts, policy, matches, claims }, fresh) {
   const { plan, nodes } = state;
   const stages = [...nodes.values()].sort((a, b) => idCompare(a.id, b.id)).map((n) => {
     const m = matches.byNode.get(n.id);
@@ -176,7 +190,7 @@ function compare(state, { facts, policy, matches }, fresh) {
     const isFresh = touched.length > 0 && touched.every((key) => fresh.has(key));
     return {
       id: n.id, stage, status: n.status, next: isFresh ? nextStatus(n, stage) : null, code: verdict.code, detail: verdict.detail,
-      prs: [...m.recorded, ...m.matched].map((x) => x.ref), record: isFresh && mayRecord(n) ? m.matched.map((x) => x.ref) : [],
+      prs: [...m.recorded, ...m.matched].map((x) => x.ref), record: isFresh && mayRecord(n, claims) ? m.matched.map((x) => x.ref) : [],
       merged: m.recorded.length > 0 && m.recorded.every((x) => x.pull.state !== 'OPEN') && m.recorded.some((x) => x.pull.state === 'MERGED'),
     };
   });

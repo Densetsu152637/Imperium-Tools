@@ -19,6 +19,12 @@
 //   sync --accept-history <owner/repo> <branch>          accept a gap in the history of a base
 //   complete <ID> --prs <ref,...> | --revert-cleared <ref or sha> --note <why>   confirm the node's pull requests
 //   accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes|no [--reason <why>]   judge the merged work
+//   live init --plan <dir> --name <n> --dir <new folder> --base <branch> | live list    one live copy for everybody: @<n>
+//   claim take <ID> [--worktree <folder> --branch b --holder who] | claim takeover <ID> --note <why> | claim list [--all]
+//   claim reconcile [--held A,B] [--free C|rest] | claim reset --note <why>
+//   claim renew | claim end --pr <ref> | claim release    for the claim of the current folder
+//   update [--status s --reason r] [--note t] [--pr ref] [--evidence "2=<text>" --if-node <rev>]    about the claimed node
+//   history [<ID>] [--actor a] [--since <ISO time>]       who changed what in the live plan
 //   gate add <ID> [--title t --group g --node n]... | gate show|open|close <ID>
 //   repo show | repo alias <repository> [<name>...] | repo rm <name>...     one name per repository, for list, ready and view
 //   show <ID> | list [--status s --group g --kind k --security --repo r --holds] | ready [--repo r --holds]
@@ -27,23 +33,31 @@
 //   view --out <file.html> [--made-at <t> --made-from <revision> --force]   one interactive page; holds the plan's whole text
 //   import-md <plan.md> [--source-ref ref --alias-map <file>]   import a staged plan or ecosystem roadmap
 //
-// Exit 0 on success, 1 on an error or a failed check, 2 on a usage error, 5 on a conflict, 8 on an unclear interrupted change. No error escapes as a throw. The library is in
+// Exit 0 on success, 1 on an error or a failed check, 2 on a usage error, 4 when the claim store cannot be
+// used, 5 on a conflict, 6 for an edit of a branch's own copy of a live plan, 7 without the right to a command, 8 on an
+// unclear interrupted change. No error escapes as a throw. The library is in
 // tools/plan/; the reference is tools/plan/README.md.
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkPlan, formatFindings } from './plan/check.mjs';
+import { claimCommand, handInFor, onClaims, refuseUpdate, UPDATE_FLAGS, updateCommand } from './plan/claim-commands.mjs';
+import { activeClaim, describe } from './plan/claims.mjs';
 import { byHolds, chainRoot, holdCounts, oversplitChains } from './plan/graph.mjs';
+import { readHistory } from './plan/history.mjs';
 import { parseStagedPlan } from './plan/importmd.mjs';
 import { isMain } from './plan/is-main.mjs';
+import { initLive, readRegistry } from './plan/live.mjs';
 import { addNode, editDeps, editGate, logRevision, mergeNodes, moveToIssue, setFields, splitNode } from './plan/ops.mjs';
 import { renderPlan } from './plan/render.mjs';
 import { addRepoAliases, canonicalRepo, describeRepos, nodeRepos, removeRepoAliases, unknownReposNote } from './plan/repos.mjs';
 import { attempt, err, idCompare, ok, usageErr } from './plan/result.mjs';
+import { findPlan, hostOf, recordEdit } from './plan/place.mjs';
+import { readRole, rightOf } from './plan/rights.mjs';
 import { isEcosystemRoadmap, parseEcosystemRoadmap } from './plan/roadmap-import.mjs';
 import { graphRevision, needsNode, parseGuards } from './plan/revision.mjs';
 import { SCHEMA_VERSION } from './plan/schema.mjs';
-import { checkGuards, editing, editingNode, loadSnapshot, reading, readingLocked, readOneNode } from './plan/snapshot.mjs';
-import { cloneState, commitChanges, planPaths, planRevision, readPlanDir, saveState, sortKeys, stringify, withLock } from './plan/store.mjs';
+import { checkGuards, editing, editingNode, loadSnapshot, reading, readingLocked, readOneNode, saveAndReport } from './plan/snapshot.mjs';
+import { cloneState, commitChanges, planPaths, planRevision, readPlanDir, sortKeys, stringify, withLock } from './plan/store.mjs';
 import { acceptCommand, completeCommand, readyWithFacts, syncCommand } from './plan/sync.mjs';
 import { forgetTransaction, hasTransaction, inspectTransaction, sweepTemps } from './plan/transaction.mjs';
 import { buildModel } from './plan/view/model.mjs';
@@ -51,24 +65,34 @@ import { viewPage } from './plan/view/page.mjs';
 import { checkTarget } from './plan/view/target.mjs';
 import { VERSION } from './plan/version.mjs';
 
-const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|sync|complete|accept|gate|repo|revision|show|list|ready|oversplit|check|repair|render|view|import-md --plan <dir> [--json] [--if-node <revision>] [--if-graph <revision>] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
-const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps', 'keep-current']);
-const VALUE_FLAGS = new Set(['if-revision', 'if-node', 'if-graph', 'plan', 'title', 'group', 'kind', 'size', 'status', 'repo', 'path', 'depends', 'accept', 'notes', 'note', 'reason', 'pr', 'issue', 'check', 'uncheck', 'as', 'part', 'part-title', 'out', 'node', 'source-ref', 'alias-map', 'made-at', 'made-from', 'accept-history', 'prs', 'revert-cleared', 'met', 'unmet', 'title-covered', 'max-seconds']);
+const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|sync|complete|accept|update|claim|live|history|gate|repo|revision|show|list|ready|oversplit|check|repair|render|view|import-md --plan <dir or @name> [--json] [--if-node <revision>] [--if-graph <revision>] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
+const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps', 'keep-current', 'branch-copy', 'all']);
+/**
+ * Flags that take a value, each with what the value names. 'number' marks a flag that names a node's items by their
+ * position. Positions move when a node is split, merged or edited, so `run` refuses such a flag without --if-node, whatever
+ * the command. Everything that is not marked 'plain' is treated that way, so a new flag cannot be forgotten.
+ */
+export const VALUE_FLAGS = Object.freeze({
+  'if-revision': 'plain', 'if-node': 'plain', 'if-graph': 'plain', plan: 'plain', title: 'plain', group: 'plain',
+  kind: 'plain', size: 'plain', status: 'plain', repo: 'plain', path: 'plain', depends: 'plain', accept: 'plain',
+  notes: 'plain', note: 'plain', reason: 'plain', pr: 'plain', issue: 'plain', as: 'plain', 'part-title': 'plain',
+  out: 'plain', node: 'plain', 'source-ref': 'plain', 'alias-map': 'plain', 'made-at': 'plain', 'made-from': 'plain',
+  'accept-history': 'plain', prs: 'plain', 'revert-cleared': 'plain', 'title-covered': 'plain',
+  'max-seconds': 'plain', worktree: 'plain', branch: 'plain', holder: 'plain', token: 'plain', held: 'plain',
+  free: 'plain', name: 'plain', dir: 'plain', base: 'plain', actor: 'plain', since: 'plain',
+  check: 'number', uncheck: 'number', met: 'number', unmet: 'number', part: 'number', evidence: 'number',
+});
 
 /** Flags that only some commands know; anywhere else they are a usage error, so a slip is not silently ignored. */
 const FLAG_COMMANDS = {
-  holds: ['list', 'ready'], force: ['view', 'set'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync'], overlaps: ['sync'], 'max-seconds': ['sync'], 'keep-current': ['repair'], 'accept-history': ['sync'],
+  holds: ['list', 'ready'], force: ['view', 'set', 'claim'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync'], overlaps: ['sync'], 'max-seconds': ['sync'], 'keep-current': ['repair'],
+  worktree: ['claim'], branch: ['claim'], holder: ['claim'], token: ['claim'], held: ['claim'], free: ['claim'], all: ['claim'],
+  name: ['live'], dir: ['live'], base: ['live'], actor: ['history'], since: ['history'], evidence: ['update'], 'accept-history': ['sync'],
   prs: ['complete'], 'revert-cleared': ['complete'], met: ['accept'], unmet: ['accept'], 'title-covered': ['accept'],
 };
 
 /** Commands that change the plan, with the position of their one node ID (0: none). Only these take --if-node and --if-graph. */
-const EDITS = { add: 0, set: 1, dep: 2, merge: 0, split: 1, 'move-to-issue': 1, gate: 0, repo: 0, 'import-md': 0, sync: 0, complete: 1, accept: 1 };
-
-/**
- * Flags that name a node's items by their number. Numbers move when a node is split, merged or edited, so `run` refuses
- * these without --if-node, whatever the command. A new flag of this kind belongs here.
- */
-const NUMBERED_FLAGS = ['check', 'uncheck', 'met', 'unmet', 'part'];
+const EDITS = { add: 0, set: 1, dep: 2, merge: 0, split: 1, 'move-to-issue': 1, gate: 0, repo: 0, 'import-md': 0, sync: 0, complete: 1, accept: 1, update: 1 };
 
 /** Split argv into positionals and flags; a value flag collects every value given (always a list). */
 export function parseArgv(argv) {
@@ -79,7 +103,7 @@ export function parseArgv(argv) {
     if (!a.startsWith('--')) { pos.push(a); continue; }
     const name = a.slice(2);
     if (BOOL_FLAGS.has(name)) flags[name] = true;
-    else if (VALUE_FLAGS.has(name)) {
+    else if (Object.hasOwn(VALUE_FLAGS, name)) {
       if (i + 1 >= argv.length || /^--if-(?:revision|node|graph)(?:=|$)/.test(argv[i + 1])) return usageErr(`--${name} needs a value`);
       (flags[name] ??= []).push(argv[++i]);
     } else return usageErr(`unknown flag ${a}`);
@@ -121,7 +145,7 @@ const showNode = (n, revision) => {
   const text = [`${n.id}: ${n.title}`, `status ${n.status}${n.blockedReason ? ` (${n.blockedReason})` : ''}, group ${n.group}, kind ${n.kind}, size ${n.size ?? 'unset'}${n.security ? `, security: ${n.securityReason}` : ''}`,
     `depends on: ${n.depends.join(', ') || 'none'}`, n.aliases.length ? `aliases: ${n.aliases.join(', ')}` : '', n.repos.length ? `repos: ${n.repos.join(', ')}` : '', n.paths.length ? `paths: ${n.paths.join(', ')}` : '',
     n.prs.length ? `prs: ${n.prs.join(', ')}` : '', n.issues.length ? `issues: ${n.issues.join(', ')}` : '',
-    ...n.acceptance.map((a, i) => `  ${i + 1}. [${a.done ? 'x' : ' '}] ${a.text}${a.origin !== n.id ? ` (from ${a.origin})` : ''}${!a.done && a.unmet ? ` (unmet: ${a.unmet})` : ''}`), n.notes ? `notes: ${n.notes}` : '',
+    ...n.acceptance.map((a, i) => `  ${i + 1}. [${a.done ? 'x' : ' '}] ${a.text}${a.origin !== n.id ? ` (from ${a.origin})` : ''}${!a.done && a.unmet ? ` (unmet: ${a.unmet})` : ''}${!a.done && a.reported ? ` (reported by ${a.reported.by}: ${a.reported.text})` : ''}`), n.notes ? `notes: ${n.notes}` : '',
     `revision: ${revision}`].filter(Boolean).join('\n');
   return ok({ text, data: { ...n, nodeRevision: revision } });
 };
@@ -157,7 +181,7 @@ function repairCommand(ctx, _pos, f) {
     const before = { plan: read.value.plan, nodes: new Map() };
     const after = cloneState(before);
     logRevision(after, ctx.now, 'repair', `kept the files as they were after an interrupted change: ${note}`);
-    const saved = saveState(ctx.dir, before, after, ctx.io);
+    const saved = saveAndReport(ctx, before, after, ok({ text: '' }));
     if (!saved.ok) return saved;
     const gone = forgetTransaction(ctx.dir);
     if (!gone.ok) return gone;
@@ -195,11 +219,15 @@ const COMMANDS = {
     for (let i = 0; i < rest.length; i += 2) pairs.push([rest[i], rest[i + 1]]);
     const extra = { pr: f.pr, issue: f.issue, accept: f.accept, check: f.check, uncheck: f.uncheck, note: f.note, force: f.force };
     if (!pairs.length && !Object.values(extra).some(Boolean)) return usageErr('set needs a field and value, or --pr, --issue, --accept, --check, --uncheck or --note');
-    if (pairs.some(([k]) => k === 'notes')) {
-      const allowed = needsNode(ctx.guards, id, 'replacing the notes');
+    if (pairs.length && (ctx.live || pairs.some(([k]) => k === 'notes'))) {
+      const allowed = needsNode(ctx.guards, id, ctx.live ? 'replacing a value in a live plan' : 'replacing the notes');
       if (!allowed.ok) return allowed;
     }
-    return editingNode(ctx, id, (s) => setFields(s, id, pairs, extra));
+    const done = editingNode(ctx, id, (s) => setFields(s, id, pairs, extra));
+    if (!done.ok || !f.pr || !ctx.live) return done;
+    const ended = handInFor(ctx, id);
+    const note = !ended.ok ? ended.error : ended.value ? `this ended the claim of ${ended.value.holder}` : null;
+    return ok({ ...done.value, notes: note ? [note] : [] });
   },
   dep(ctx, [, action, id, ...deps]) {
     if (!['add', 'rm'].includes(action)) return usageErr('usage: dep add|rm <ID> <DEP>...');
@@ -218,6 +246,28 @@ const COMMANDS = {
   },
   'move-to-issue': (ctx, [, id, ref]) => editing(ctx, (s) => moveToIssue(s, id, ref, ctx.now)),
   sync: syncCommand,
+  update: updateCommand,
+  claim: claimCommand,
+  live(ctx, [, action], f) {
+    if (action === 'list') {
+      const plans = readRegistry(ctx.env);
+      if (!plans.ok) return plans;
+      const rows = Object.values(plans.value).map(({ name, plan, base }) => ({ name: `@${name}`, plan, base }));
+      return ok({ text: rows.length ? pad(rows.map(Object.values)) : 'no live plans', data: rows });
+    }
+    if (action !== 'init') return usageErr('usage: live init --plan <dir> --name <name> --dir <new folder> --base <branch> | live list');
+    const made = initLive(ctx, ctx.dir, { name: one(f, 'name'), dir: one(f, 'dir'), base: one(f, 'base') });
+    if (!made.ok) return made;
+    return ok({ text: `the live plan is @${made.value.name}, in ${made.value.plan}, from ${made.value.base} at ${made.value.commit.slice(0, 12)}. Never commit, check out or reset in that folder`, data: made.value });
+  },
+  history(ctx, [, id], f) {
+    if (!ctx.live) return err('only a live plan has a history');
+    if (f.since && Number.isNaN(Date.parse(one(f, 'since')))) return usageErr('--since needs an ISO time');
+    const read = readHistory(ctx.dir, { id, actor: one(f, 'actor'), since: f.since && new Date(one(f, 'since')).toISOString() });
+    const { lines, unreadable } = read.value;
+    const text = lines.map((l) => `${l.at}  ${l.actor}  ${l.command}  ${l.nodes.map((n) => `${n.id}: ${n.fields.join(', ')}`).join('; ')}${l.plan ? `  plan: ${l.plan.join(', ')}` : ''}`);
+    return ok({ text: text.join('\n') || 'no edits yet', data: lines, notes: unreadable ? [`${unreadable} line(s) of the history cannot be read`] : [] });
+  },
   complete: completeCommand,
   accept: acceptCommand,
   gate(ctx, [, action, id], f) {
@@ -235,7 +285,14 @@ const COMMANDS = {
   },
   show(ctx, [, id]) {
     const own = readOneNode(ctx, id);
-    return own ? showNode(own.node, own.revision) : reading(ctx, (state) => showFrom(state, id));
+    const shown = own ? showNode(own.node, own.revision) : reading(ctx, (state) => showFrom(state, id));
+    if (!shown.ok || !ctx.live) return shown;
+    const held = onClaims(ctx, (db) => ok(activeClaim(db, id) ?? null));
+    if (!held.ok) return ok({ ...shown.value, notes: [held.error] });
+    const claim = held.value && describe(held.value, ctx.now);
+    if (!claim) return shown;
+    const { worktree: _where, ...rest } = claim;
+    return ok({ text: `${shown.value.text}\nclaimed by ${claim.holder}, branch ${claim.branch} (${claim.state})${claim.announcedPr ? `, announced ${claim.announcedPr}` : ''}`, data: { ...shown.value.data, claim: rest } });
   },
   list: (ctx, _pos, f) => reading(ctx, (state) => {
     const want = (k, v) => !f[k] || f[k].includes(v);
@@ -276,6 +333,7 @@ const COMMANDS = {
   }, ({ dir }, options) => readPlanDir(dir, options)),
   repair: repairCommand,
   render: (ctx, _pos, f) => readingLocked(ctx, ({ plan, nodes }) => {
+    if (ctx.live && !f.out) return usageErr('render needs --out <folder> here, because the live plan holds only the plan itself');
     const out = path.resolve(one(f, 'out') ?? path.join(ctx.dir, 'render'));
     const files = renderPlan(plan, [...nodes.values()]);
     const saved = commitChanges(Object.entries(files).map(([name, content]) => ({ file: path.join(out, name), content })), ctx.io);
@@ -337,7 +395,7 @@ const COMMANDS = {
       const check = checkPlan({ plan: after.plan, nodes: [...after.nodes.values()], problems: [] }).filter((x) => x.level === 'error');
       if (check.length) return err(`the imported plan is not valid: ${check[0].message}; nothing was imported`);
       logRevision(after, ctx.now, 'import-md', `imported ${parsed.value.nodes.length} node(s) from ${path.basename(file)}`);
-      const saved = saveState(ctx.dir, before.value, after, ctx.io);
+      const saved = saveAndReport(ctx, before.value, after, ok({ text: '' }));
       const n = parsed.value.nodes.length;
       const summary = parsed.value.source ? {
         edges: parsed.value.nodes.reduce((total, node) => total + node.depends.length, 0),
@@ -353,7 +411,7 @@ const COMMANDS = {
  * Run one command. Returns a Result of the output text (`code` is a non-zero exit code for a failed check; `notes` are
  * remarks that main prints on stderr, so --json output keeps its shape).
  * opts: { env, now (a Date), io (fs functions for tests), lockWaitMs, github (runs gh with an argument list),
- * progress (gets lines about a running sync), clock (ms) }. The environment variables IMPERIUM_PLAN_DIR,
+ * progress (gets lines about a running sync), clock (ms), cwd }. The environment variables IMPERIUM_PLAN_DIR,
  * IMPERIUM_PLAN_NOW (an ISO time) and IMPERIUM_PLAN_LOCK_WAIT_MS set the plan directory, the clock and the lock wait.
  * The older DOCTRINE_PLAN_* names still work; the IMPERIUM_PLAN_* one wins when both are set.
  */
@@ -366,10 +424,17 @@ export function run(argv, opts = {}) {
   const cmd = pos[0];
   const known = cmd !== undefined && Object.hasOwn(COMMANDS, cmd);
   if (!known || flags.help) return usageErr(cmd && !known ? `unknown command ${cmd}\n${USAGE}` : USAGE);
+  if (cmd === 'update' && (pos.length > 2 || Object.keys(flags).some((name) => !UPDATE_FLAGS.includes(name)))) return refuseUpdate();
   const stray = Object.keys(FLAG_COMMANDS).find((name) => flags[name] && !FLAG_COMMANDS[name].includes(cmd));
   if (stray) return usageErr(`--${stray} is not supported by ${cmd}`);
-  const dir = one(flags, 'plan') ?? setting(env, 'DIR');
-  if (!dir) return usageErr('give --plan <dir> (or set IMPERIUM_PLAN_DIR)');
+  const role = readRole(cmd, flags.as);
+  if (!role.ok) return role;
+  if (flags.as) flags.as = role.value.as;
+  const cwd = opts.cwd ?? process.cwd();
+  const right = rightOf(cmd, pos[1], flags);
+  const found = findPlan({ env, cwd, flags, right, isRoot: role.value.isRoot, given: one(flags, 'plan') ?? setting(env, 'DIR') });
+  if (!found.ok) return found;
+  const place = found.value;
   const now = opts.now ?? new Date(setting(env, 'NOW') || Date.now());
   const expected = one(flags, 'if-revision');
   if (flags['if-revision'] && (flags['if-revision'].length !== 1 || !/^[0-9a-f]{64}$/.test(expected))) {
@@ -380,14 +445,22 @@ export function run(argv, opts = {}) {
   }
   const guarding = flags['if-node'] ? 'if-node' : flags['if-graph'] ? 'if-graph' : null;
   if (guarding && !(cmd in EDITS)) return usageErr(`--${guarding} is not supported by ${cmd}`);
-  const guards = parseGuards({ node: flags['if-node'], graph: flags['if-graph'] }, EDITS[cmd] ? pos[EDITS[cmd]] : undefined);
+  const target = cmd === 'update' ? place.claimed.claim.node : EDITS[cmd] ? pos[EDITS[cmd]] : undefined;
+  const guards = parseGuards({ node: flags['if-node'], graph: flags['if-graph'] }, target);
   if (!guards.ok) return guards;
   const repairs = [];
-  const ctx = { expected, guards: guards.value, onRepair: (note) => repairs.push(note), env, github: opts.github, progress: opts.progress, clock: opts.clock, dir: path.resolve(dir), now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (setting(env, 'LOCK_WAIT_MS') ? Number(setting(env, 'LOCK_WAIT_MS')) : undefined) };
+  const who = { actor: role.value.isRoot ? 'root' : 'somebody', ...hostOf(env) };
+  const ctx = {
+    expected, guards: guards.value, onRepair: (note) => repairs.push(note), env, cwd, who, live: place.live, claimed: place.claimed, github: opts.github, progress: opts.progress,
+    clock: opts.clock, dir: place.dir, now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (setting(env, 'LOCK_WAIT_MS') ? Number(setting(env, 'LOCK_WAIT_MS')) : undefined),
+  };
+  if (place.live) ctx.onSaved = (change) => recordEdit(ctx, right.name, change);
+  if (place.copyOf) repairs.push(`this is a branch's own copy; the live plan is @${place.copyOf.name} at ${place.copyOf.plan}`);
   if (['add', 'set', 'show', 'move-to-issue', 'split', 'dep', 'complete', 'accept'].includes(cmd) && !pos[1]) return usageErr(`${cmd} needs a node ID`);
-  const numbered = NUMBERED_FLAGS.find((name) => flags[name]);
-  if (numbered && EDITS[cmd]) {
-    const allowed = needsNode(ctx.guards, pos[EDITS[cmd]], `--${numbered} names items by their number, so ${cmd}`);
+  const numbered = Object.keys(flags).find((name) => Object.hasOwn(VALUE_FLAGS, name) && VALUE_FLAGS[name] !== 'plain');
+  if (numbered && target === undefined) return usageErr(`--${numbered} is not supported by ${cmd}`);
+  if (numbered) {
+    const allowed = needsNode(ctx.guards, target, `--${numbered} names items by their number, so ${cmd}`);
     if (!allowed.ok) return allowed;
   }
   if (['complete', 'accept'].includes(cmd) && pos.length > 2) return usageErr(`${cmd} takes one node ID`);
