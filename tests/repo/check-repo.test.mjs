@@ -1,0 +1,273 @@
+// The repository checks. Each test breaks a valid temporary repository in one way and expects that rule's message.
+// Strings that the private-data rule rejects are built from pieces, so that this file passes the rule itself.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { checkRepo } from '../../scripts/check-repo.mjs';
+import { specifiers } from '../../scripts/check-repo/imports.mjs';
+
+const repository = fileURLToPath(new URL('../..', import.meta.url));
+const PLUGIN = 'plugins/sample';
+const CLAUDE_MARKET = '.claude-plugin/marketplace.json';
+const CODEX_MARKET = '.agents/plugins/marketplace.json';
+const CLAUDE = `${PLUGIN}/.claude-plugin/plugin.json`;
+const CODEX = `${PLUGIN}/.codex-plugin/plugin.json`;
+const SKILL = `${PLUGIN}/skills/hello/SKILL.md`;
+const OPENAI = `${PLUGIN}/skills/hello/agents/openai.yaml`;
+
+const validFiles = () => ({
+  LICENSE: 'A made-up licence.\n',
+  [CLAUDE_MARKET]: { name: 'sample', owner: { name: 'Sample' }, plugins: [{ name: 'sample', source: `./${PLUGIN}` }] },
+  [CODEX_MARKET]: { name: 'sample', plugins: [{ name: 'sample', source: { source: 'local', path: `./${PLUGIN}` } }] },
+  [CLAUDE]: { name: 'sample', version: '1.2.3' },
+  [CODEX]: { name: 'sample', version: '1.2.3', skills: './skills/' },
+  [`${PLUGIN}/LICENSE`]: 'A made-up licence.\n',
+  [SKILL]: '---\nname: hello\ndisable-model-invocation: true\n---\nSay hello.\n',
+  [OPENAI]: 'policy:\n  allow_implicit_invocation: false\n',
+  [`${PLUGIN}/tools/main.mjs`]: "import fs from 'node:fs';\nimport { a } from './lib/a.mjs';\n",
+  [`${PLUGIN}/tools/lib/a.mjs`]: 'export const a = 1;\n',
+  'CHANGELOG-1.2.md': '# Changelog 1.2\n\n### 1.2.3\n\n#### Added\n\n- A made-up entry.\n\n### 1.2.2\n\n- Older.\n',
+});
+
+/** Writes a valid repository changed by `change` (null removes a file), checks it and removes it. */
+const check = (change = {}, options) => {
+  const root = mkdtempSync(join(tmpdir(), 'check-repo-'));
+  try {
+    for (const [path, content] of Object.entries({ ...validFiles(), ...change })) {
+      if (content === null) continue;
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), typeof content === 'string' || Buffer.isBuffer(content) ? content : JSON.stringify(content, null, 2));
+    }
+    return checkRepo(root, options);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+};
+
+const expectProblem = (change, message, options) => {
+  const result = check(change, options);
+  assert.equal(result.ok, false, `expected a problem: ${message}`);
+  assert.ok(result.error.some((line) => line.includes(message)), `no "${message}" in:\n${result.error.join('\n')}`);
+  return result.error;
+};
+
+const edited = (path, edit) => {
+  const value = structuredClone(validFiles()[path]);
+  edit(value);
+  return { [path]: value };
+};
+
+test('the valid repository has no problems, with and without a release', () => {
+  assert.equal(check().error, undefined);
+  assert.equal(check({}, { release: '1.2.3' }).error, undefined);
+});
+
+test('catalogues: different plugins', () => {
+  expectProblem(edited(CODEX_MARKET, (c) => (c.plugins = [])), 'the two catalogues list different plugins');
+});
+
+test('catalogues: a source path that is bare, outside or absent', () => {
+  for (const [source, message] of [
+    [PLUGIN, 'does not start with ./'],
+    ['./../elsewhere', 'leaves the repository'],
+    ['./plugins/absent', 'does not exist'],
+  ]) {
+    expectProblem(edited(CLAUDE_MARKET, (c) => (c.plugins[0].source = source)), message);
+  }
+});
+
+test('catalogues: missing or not JSON', () => {
+  expectProblem({ [CLAUDE_MARKET]: null }, `${CLAUDE_MARKET}: catalogue: is missing`);
+  expectProblem({ [CODEX_MARKET]: '{' }, `${CODEX_MARKET}: catalogue: is not valid JSON`);
+});
+
+test('manifests: one is lacking', () => {
+  expectProblem({ [CODEX]: null }, `${CODEX}: manifest: is missing`);
+  expectProblem({ [CLAUDE]: null }, `${CLAUDE}: manifest: is missing`);
+});
+
+test('manifests: a plugin folder in no catalogue', () => {
+  expectProblem({ 'plugins/other/LICENSE': 'A made-up licence.\n' }, 'plugins/other is missing from this catalogue');
+});
+
+test('manifests: name or version differ', () => {
+  expectProblem(edited(CODEX, (m) => (m.name = 'other')), 'the two manifests differ in name');
+  expectProblem(edited(CODEX, (m) => (m.version = '1.2.4')), 'the two manifests differ in version');
+  expectProblem(edited(CODEX, (m) => delete m.version), 'both manifests need a version');
+});
+
+test('manifests: versions differ between plugins', () => {
+  const second = {
+    'plugins/second/.claude-plugin/plugin.json': { name: 'second', version: '2.0.0' },
+    'plugins/second/.codex-plugin/plugin.json': { name: 'second', version: '2.0.0' },
+    'plugins/second/LICENSE': 'A made-up licence.\n',
+  };
+  expectProblem(second, 'versions differ between plugins');
+});
+
+test('licence: differs from the root file', () => {
+  expectProblem({ [`${PLUGIN}/LICENSE`]: 'Another licence.\n' }, 'licence: missing or different');
+});
+
+test('nothing automatic: unlisted folders and files of a plugin', () => {
+  const unlisted = ['agents/a.md', 'commands/c.md', 'hooks/hooks.json', 'monitors/m.json', 'bin/run', '.mcp.json', '.lsp.json', '.claude-plugin/hooks.json'];
+  for (const path of unlisted) {
+    expectProblem({ [`${PLUGIN}/${path}`]: '{}\n' }, `${PLUGIN}/${path}: nothing automatic: not on the allowed list`);
+  }
+});
+
+test('nothing automatic: unlisted keys in each manifest', () => {
+  for (const key of ['hooks', 'agents', 'commands', 'lspServers', 'monitors']) {
+    for (const path of [CLAUDE, CODEX]) {
+      expectProblem(edited(path, (m) => (m[key] = {})), `${path}: nothing automatic: key "${key}"`);
+    }
+  }
+  expectProblem(edited(CODEX, (m) => (m.mcpServers = {})), `${CODEX}: nothing automatic: key "mcpServers"`);
+});
+
+test('nothing automatic: unlisted keys in each catalogue, at the top, in an entry and nested', () => {
+  expectProblem(edited(CLAUDE_MARKET, (c) => (c.hooks = {})), `${CLAUDE_MARKET}: nothing automatic: key "hooks"`);
+  expectProblem(edited(CLAUDE_MARKET, (c) => (c.plugins[0].mcpServers = {})), `${CLAUDE_MARKET}: nothing automatic: key "mcpServers"`);
+  expectProblem(edited(CODEX_MARKET, (c) => (c.commands = [])), `${CODEX_MARKET}: nothing automatic: key "commands"`);
+  expectProblem(edited(CODEX_MARKET, (c) => (c.plugins[0].source.ref = 'x')), `${CODEX_MARKET}: nothing automatic: key "source.ref"`);
+});
+
+test('nothing automatic: hooks in the front matter of a skill', () => {
+  const skill = '---\ndisable-model-invocation: true\nhooks:\n  Stop: []\n---\n';
+  expectProblem({ [SKILL]: skill }, `${SKILL}: nothing automatic: hooks or monitors in the front matter`);
+});
+
+test('MCP off by default', () => {
+  expectProblem(edited(CLAUDE, (m) => (m.mcpServers = {})), 'MCP off by default');
+  assert.equal(check(edited(CLAUDE, (m) => Object.assign(m, { mcpServers: {}, defaultEnabled: false }))).error, undefined);
+});
+
+test('skills run only when called', () => {
+  expectProblem({ [SKILL]: '---\nname: hello\n---\n' }, `${SKILL}: skills run only when called`);
+  expectProblem({ [OPENAI]: null }, `${OPENAI}: skills run only when called`);
+  expectProblem({ [OPENAI]: 'policy:\n  allow_implicit_invocation: true\n' }, `${OPENAI}: skills run only when called`);
+  expectProblem({ [OPENAI]: 'other:\n  allow_implicit_invocation: false\n' }, `${OPENAI}: skills run only when called`);
+});
+
+test('imports stay inside the plugin', () => {
+  const sources = [
+    "import x from '../../../scripts/x.mjs';",
+    "export * from '../../other/x.mjs';",
+    "const x = await import('left-pad');",
+    "import 'fs';",
+    "const x = require('./%2e%2e/%2e%2e/%2e%2e/x.cjs');",
+    'const x = await import(`../../x.mjs`);',
+  ];
+  for (const source of sources) {
+    expectProblem({ [`${PLUGIN}/tools/main.mjs`]: `// first line\n${source}\n` }, `${PLUGIN}/tools/main.mjs:2: imports stay inside`);
+  }
+});
+
+test('imports: text in comments, strings, templates and regular expressions is not an import', () => {
+  const source = [
+    "// import a from 'comment'",
+    "/* from 'block' */",
+    'const b = "import c from \'string\'";',
+    "const d = /from 'regex'/.test(b);",
+    'const e = `from "template" ${b} import("tail")`;',
+    "const f = Array.from('abc');",
+    "const g = { from: 'key' };",
+    "import real from './real.mjs';",
+    'const h = `${await import("./inside.mjs")}`;',
+  ].join('\n');
+  assert.deepEqual(specifiers(source).map(({ name }) => name), ['./real.mjs', './inside.mjs']);
+});
+
+const secrets = () => ({
+  'home path (Windows)': ['C:', 'Users', 'someone', 'file.txt'].join('\\'),
+  'home path (JSON)': ['C:', 'Users', 'someone'].join('\\\\'),
+  'home path (macOS)': ['', 'Users', 'someone', 'file'].join('/'),
+  'home path (Linux)': ['', 'home', 'someone', 'file'].join('/'),
+  'home path (Git Bash)': ['', 'c', 'Users', 'someone'].join('/'),
+  'e-mail address': ['someone', 'mail.invalid'].join('@'),
+  'private key': ['-----BEGIN', 'RSA PRIVATE', 'KEY-----'].join(' '),
+  'GitHub token': ['ghp', 'a1B2'.repeat(9)].join('_'),
+  'Anthropic key': ['sk', 'ant', 'api03', 'a1B2'.repeat(8)].join('-'),
+  'OpenAI key': ['sk', 'proj', 'a1B2'.repeat(8)].join('-'),
+  'AWS key': ['AKIA', 'ABCD2345'.repeat(2)].join(''),
+});
+
+test('private data: each kind is reported with file and line, and never echoed', () => {
+  for (const [name, secret] of Object.entries(secrets())) {
+    const kind = name.replace(/ \(.*/, '');
+    const lines = expectProblem({ 'docs/note.md': `first\nsee ${secret} here\n` }, `docs/note.md:2: private data: ${kind}`);
+    assert.ok(!lines.join('\n').includes(secret), `${name} was echoed`);
+    assert.ok(!lines.join('\n').includes('someone'), `${name} was partly echoed`);
+  }
+});
+
+test('private data: another rule quoting such a value redacts it', () => {
+  const path = secrets()['home path (Linux)'];
+  const lines = expectProblem({ [`${PLUGIN}/tools/main.mjs`]: `import '${path}';\n` }, 'imports stay inside: "<redacted>');
+  assert.ok(!lines.join('\n').includes('someone'));
+});
+
+test('private data: placeholders, allowed addresses, URLs and binary files pass', () => {
+  const at = (local, domain) => [local, domain].join('@');
+  const text = [
+    at('12+name', 'users.noreply.github.com'),
+    at('noreply', 'anthropic.com'),
+    at('someone', 'example.org'),
+    ['https://host.invalid', 'home', 'page'].join('/'),
+    ['', 'home', '<user>', 'file'].join('/'),
+    'actions/checkout@v7.0.1',
+  ].join('\n');
+  const binary = Buffer.from(`\0${secrets()['e-mail address']}`);
+  assert.equal(check({ 'docs/note.md': text, 'docs/image.bin': binary }).error, undefined);
+});
+
+test('skipped folders are not read', () => {
+  const text = secrets()['e-mail address'];
+  assert.equal(check({ 'node_modules/a.txt': text, 'dist/b.txt': text, '.venv/c.txt': text }).error, undefined);
+});
+
+test('release: malformed version, other version, no heading', () => {
+  expectProblem({}, 'the version is not of the form x.y.z', { release: '1.2' });
+  expectProblem({}, `${CLAUDE}: release: the version differs from 1.2.4`, { release: '1.2.4' });
+  expectProblem({ 'CHANGELOG-1.2.md': null }, 'has no "### 1.2.3" heading', { release: '1.2.3' });
+  expectProblem({ 'CHANGELOG-1.2.md': '## 1.2.3\n\n- An entry.\n' }, 'has no "### 1.2.3" heading', { release: '1.2.3' });
+});
+
+test('release: an empty block', () => {
+  const changelog = '# Changelog 1.2\n\n### 1.2.3\n\n#### Added\n\n### 1.2.2\n\n- Older.\n';
+  expectProblem({ 'CHANGELOG-1.2.md': changelog }, "the version's block is empty", { release: '1.2.3' });
+});
+
+test('release: a block that says it is unreleased', () => {
+  const changelog = '### 1.2.3 (unreleased)\n\n- An entry.\n';
+  expectProblem({ 'CHANGELOG-1.2.md': changelog }, 'says "(unreleased)"', { release: '1.2.3' });
+});
+
+test('release notes are the version block and nothing after it', () => {
+  const root = mkdtempSync(join(tmpdir(), 'release-notes-'));
+  try {
+    for (const path of ['scripts/check-repo/release.mjs', 'scripts/check-repo/files.mjs']) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), readFileSync(join(repository, path)));
+    }
+    writeFileSync(join(root, 'CHANGELOG-1.2.md'), validFiles()['CHANGELOG-1.2.md']);
+    const notes = (version) => spawnSync(process.execPath, [join(root, 'scripts/check-repo/release.mjs'), version], { encoding: 'utf8' });
+    assert.equal(notes('1.2.3').stdout, '### 1.2.3\n\n#### Added\n\n- A made-up entry.\n');
+    assert.equal(notes('1.2.9').status, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the command line: clean is 0, wrong usage is 2, problems are 1', () => {
+  const run = (...args) => spawnSync(process.execPath, [join(repository, 'scripts/check-repo.mjs'), ...args], { encoding: 'utf8' });
+  assert.equal(run().status, 0, run().stdout);
+  for (const args of [['--nope'], ['--release'], ['--release', '0.1.0', 'more']]) assert.equal(run(...args).status, 2, args.join(' '));
+  const bad = run('--release', '9.9.9');
+  assert.equal(bad.status, 1);
+  assert.ok(bad.stdout.trim().split('\n').length >= 2);
+});
