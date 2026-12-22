@@ -94,7 +94,7 @@ export function makePublishWorld(t, nodes) {
       const tree = git(w.remote, 'merge-tree', '--write-tree', 'main', BRANCH);
       git(w.remote, 'update-ref', 'refs/heads/main', git(w.remote, 'commit-tree', tree, '-p', 'main', '-m', 'squashed'));
       if (!keepBranch) git(w.remote, 'update-ref', '-d', `refs/heads/${BRANCH}`);
-      w.setGh({ pulls: w.gh().pulls.map((p) => ({ ...p, state: 'merged' })) });
+      w.setGh({ pulls: w.gh().pulls.map((p) => (p.state === 'open' ? { ...p, state: 'merged' } : p)) });
     },
     editUp: (id, fields) => w.upstream((dir) => {
       const file = path.join(dir, 'nodes', `${id.toLowerCase()}.json`);

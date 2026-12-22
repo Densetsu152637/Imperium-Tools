@@ -8,7 +8,7 @@
 import { arrivable, decide, differing, stillNeeded } from '../../plugins/imperium-tools/tools/plan/merge3.mjs';
 
 export const NODES = ['A', 'B', 'C'];
-const OPS = ['edit', 'edit', 'edit', 'remove', 'publish', 'publish', 'publish', 'publishFails', 'publishRace', 'publishLate', 'noPush', 'fetch', 'merge', 'merge', 'deleteBranch', 'close', 'reopen', 'foreign', 'foreign', 'revert', 'revert', 'foreignRemove', 'discard', 'discard', 'cherryPick', 'editBack', 'rewrite'];
+const OPS = ['edit', 'edit', 'edit', 'remove', 'publish', 'publish', 'publish', 'publishFails', 'publishRace', 'publishLate', 'noPush', 'fetch', 'merge', 'merge', 'deleteBranch', 'close', 'reopen', 'foreign', 'foreign', 'revert', 'revert', 'foreignRemove', 'discard', 'discard', 'cherryPick', 'editBack', 'rewrite', 'reopenOlder', 'publishKilled'];
 
 /** A sequence of events from a seed. Each event is data, so a sequence can be shortened and written down. */
 export function sequence(seed, length = 14) {
@@ -27,10 +27,13 @@ export function play(events, decision = decide, watch = () => {}) {
   const first = { files: new Map(NODES.map((n) => [n, `${n}0`])), time: 0, isOurs: false, up: null };
   let main = [first];
   let [head, pull, next] = [first, null, 1]; // pull: { state, tip: batch }
+  let pulls = 0;
+  let older = []; // closed pull requests from before that one
   // As publish keeps them, oldest first: the batches that may still arrive. `all` is the same without the
   // clean-up. branch is the batch that ends our branch on origin, or null when the branch is gone.
   let [branch, kept, all] = [null, [], []];
-  const pushed = []; // every batch that was on origin
+  // Every batch that was on origin, or whose push was cut off, so that nobody can know.
+  const begun = [];
   // Contents that the live plan had before root changed, removed or discarded them, or took the other side instead.
   const left = new Map(NODES.map((n) => [n, new Set()]));
   const leave = (n) => left.get(n).add(live.get(n).value);
@@ -52,7 +55,7 @@ export function play(events, decision = decide, watch = () => {}) {
     const isBack = news.some((n) => main.some((c) => c.files.get(n) === files.get(n)));
     // What our branch is about to bring, and has not brought yet, counts as ours whoever puts it there: a content does not say
     // who wrote it. This is the one case in which root's choice stands against somebody else's identical change.
-    const isFromBranch = isOurs || news.some((n) => pushed.some((b) => b.changed.has(n) && b.changed.get(n) === files.get(n) && !(valuesOf(b.parent, main.at(-1)).get(n) ?? []).includes(files.get(n))));
+    const isFromBranch = isOurs || news.some((n) => begun.some((b) => b.changed.has(n) && b.changed.get(n) === files.get(n) && !(valuesOf(b.parent, main.at(-1)).get(n) ?? []).includes(files.get(n))));
     if (news.length) main.push({ files, time, isOurs: isOurs && !isBack, isRestored, isFromBranch, up: main.at(-1) });
   };
   /** Merge the pull request as Git would: only if the target branch left alone what it changes. */
@@ -66,7 +69,7 @@ export function play(events, decision = decide, watch = () => {}) {
     commit((f) => { for (const n of news) if (files.has(n)) f.set(n, files.get(n)); else f.delete(n); }, time, under === parent, pull.isRestored || under !== parent);
     pull = { ...pull, state: 'merged' };
   };
-  const mayArrive = (tip, batches) => arrivable({ batches, tip, isBegun: (b) => pushed.includes(b) });
+  const mayArrive = (tip, batches) => arrivable({ batches, tip, isBegun: (b) => begun.includes(b) });
   /** Everything the decision gets, if publish ran now with these batches. */
   const sidesNow = (tip, list) => {
     const target = main.at(-1);
@@ -77,10 +80,10 @@ export function play(events, decision = decide, watch = () => {}) {
   const inShort = (r) => JSON.stringify([[...r.merged].sort(), r.conflicts, r.takenIn]);
   const contents = () => new Map([...live].filter(([, l]) => l.value !== undefined).map(([n, l]) => [n, l.value]));
 
-  function publish({ take }, time, { isPushed = true, isLocal = false, mergesFirst = false, mergesLate = false }) {
+  function publish({ take }, time, { isPushed = true, isLocal = false, mergesFirst = false, mergesLate = false, killedAt = null }) {
     const tip = branch;
     if (isLocal) return makeBatch(contents(), head, {});
-    if (tip && !kept.includes(tip)) return 'publish does not know the end of its own branch';
+    if (tip && !kept.includes(tip)) return null; // publish refuses, and nothing changes
     if (mergesFirst) merge(time - 0.5);
     const target = main.at(-1);
     const sides = sidesNow(tip, kept);
@@ -118,23 +121,25 @@ export function play(events, decision = decide, watch = () => {}) {
         live.set(n, { value: m, by: 'main', time });
       }
     }
+    if (killedAt === 0) return null; // the files are written, and HEAD has not moved
     // What publish does with the answer: it forgets what it no longer needs, and makes a new batch if anything is left.
-    const needed = (list) => { const may = sidesNow(tip, list); return stillNeeded(may).map((i) => may.batches[i].batch); };
-    if (tip) [kept, all] = [[tip], [tip]];
-    else if (target !== head) [kept, all] = [needed(kept), sides.isRewritten ? needed(all) : all.filter((b) => pushed.includes(b))];
+    const needed = (list) => { const may = sidesNow(tip, list); return stillNeeded({ ...may, tip: may.batches.findIndex((b) => b.batch === tip) }).map((i) => may.batches[i].batch); };
+    [kept, all] = target === head ? [mayArrive(tip, kept), mayArrive(tip, all)] : [needed(kept), sides.isRewritten ? needed(all) : mayArrive(tip, all)];
     if (sides.isRewritten) kept.concat(all).forEach((b) => { b.isUncertain = true; }); // what of it had arrived cannot be read any more
     head = target;
     if (mergesLate) merge(time + 0.5);
-    return makeBatch(r.merged, target, { isPushed, isStale: pull?.state === 'open' && differing(pull.tip.files, r.merged).length > 0 });
+    return makeBatch(r.merged, target, { isPushed: isPushed && killedAt === null, killedAt, isStale: pull?.state === 'open' && differing(pull.tip.files, r.merged).length > 0 });
   }
 
-  function makeBatch(files, parent, { isPushed = false, isStale = false }) {
+  function makeBatch(files, parent, { isPushed = false, isStale = false, killedAt = null }) {
     const changed = new Map(differing(parent.files, files).map((n) => [n, files.get(n)]));
     if (changed.size === 0 && !isStale) return null;
     const batch = { changed, files, parent };
     kept.push(batch);
     all.push(batch);
-    if (isPushed) { branch = batch; pushed.push(batch); pull = { state: 'open', tip: batch }; }
+    if (isPushed || killedAt >= 2) begun.push(batch); // killed at 1: before the push, at 2: while it had not arrived
+    if (killedAt === 3) { branch = batch; if (pull?.state === 'open') pull = { ...pull, tip: batch }; } // before the pull request was written
+    if (isPushed) { branch = batch; if (pull?.state === 'closed') older.push(pull); pull = pull?.state === 'open' ? { ...pull, tip: batch } : { id: (pulls += 1), state: 'open', tip: batch }; }
     return null;
   }
 
@@ -148,11 +153,20 @@ export function play(events, decision = decide, watch = () => {}) {
     publishFails: (e, time) => publish(e, time, { isPushed: false }), // everything but the push
     publishRace: (e, time) => publish(e, time, { mergesFirst: true }), // merged after the look at our branch
     publishLate: (e, time) => publish(e, time, { mergesLate: true }), // merged between the comparison and the push
+    publishKilled: (e, time) => publish(e, time, { killedAt: e.pick % 4 }),
     noPush: (e, time) => publish(e, time, { isLocal: true }),
     fetch: () => {}, // changes only what this repository knows of the target branch, and that must not matter
     merge: (_, time) => merge(time),
     close: () => { if (pull?.state === 'open') pull = { ...pull, state: 'closed' }; },
-    reopen: () => { if (pull?.state === 'closed') { pull = { ...pull, state: 'open', isRestored: branch === null }; branch = pull.tip; } }, // GitHub can bring a deleted branch back
+    reopen: () => { if (pull?.state === 'closed') { pull = { ...pull, state: 'open', isRestored: branch === null, tip: branch ?? pull.tip }; branch = pull.tip; } }, // GitHub can bring a deleted branch back
+    // A closed pull request from before the last one. GitHub allows that only while the branch is gone, and brings it back.
+    reopenOlder: ({ pick }) => {
+      if (branch !== null || pull?.state === 'open' || older.length === 0) return;
+      const again = older[pick % older.length];
+      older = [...older.filter((p) => p !== again), ...(pull.state === 'closed' ? [pull] : [])];
+      pull = { ...again, state: 'open', isRestored: true };
+      branch = again.tip;
+    },
     deleteBranch: () => { if (pull && pull.state !== 'open') branch = null; },
     foreign: ({ node }, time) => { commit((f) => f.set(node, `${node}x${next}`), time); next += 1; },
     foreignRemove: ({ node }, time) => commit((f) => f.delete(node), time),
@@ -162,9 +176,12 @@ export function play(events, decision = decide, watch = () => {}) {
       if (earlier.length) commit((f) => f.set(node, earlier[Math.max(0, earlier.length - 1 - (pick % earlier.length))]), time);
     },
     // Somebody rewrites the target branch: the last commits become one, or go away.
-    rewrite: ({ pick }) => {
+    // If a publisher was killed after it had taken something in and before HEAD moved, the rewrite can take away where that
+    // came from. From then on nothing tells it from an edit.
+    rewrite: ({ pick }, time) => {
       const under = main.at(-2 - (pick % 3));
       if (!under) return;
+      for (const [n, l] of live) if (l.by === 'main' && l.value !== head.files.get(n)) live.set(n, { ...l, by: 'edit', time });
       const { files, time: when } = main.at(-1); // putting commits together is no new decision about their contents
       main = lineOf(under);
       if (pick < 4 && differing(files, under.files).length) main.push({ files, time: when, isOurs: false, isRestored: true, isFromBranch: true, up: under });
@@ -175,8 +192,10 @@ export function play(events, decision = decide, watch = () => {}) {
   for (const [at, event] of events.entries()) {
     const message = doing[event.op](event, at + 1);
     if (message) return { at, event, message };
-    if (inShort(decide(sidesNow(branch, kept))) !== inShort(decide(sidesNow(branch, all)))) return { at, event, message: 'the clean-up changes the next decision' };
-    watch(event, { live: contents(), main: main.at(-1).files, kept: kept.length });
+    // Where publish has forgotten the commit at the end of our branch, it refuses instead of deciding.
+    const isRefused = branch !== null && !kept.includes(branch);
+    if (!isRefused && inShort(decide(sidesNow(branch, kept))) !== inShort(decide(sidesNow(branch, all)))) return { at, event, message: 'the clean-up changes the next decision' };
+    watch(event, { live: contents(), main: main.at(-1).files, kept: kept.length, pull: pull && { id: pull.id, state: pull.state } });
   }
   return null;
 }
@@ -192,4 +211,4 @@ export function shorten(events, decision = decide) {
   }
   return short;
 }
-export const inWords = (events) => events.map((e) => [e.op, ...(['publish', 'publishFails', 'publishRace', 'publishLate', 'noPush'].includes(e.op) ? (e.take ? [`take ${e.take}`] : []) : ['merge', 'close', 'reopen', 'fetch', 'deleteBranch'].includes(e.op) ? [] : e.op === 'rewrite' ? [e.pick] : [e.node, ...(['revert', 'editBack'].includes(e.op) ? [e.pick] : [])])].join(' ')).join(', ');
+export const inWords = (events) => events.map((e) => [e.op, ...(e.op === 'publishKilled' ? [e.pick, ...(e.take ? [`take ${e.take}`] : [])] : ['publish', 'publishFails', 'publishRace', 'publishLate', 'noPush'].includes(e.op) ? (e.take ? [`take ${e.take}`] : []) : ['merge', 'close', 'reopen', 'fetch', 'deleteBranch'].includes(e.op) ? [] : ['rewrite', 'reopenOlder'].includes(e.op) ? [e.pick] : [e.node, ...(['revert', 'editBack'].includes(e.op) ? [e.pick] : [])])].join(' ')).join(', ');

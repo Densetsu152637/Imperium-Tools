@@ -14,9 +14,13 @@
  * `old`. If somebody puts such a content back later, that is a change of theirs and not our work coming back.
  */
 function outstanding(batches) {
-  const hasArrived = (name, i) => batches.some((b, k) => k >= i && b.changed.has(name) && b.since?.get(name)?.includes(b.changed.get(name)));
-  return batches.map(({ changed }, i) => new Map([...changed].filter(([name]) => !hasArrived(name, i))));
+  const settledUpTo = lastArrivals(batches);
+  return batches.map(({ changed }, i) => new Map([...changed].filter(([name]) => !(settledUpTo.get(name) >= i))));
 }
+
+/** File name -> the number of the last batch whose content of that file has arrived. It settles all batches before it. */
+const lastArrivals = (batches) => new Map(batches.flatMap((b, i) => [...b.changed.keys()].filter((name) => hasArrived(b, name)).map((name) => [name, i])));
+const hasArrived = ({ changed, since }, name) => Boolean(since?.get(name)?.includes(changed.get(name)));
 
 /**
  * Is everything that happened to a file on the target branch our own work coming back? Then its contents are those of our
@@ -71,34 +75,31 @@ export function decide({ old, live, base, mainline = new Map(), batches = [], ta
 }
 
 /**
- * Of the batches that are still kept, oldest first, those that may have arrived since the last comparison: only what was
- * pushed. tip is the batch at the end of our branch on origin, or null when the branch is gone; nothing after it was pushed.
- * isBegun(batch) tells whether a push of it was begun and not clearly refused.
+ * Of the batches that are still kept, those that may have arrived: all that were pushed. tip is the batch at the end of our
+ * branch on origin, or null when the branch is gone; isBegun(batch) tells whether a push of it was begun and not clearly
+ * refused. A batch after tip counts too: tip is an older one again when somebody reopens a closed pull request.
  */
-export function arrivable({ batches, tip, isBegun }) {
-  const begun = batches.filter((b) => b === tip || isBegun(b));
-  return tip === null ? begun : begun.slice(0, begun.indexOf(tip) + 1);
-}
+export const arrivable = ({ batches, tip, isBegun }) => batches.filter((b) => b === tip || isBegun(b));
 
 /**
  * After a comparison: the numbers of the batches that are still needed. A batch goes when everything it claims has arrived and
  * the claims of the others stay as they are without it, so no later decision can come out differently. The last one always
- * stays, because our branch may come back with it. After a rewrite of the target branch only the last one can still arrive.
+ * stays, because our branch may come back with it, and so does the one with the number `tip`. isRewritten: what the new line
+ * of the target branch shows is no proof that something arrived.
  */
-export function stillNeeded({ batches, mainline = new Map(), isRewritten = false }) {
-  const last = batches.length - 1;
-  if (isRewritten || last < 1) return last < 0 ? [] : [last];
-  const names = [...mainline.keys()];
+export function stillNeeded({ batches, mainline = new Map(), isRewritten = false, tip = -1 }) {
+  const names = isRewritten ? [] : [...mainline.keys()];
   const now = batches.map((b) => ({ ...b, since: b.since && new Map([...b.since, ...names.map((name) => [name, [...(b.since.get(name) ?? []), ...mainline.get(name)]])]) }));
   const claims = outstanding(now);
-  let kept = now.map((_, i) => i);
-  for (let i = 0; i < last; i += 1) {
-    if (claims[i].size > 0) continue;
-    const rest = kept.filter((k) => k !== i);
-    // Without a batch the others can only claim more, never less, so their number tells.
-    if (outstanding(rest.map((k) => now[k])).every((claim, at) => claim.size === claims[rest[at]].size)) kept = rest;
-  }
-  return kept;
+  const settledUpTo = lastArrivals(now);
+  const needsWitness = new Set(); // files of kept batches that only a later batch shows as settled
+  return now.flatMap((batch, i) => {
+    const names = [...batch.changed.keys()];
+    const isWitness = names.some((name) => settledUpTo.get(name) === i && needsWitness.has(name));
+    if (i < now.length - 1 && i !== tip && claims[i].size === 0 && !isWitness) return [];
+    for (const name of names) if (hasArrived(batch, name)) needsWitness.delete(name); else needsWitness.add(name);
+    return [i];
+  });
 }
 
 /** Names whose content differs between two sides. */

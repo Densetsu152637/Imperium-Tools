@@ -14,7 +14,7 @@ const told = (events, decision) => { const r = play(events, decision); return r 
 /** 'edit A, publish take base' as events. */
 const events = (text) => text.split(', ').map((part) => {
   const [op, a, b] = part.split(' ');
-  return a === 'take' ? { op, take: b } : op === 'rewrite' ? { op, pick: Number(a) } : { op, node: a, pick: Number(b ?? 0) };
+  return a === 'take' ? { op, take: b } : ['rewrite', 'reopenOlder'].includes(op) ? { op, pick: Number(a) } : { op, node: a, pick: Number(b ?? 0) };
 });
 
 test('no sequence of events brings back what was reverted, or loses an edit or a decision without a conflict', () => {
@@ -44,11 +44,28 @@ for (const [name, text] of Object.entries(FOUND)) {
   });
 }
 
+// An older, closed pull request that somebody opens again.
+const OLDER = {
+  'its batch was forgotten, and it was merged before the next publish': 'edit A, publish, close, discard A, edit B, publish, publish, merge, deleteBranch, reopenOlder 0, merge, deleteBranch, publish',
+  'the batch after it was merged, but counts as never pushed': 'edit A, publish, close, edit A, publish, discard A, merge, deleteBranch, reopenOlder 0, publish',
+};
+for (const [name, text] of Object.entries(OLDER)) {
+  test(`an older pull request comes back: ${name}`, () => {
+    assert.equal(inWords(events(text)), text);
+    assert.equal(told(events(text)), null);
+  });
+}
+
 test('one pull request after the other: publish remembers no more than a few batches', () => {
   let most = 0;
-  const cycle = 'edit A, remove B, publish, discard B, edit C, publish, merge, deleteBranch, edit A, noPush, publish, close, deleteBranch, discard A';
-  assert.equal(play(Array.from({ length: 50 }, () => events(cycle)).flat(), undefined, (_, { kept }) => { most = Math.max(most, kept); }), null);
-  assert.ok(most <= 5, `${most} batches`);
+  const most50 = (cycle) => {
+    most = 0;
+    assert.equal(play(Array.from({ length: 50 }, () => events(cycle)).flat(), undefined, (_, { kept }) => { most = Math.max(most, kept); }), null);
+    return most;
+  };
+  assert.ok(most50('edit A, publish, edit B, edit A, publish, foreign C, publish, merge, deleteBranch, edit A, noPush, publishFails, publish, merge, publish') <= 7, `${most} batches`);
+  // What was published and then thrown away may still arrive one day: at most one batch for each time.
+  assert.ok(most50('edit A, publish, close, deleteBranch, discard A, edit B, publish, merge, deleteBranch') <= 53, `${most} batches`);
 });
 
 test('the model notices decisions that break a promise', () => {
@@ -75,8 +92,11 @@ function doIt(w, { op, node, pick, take }, seen) {
     w.publish([...args, '--take', `${take}=${r.data.ids.join(',')}`], more);
   };
   const hook = path.join(w.remote, 'hooks', 'pre-receive');
-  const pull = () => w.gh().pulls.at(-1);
-  const setPull = (state) => w.setGh({ pulls: w.gh().pulls.map((p, i, all) => (i === all.length - 1 ? { ...p, state } : p)) });
+  // The model says which pull request changed how; numbers are given in the same order.
+  const [was, is] = [seen.pull, seen.next.pull];
+  const isPull = (state) => is?.state === state && (was?.id !== is.id || was.state !== state);
+  const setPull = (state) => w.setGh({ pulls: w.gh().pulls.map((p) => (p.number === is.id ? { ...p, state } : p)) });
+  const reopen = () => { if (!isPull('open')) return; if (!hasCommit(w, BRANCH)) git(w.remote, 'update-ref', `refs/heads/${BRANCH}`, seen.closed.get(is.id)); setPull('open'); };
   const isIn = (to) => seen.live.has(node) === to;
   const isChanged = (id) => seen.next.main.get(id) !== seen.main.get(id);
   ({
@@ -88,10 +108,13 @@ function doIt(w, { op, node, pick, take }, seen) {
     noPush: () => publish({}, ['--no-push']),
     editBack: () => { const next = seen.next.live.get(node); if (next !== seen.live.get(node)) w.root('set', node, 'title', next, '--if-node', w.node(node).nodeRevision); },
     fetch: () => git(w.repo, 'fetch', '-q', w.remote, '+main:refs/remotes/origin/main'),
-    merge: () => { if (pull()?.state === 'open' && NODES.some(isChanged)) w.squash({ keepBranch: true }); },
-    close: () => { if (pull()?.state === 'open') { seen.closed = git(w.remote, 'rev-parse', BRANCH); setPull('closed'); } },
-    reopen: () => { if (pull()?.state === 'closed') { git(w.remote, 'update-ref', `refs/heads/${BRANCH}`, seen.closed); setPull('open'); } },
-    deleteBranch: () => { if (pull() && pull().state !== 'open') git(w.remote, 'update-ref', '-d', `refs/heads/${BRANCH}`); },
+    merge: () => { if (isPull('merged')) { if (NODES.some(isChanged)) w.squash({ keepBranch: true }); else setPull('merged'); } },
+    close: () => { if (isPull('closed')) { seen.closed.set(is.id, git(w.remote, 'rev-parse', BRANCH)); setPull('closed'); } },
+    reopen,
+    reopenOlder: reopen,
+    deleteBranch: () => { if (is && is.state !== 'open' && hasCommit(w, BRANCH)) git(w.remote, 'update-ref', '-d', `refs/heads/${BRANCH}`); },
+    // An error at that step leaves the same files and refs behind as a killed process; the locks have a test of their own.
+    publishKilled: () => publish({ onStep: (name) => { if (name === { 0: 'written', 1: 'plan released', 3: 'pushed' }[pick % 4]) throw new Error('killed'); } }),
     foreign: () => upstream(seen.next.main.get(node)),
     foreignRemove: () => { if (seen.main.has(node)) upstream(undefined); },
     revert: () => { if (isChanged(node)) upstream(seen.next.main.get(node)); },
@@ -111,17 +134,17 @@ test('the real command does what the model does, event by event', (t) => {
   const titles = (names, read) => Object.fromEntries(NODES.filter((id) => names.includes(`${id.toLowerCase()}.json`)).map((id) => [id, JSON.parse(read(id.toLowerCase())).title]));
   // The races need an exact moment, so they stay with the tests that name them.
   // And a node that went to an issue cannot be added again under its ID, so a missing node is not edited.
-  const real = (seed, length) => sequence(seed, length).map((e) => (['publishRace', 'publishLate'].includes(e.op) ? { ...e, op: 'publish' } : e)).reduce((list, e) => {
+  const real = (seed, length) => sequence(seed, length).map((e) => (['publishRace', 'publishLate'].includes(e.op) ? { ...e, op: 'publish' } : e.op === 'publishKilled' && e.pick % 4 === 2 ? { ...e, pick: 1 } : e)).reduce((list, e) => {
     let isThere = true;
     play(list, undefined, (_, { live }) => { isThere = live.has(e.node); });
     return ['edit', 'editBack'].includes(e.op) && !isThere ? list : [...list, e];
   }, []);
   const seeds = LONG ? Array.from({ length: 12 }, (_, i) => i + 1) : [9];
-  const lists = [...seeds.map((seed) => [`seed ${seed}`, real(seed, LONG ? 25 : 16)]), ['after a rewrite', events('edit B, publish, merge, publish, rewrite 6, publish, cherryPick B, publish, publish take base')]];
+  const lists = [...seeds.map((seed) => [`seed ${seed}`, real(seed, LONG ? 25 : 16)]), ...Object.entries(OLDER).map(([name, text]) => [name, events(text)]), ['after a rewrite', events('edit B, publish, merge, publish, rewrite 6, publish, cherryPick B, publish, publish take base')]];
   for (const [name, list] of lists) {
     const world = list === lists[0][1] ? w : makePublishWorld(t, NODES.map((id) => ({ id, title: `${id}0` })));
     const start = new Map(NODES.map((id) => [id, `${id}0`]));
-    let before = { live: start, main: start };
+    let before = { live: start, main: start, pull: null, closed: new Map() };
     play(list, undefined, (event, after) => {
       const seen = { ...before, next: after, template: `${template}\n`, closed: before.closed };
       doIt(world, event, seen);

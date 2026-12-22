@@ -23,20 +23,65 @@ export function filesAt(live, commit, isAll = false) {
   return ok(new Map(rows.map(([, id, name]) => [name.slice(inside.length + 1), id]).filter(([name]) => isAll || isPlanFile(name))));
 }
 
+/** Run git log and read which plan files each commit changed against its first parent: [{ sha, changed: Map<name, blob ID or undefined for a deletion> }]. */
+function changesIn(live, input, ...args) {
+  const { top, inside } = homeOf(live);
+  const log = gitWith(top, { input }, 'log', '--first-parent', '--diff-merges=first-parent', '--format=%x01%H', '--raw', '--no-abbrev', '--no-renames', '-z', ...args, '--', `:(top,literal)${inside}`);
+  if (!log.ok) return log;
+  return ok(log.value.split('\x01').slice(1).map((part) => {
+    const rows = [...part.matchAll(/:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\0([^\0]+)/g)].map(([, id, name]) => [name.slice(inside.length + 1), /^0+$/.test(id) ? undefined : id]);
+    return { sha: /^[0-9a-f]+/.exec(part)[0], changed: new Map(rows.filter(([name]) => isPlanFile(name))) };
+  }));
+}
+
+/** Changes one after the other, as Map<name, [content after each step]>. */
+function along(steps) {
+  const out = new Map();
+  for (const { changed } of steps) for (const [name, id] of changed) out.set(name, [...(out.get(name) ?? []), id]);
+  return out;
+}
+
 /**
  * What happened to the plan files on the way from one commit to another, along the first parents, so that a merged pull
  * request is one step: Map<name, [blob ID after each step, or undefined where the file was deleted]>.
  */
 export function filesAlong(live, from, to) {
-  const { top, inside } = homeOf(live);
-  const log = git(top, 'log', '--first-parent', '--diff-merges=first-parent', '--reverse', '--format=', '--raw', '--no-abbrev', '--no-renames', '-z', `${from}..${to}`, '--', `:(top,literal)${inside}`);
-  if (!log.ok) return log;
-  const out = new Map();
-  for (const [, id, name] of log.value.matchAll(/:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\0([^\0]+)/g)) {
-    const file = name.slice(inside.length + 1);
-    if (isPlanFile(file)) out.set(file, [...(out.get(file) ?? []), /^0+$/.test(id) ? undefined : id]);
+  const steps = changesIn(live, '', '--reverse', `${from}..${to}`);
+  return steps.ok ? ok(along(steps.value)) : steps;
+}
+
+/** Is commit a the same as b, or under it? */
+export const isAncestor = (live, a, b) => git(live.worktree, 'merge-base', '--is-ancestor', a, b).ok;
+
+/**
+ * What `decide` has to know of our batches (commit IDs, oldest first): { changed, since }, see merge3.mjs. isUnclear(sha) tells
+ * the batches from before a rewrite. The number of Git processes does not grow with the number of batches, because the plan
+ * lock is held meanwhile.
+ */
+export function readBatches(live, shas, head, isUnclear) {
+  if (shas.length === 0) return ok([]);
+  const input = `${shas.join('\n')}\n`; // not as arguments: Windows allows about 32,000 characters
+  const parents = gitWith(live.worktree, { input }, 'rev-list', '--no-walk=unsorted', '--parents', '--stdin');
+  if (!parents.ok) return parents;
+  const own = changesIn(live, input, '--no-walk=unsorted', '--stdin');
+  if (!own.ok) return own;
+  const changedBy = new Map(own.value.map((c) => [c.sha, c.changed]));
+  const parentOf = new Map(parents.value.split(/\r?\n/).map((row) => row.split(' ')));
+  const wanted = [...new Set(shas.filter((sha) => !isUnclear(sha)).map((sha) => parentOf.get(sha)))];
+  // The way of the target branch, read once from the oldest commit that a batch was made on; the others are on it.
+  const sinceBy = new Map();
+  let line = [];
+  for (const parent of wanted) {
+    const at = line.findIndex((c) => c.sha === parent);
+    if (at >= 0) { sinceBy.set(parent, along(line.slice(at + 1))); continue; }
+    if (!isAncestor(live, parent, head)) { sinceBy.set(parent, null); continue; }
+    // --sparse: also the commits that changed no plan file, because a batch may stand on one of them.
+    const steps = changesIn(live, '', '--reverse', '--sparse', `${parent}..${head}`);
+    if (!steps.ok) return steps;
+    if (line.length === 0) line = steps.value;
+    sinceBy.set(parent, along(steps.value));
   }
-  return ok(out);
+  return ok(shas.map((sha) => ({ changed: changedBy.get(sha) ?? new Map(), since: isUnclear(sha) ? null : sinceBy.get(parentOf.get(sha)) })));
 }
 
 /** The plan files on disk: Map<name, blob ID>. Their contents are in the object store afterwards. */

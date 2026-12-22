@@ -10,7 +10,7 @@ import { runGh } from './github.mjs';
 import { appendHistory, readHistory } from './history.mjs';
 import { arrivable, decide, differing, stillNeeded } from './merge3.mjs';
 import { resolveOrigin } from './origin.mjs';
-import { commitFiles, contentsOf, filesAlong, filesAt, filesOnDisk, homeOf, judgeFiles, labelOf, strangersIn } from './plan-git.mjs';
+import { commitFiles, contentsOf, filesAlong, filesAt, filesOnDisk, homeOf, isAncestor, judgeFiles, readBatches, labelOf, strangersIn } from './plan-git.mjs';
 import { attempt, err, idCompare, ok, usageErr } from './result.mjs';
 import { nodeRevision } from './revision.mjs';
 import { stateDir } from './state.mjs';
@@ -32,29 +32,31 @@ export const holdPublishLock = (ctx, fn) => holdLock(path.join(stateDir(ctx.env)
 
 const branchOf = (live) => `plan/${live.name}-batch`;
 const refsOf = (live) => `refs/plan/batches/${live.name}/`;
-/** The oldest batch that may still arrive; if publish last saw the batch branch on origin, that is where it ended. */
+/** The oldest batch that is still kept. */
 const endRef = (live) => `refs/plan/batch-ends/${live.name}`;
-/** The batch that was kept when the target branch was rewritten: what of it had arrived cannot be read any more. */
-const unclearRef = (live) => `refs/plan/batch-unclear/${live.name}`;
+/**
+ * Marks the batches from before a rewrite of the target branch, by commit: what of them had arrived cannot be read any more.
+ * Release 0.2.0 kept one such mark, in a ref without the commit in its name.
+ */
+const unclearOf = (live) => `refs/plan/batch-rewritten/${live.name}/`;
+const oldUnclearRef = (live) => `refs/plan/batch-unclear/${live.name}`;
 /** Marks the batches whose push was begun and not clearly refused, with the number of the batch. Only these can arrive. */
 const begunOf = (live) => `refs/plan/batch-begun/${live.name}/`;
 
 /**
  * What the repository knows by itself, read with one command: { batches: [{ n, ref, sha, begun }], end, unclear, base }.
- * batches were made after end, oldest first; begun is the ref that marks a push, or null. end and unclear are the refs above,
- * and base the commit of the target branch; each is null when there is none.
+ * batches were made after end, oldest first; begun is the ref that marks a push, or null. unclear are the commits marked
+ * as above. end is the oldest batch, and base the commit of the target branch; each is null when there is none.
  */
 export function refsNow(live) {
   const bases = [`refs/remotes/origin/${live.base}`, `refs/heads/${live.base}`];
-  const listed = git(live.worktree, 'for-each-ref', '--format=%(refname) %(objectname)', refsOf(live), endRef(live), begunOf(live), unclearRef(live), ...bases);
+  const listed = git(live.worktree, 'for-each-ref', '--format=%(refname) %(objectname)', refsOf(live), endRef(live), begunOf(live), unclearOf(live), oldUnclearRef(live), ...bases);
   if (!listed.ok) return listed;
   const refs = new Map(listed.value.split(/\r?\n/).filter(Boolean).map((l) => l.split(' ')));
   const batches = [...refs].filter(([ref]) => ref.startsWith(refsOf(live))).map(([ref, sha]) => ({ n: Number(ref.slice(refsOf(live).length)), ref, sha }))
     .map((b) => ({ ...b, begun: refs.has(`${begunOf(live)}${b.n}`) ? `${begunOf(live)}${b.n}` : null })).sort((a, b) => a.n - b.n);
-  return ok({ batches, end: refs.get(endRef(live)) ?? null, unclear: refs.get(unclearRef(live)) ?? null, base: bases.map((ref) => refs.get(ref)).find(Boolean) ?? null });
+  return ok({ batches, end: refs.get(endRef(live)) ?? null, unclear: new Set([...refs].filter(([ref]) => ref.startsWith(unclearOf(live)) || ref === oldUnclearRef(live)).map(([, sha]) => sha)), marks: new Set([...refs].filter(([ref]) => ref.startsWith(unclearOf(live))).map(([, sha]) => sha)), base: bases.map((ref) => refs.get(ref)).find(Boolean) ?? null });
 }
-
-const isAncestor = (live, a, b) => git(live.worktree, 'merge-base', '--is-ancestor', a, b).ok;
 
 /** May the plan go into this repository? Only a private one is fine without being asked for; an internal one is not. */
 function checkVisibility({ gh, repo, branch }, live, f) {
@@ -210,15 +212,10 @@ function prepare(ctx, take, remote) {
   if (!mainline.ok) return mainline;
   const isRewritten = target !== head.value && !isAncestor(live, head.value, target);
   const list = [...new Set([end, ...batches.map((b) => b.sha)])].filter(Boolean);
-  const pushed = arrivable({ batches: target === head.value ? [] : list, tip: remote?.tip, isBegun: (sha) => sha === end || batches.some((b) => b.sha === sha && b.begun) });
-  const arrived = [];
-  for (const sha of pushed) {
-    const isUnclear = sha === unclear || !isAncestor(live, `${sha}^1`, head.value);
-    const [files, parent, since] = [filesAt(live, sha), filesAt(live, `${sha}^1`), isUnclear ? ok(null) : filesAlong(live, `${sha}^1`, head.value)];
-    const unread = [files, parent, since].find((r) => !r.ok);
-    if (unread) return unread;
-    arrived.push({ changed: new Map(differing(parent.value, files.value).map((name) => [name, files.value.get(name)])), since: since.value });
-  }
+  const pushed = remote ? arrivable({ batches: list, tip: remote.tip, isBegun: (sha) => sha === end || batches.some((b) => b.sha === sha && b.begun) }) : [];
+  const read = readBatches(live, target === head.value ? [] : pushed, head.value, (sha) => unclear.has(sha));
+  if (!read.ok) return read;
+  const arrived = read.value;
   const sideOf = new Map([...take].map(([name, { side }]) => [name, side]));
   const { merged, conflicts, takenIn } = decide({ ...sides, mainline: mainline.value, batches: arrived, take: sideOf, isRewritten });
   const contents = contentsOf(live, [...sides.old.values(), ...sides.base.values(), ...sides.live.values()]);
@@ -245,7 +242,7 @@ function prepare(ctx, take, remote) {
   let isNew = false;
   if (differing(sides.base, merged).length > 0 || isStale) {
     const newest = batches.at(-1);
-    const isSame = newest && newest.sha !== unclear && differing(filesAt(live, newest.sha).value ?? new Map(), merged).length === 0 && git(live.worktree, 'rev-parse', `${newest.sha}^1`).value === target && (!remote?.tip || isAncestor(live, remote.tip, newest.sha));
+    const isSame = newest && !unclear.has(newest.sha) && differing(filesAt(live, newest.sha).value ?? new Map(), merged).length === 0 && git(live.worktree, 'rev-parse', `${newest.sha}^1`).value === target && (!remote?.tip || isAncestor(live, remote.tip, newest.sha));
     if (isSame) commit = newest.sha;
     else {
       const { value: { lines } } = readHistory(ctx.dir);
@@ -269,13 +266,15 @@ function prepare(ctx, take, remote) {
   if (takenIn.length) noteTakenIn(ctx, takenIn, sides.live, merged, contents.value);
   step('written');
   const n = (batches.at(-1)?.n ?? 0) + 1;
-  // What may still arrive from now on: with our branch in sight only its end, otherwise what a later comparison still needs.
-  // Without news from the target branch nothing has changed, and all batches stay.
-  const needed = remote?.tip ? [remote.tip] : stillNeeded({ batches: arrived, mainline: mainline.value, isRewritten }).map((i) => pushed[i]);
-  const isSettled = Boolean(remote) && (Boolean(remote.tip) || target !== head.value);
-  const finished = isSettled ? batches.filter((b) => b.sha !== commit && !needed.slice(1).includes(b.sha)) : [];
-  const point = (ref, from, to) => (!to || to === from ? [] : [`update ${ref} ${to} ${from ?? '0'.repeat(to.length)}`]);
-  const marks = isSettled ? [...point(endRef(live), end, needed[0]), ...(isRewritten ? point(unclearRef(live), unclear, needed.at(-1)) : [])] : [];
+  // Forget what no later comparison needs. Without news from the target branch that is only what was never pushed.
+  const needed = target === head.value ? pushed : stillNeeded({ batches: arrived, mainline: mainline.value, isRewritten, tip: pushed.indexOf(remote.tip) }).map((i) => pushed[i]);
+  const finished = remote ? batches.filter((b) => b.sha !== commit && !needed.slice(1).includes(b.sha)) : [];
+  const dropped = remote ? list.filter((sha) => sha !== commit && !needed.includes(sha) && refs.value.marks.has(sha)) : [];
+  const marks = [
+    ...(needed.length > 0 && needed[0] !== end ? [`update ${endRef(live)} ${needed[0]} ${end ?? '0'.repeat(needed[0].length)}`] : []),
+    ...dropped.map((sha) => `delete ${unclearOf(live)}${sha}`),
+    ...(isRewritten ? needed.filter((sha) => !refs.value.marks.has(sha)).map((sha) => `create ${unclearOf(live)}${sha} ${sha}`) : []),
+  ];
   const moves = ['start', 'option no-deref', target === head.value ? `verify HEAD ${head.value}` : `update HEAD ${target} ${head.value}`, ...(isNew ? [`create ${refsOf(live)}${n} ${commit}`] : []), ...finished.flatMap((b) => [b.ref, ...(b.begun ? [b.begun] : [])]).map((ref) => `delete ${ref}`), ...marks, 'prepare', 'commit', ''];
   const moved = gitWith(live.worktree, { input: moves.join('\n') }, 'update-ref', '--stdin');
   if (!moved.ok) return moved;

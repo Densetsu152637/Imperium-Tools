@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { arrivable, decide, stillNeeded } from '../../plugins/imperium-tools/tools/plan/merge3.mjs';
 import { git, good } from './live-helpers.mjs';
-import { gitCount, makePublishWorld, note, refs, state, tip } from './publish-helpers.mjs';
+import { BRANCH, gitCount, makePublishWorld, note, refs, state, tip } from './publish-helpers.mjs';
 import { items, LONG } from './shared-helpers.mjs';
 
 const ABC = [{ id: 'A', acceptance: items('A', 2) }, { id: 'B' }, { id: 'C' }];
@@ -151,9 +151,9 @@ test('after a rewrite of the target branch root decides wherever contents may ha
   assert.deepEqual(['live', 'base'].map((side) => decide({ ...r, take: f(side) }).merged.get('f')), ['1', '0']);
 });
 
-test('only what was pushed up to the end of our branch may have arrived', () => {
+test('all that was pushed may have arrived, also what came after an older end of our branch', () => {
   const may = (tip, begun) => arrivable({ batches: ['a', 'b', 'c'], tip, isBegun: (b) => begun.includes(b) }).join('');
-  assert.deepEqual([may(null, 'abc'), may(null, 'ac'), may(null, ''), may('b', 'abc'), may('b', 'ac'), may('a', 'abc'), may('c', '')], ['abc', 'ac', '', 'ab', 'ab', 'a', 'c']);
+  assert.deepEqual([may(null, 'abc'), may(null, 'ac'), may(null, ''), may('b', 'abc'), may('b', 'ac'), may('a', 'abc'), may('c', '')], ['abc', 'ac', '', 'abc', 'abc', 'abc', 'c']);
 });
 
 test('a batch is forgotten only when nothing depends on it, and the last one never', () => {
@@ -166,7 +166,11 @@ test('a batch is forgotten only when nothing depends on it, and the last one nev
     [[two('1', '1'), batch('2'), batch('3')], new Map([['f', ['2']], ['g', ['1']]]), [2]], [[batch('1', null), batch('2')], f(['1']), [0, 1]],
   ];
   for (const [i, [batches, mainline, want]] of cases.entries()) assert.deepEqual(stillNeeded({ batches, mainline }), want, `case ${i}`);
-  assert.deepEqual(stillNeeded({ batches: [batch('1'), batch('2'), batch('3')], isRewritten: true }), [2]);
+  // The end of our branch stays although nothing depends on it.
+  assert.deepEqual([-1, 0, 1].map((tip) => stillNeeded({ batches: [batch('1', ['1']), batch('2', ['2']), batch('3')], tip }).join('')), ['2', '02', '12']);
+  // What a rewritten branch shows is no proof that something arrived; what arrived before is.
+  assert.deepEqual([false, true].map((isRewritten) => stillNeeded({ batches: [batch('1'), batch('2')], mainline: f(['1']), isRewritten }).join('')), ['1', '01']);
+  assert.deepEqual(stillNeeded({ batches: [batch('1', ['1']), batch('2')], isRewritten: true }), [1]);
   assert.deepEqual(stillNeeded({ batches: [], isRewritten: true }), []);
 });
 
@@ -350,4 +354,63 @@ test('a shallow clone is told apart from a rewritten branch, and its whole histo
   git(w.repo, 'fetch', '-q', '--unshallow', w.remote);
   const r = w.good();
   assert.deepEqual([r.takenIn, r.nodes.changed, JSON.parse(w.file('A')).notes], [['B'], ['A'], 'ours\nmore']);
+});
+
+/** Close the open pull request and delete our branch, as a person on GitHub would. Returns what brings both back. */
+function abandon(w) {
+  const sha = tip(w);
+  const { number } = w.gh().pulls.find((p) => p.state === 'open');
+  const setState = (state) => w.setGh({ pulls: w.gh().pulls.map((p) => (p.number === number ? { ...p, state } : p)) });
+  setState('closed');
+  git(w.remote, 'update-ref', '-d', `refs/heads/${BRANCH}`);
+  return () => { git(w.remote, 'update-ref', `refs/heads/${BRANCH}`, sha); setState('open'); };
+}
+
+test('an older pull request is opened again and merged: a discarded edit stays discarded', (t) => {
+  const w = makePublishWorld(t, ABC);
+  note(w, 'A', 'one');
+  w.good();
+  const reopen = abandon(w);
+  good(w.root('publish', '--discard', 'A', '--note', 'no'));
+  for (const text of ['x', 'y']) { note(w, 'B', text); w.good(); }
+  w.squash();
+  reopen();
+  w.squash();
+  assert.deepEqual([w.good().nodes.changed, JSON.parse(w.file('A')).notes], [['A'], '']);
+});
+
+test('an older pull request is opened again after a later one was merged: a discarded edit stays discarded', (t) => {
+  const w = makePublishWorld(t, ABC);
+  note(w, 'A', 'one');
+  w.good();
+  const reopen = abandon(w);
+  note(w, 'A', 'two');
+  w.good();
+  good(w.root('publish', '--discard', 'A', '--note', 'no'));
+  w.squash();
+  reopen();
+  assert.deepEqual([w.good().nodes.changed, JSON.parse(w.file('A')).notes], [['A'], '']);
+});
+
+test('a pull request that stays open: more batches are kept, but not more Git processes started, until it is merged', (t) => {
+  const w = makePublishWorld(t, ABC);
+  const rounds = [];
+  let lockedAt;
+  const onStep = (name) => { if (name === 'plan locked') lockedAt = performance.now(); if (name === 'plan released') rounds.at(-1).ms = performance.now() - lockedAt; };
+  for (let i = 0; i < (LONG ? 30 : 6); i += 1) {
+    note(w, 'A', `round ${i}`);
+    w.editUp('B', { title: `theirs ${i}` }); // the target branch moves, so there is something to compare every time
+    rounds.push({});
+    const before = gitCount();
+    w.good([], { onStep });
+    Object.assign(rounds.at(-1), { processes: gitCount() - before, batches: refs(w).length });
+  }
+  t.diagnostic(`batches, Git processes, ms under the plan lock: ${rounds.map((r) => `${r.batches}/${r.processes}/${Math.round(r.ms)}`).join(' ')}`);
+  assert.equal(w.gh().pulls.length, 1);
+  assert.ok(rounds.at(-1).processes <= Math.max(...rounds.slice(1, 4).map((r) => r.processes)), 'as many Git processes as at the start');
+  w.squash();
+  w.good();
+  note(w, 'C', 'after the merge');
+  w.good();
+  assert.ok(refs(w).length <= 2, `${refs(w).length} batches are left`);
 });
