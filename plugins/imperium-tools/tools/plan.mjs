@@ -20,12 +20,14 @@
 //   complete <ID> --prs <ref,...> | --revert-cleared <ref or sha> --note <why>   confirm the node's pull requests
 //   accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes|no [--reason <why>]   judge the merged work
 //   live init --plan <dir> --name <n> --dir <new folder> --base <branch> | live list    one live copy for everybody: @<n>
+//   publish [--no-push] [--allow-public] [--take live=<ID,...>|base=<ID,...>] | publish --discard <ID> --note <why>
+//   live adopt --from <folder> --dry-run                  what another copy of the plan holds that the live one does not
 //   claim take <ID> [--worktree <folder> --branch b --holder who] | claim takeover <ID> --note <why> | claim list [--all]
 //   claim drop <ID> --note <why> [--force]
 //   claim reconcile [--held A,B] [--free C|rest] | claim reset --note <why>
 //   claim renew | claim end --pr <ref> | claim release    for the claim of the current folder
 //   update [--status s --reason r] [--note t] [--pr ref] [--evidence "2=<text>" --if-node <rev>]    about the claimed node
-//   history [<ID>] [--actor a] [--since <ISO time>]       who changed what in the live plan
+//   history [<ID>] [--actor a] [--since <ISO time>] | history --verify    who changed what in the live plan
 //   gate add <ID> [--title t --group g --node n]... | gate show|open|close <ID>
 //   repo show | repo alias <repository> [<name>...] | repo rm <name>...     one name per repository, for list, ready and view
 //   show <ID> | list [--status s --group g --kind k --security --repo r --holds] | ready [--repo r --holds]
@@ -50,6 +52,7 @@ import { isMain } from './plan/is-main.mjs';
 import { initLive, isInLive, readRegistry } from './plan/live.mjs';
 import { addNode, editDeps, editGate, logRevision, mergeNodes, moveToIssue, setFields, splitNode } from './plan/ops.mjs';
 import { renderPlan } from './plan/render.mjs';
+import { publishCommand } from './plan/publish.mjs';
 import { addRepoAliases, canonicalRepo, describeRepos, nodeRepos, removeRepoAliases, unknownReposNote } from './plan/repos.mjs';
 import { attempt, err, idCompare, ok, usageErr } from './plan/result.mjs';
 import { findPlan, hostOf, recordEdit } from './plan/place.mjs';
@@ -64,10 +67,11 @@ import { forgetTransaction, hasTransaction, inspectTransaction, sweepTemps } fro
 import { buildModel } from './plan/view/model.mjs';
 import { viewPage } from './plan/view/page.mjs';
 import { checkTarget } from './plan/view/target.mjs';
+import { adoptCommand, unpublished, verifyHistory } from './plan/verify.mjs';
 import { VERSION } from './plan/version.mjs';
 
-const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|sync|complete|accept|update|claim|live|history|gate|repo|revision|show|list|ready|oversplit|check|repair|render|view|import-md --plan <dir or @name> [--json] [--if-node <revision>] [--if-graph <revision>] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
-const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps', 'keep-current', 'branch-copy', 'all']);
+const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|sync|complete|accept|update|claim|live|publish|history|gate|repo|revision|show|list|ready|oversplit|check|repair|render|view|import-md --plan <dir or @name> [--json] [--if-node <revision>] [--if-graph <revision>] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
+const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps', 'keep-current', 'branch-copy', 'all', 'no-push', 'allow-public', 'dry-run', 'verify']);
 /**
  * Flags that take a value, each with what the value names. 'number' marks a flag that names a node's items by their
  * position. Positions move when a node is split, merged or edited, so `run` refuses such a flag without --if-node, whatever
@@ -80,7 +84,7 @@ export const VALUE_FLAGS = Object.freeze({
   out: 'plain', node: 'plain', 'source-ref': 'plain', 'alias-map': 'plain', 'made-at': 'plain', 'made-from': 'plain',
   'accept-history': 'plain', prs: 'plain', 'revert-cleared': 'plain', 'title-covered': 'plain',
   'max-seconds': 'plain', worktree: 'plain', branch: 'plain', holder: 'plain', token: 'plain', held: 'plain',
-  free: 'plain', name: 'plain', dir: 'plain', base: 'plain', actor: 'plain', since: 'plain',
+  free: 'plain', name: 'plain', dir: 'plain', base: 'plain', actor: 'plain', since: 'plain', take: 'plain', discard: 'plain', from: 'plain',
   check: 'number', uncheck: 'number', met: 'number', unmet: 'number', part: 'number', evidence: 'number',
 });
 
@@ -88,7 +92,8 @@ export const VALUE_FLAGS = Object.freeze({
 const FLAG_COMMANDS = {
   holds: ['list', 'ready'], force: ['view', 'set', 'claim'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync'], overlaps: ['sync'], 'max-seconds': ['sync'], 'keep-current': ['repair'],
   worktree: ['claim'], branch: ['claim'], holder: ['claim'], token: ['claim'], held: ['claim'], free: ['claim'], all: ['claim'],
-  name: ['live'], dir: ['live'], base: ['live'], actor: ['history'], since: ['history'], evidence: ['update'], 'accept-history': ['sync'],
+  name: ['live'], dir: ['live'], base: ['live'], actor: ['history'], since: ['history'], evidence: ['update'],
+  take: ['publish'], discard: ['publish'], 'no-push': ['publish'], 'allow-public': ['publish'], from: ['live'], 'dry-run': ['live'], verify: ['history'], 'accept-history': ['sync'],
   prs: ['complete'], 'revert-cleared': ['complete'], met: ['accept'], unmet: ['accept'], 'title-covered': ['accept'],
 };
 
@@ -256,18 +261,22 @@ const COMMANDS = {
       const rows = Object.values(plans.value).map(({ name, plan, base }) => ({ name: `@${name}`, plan, base }));
       return ok({ text: rows.length ? pad(rows.map(Object.values)) : 'no live plans', data: rows });
     }
-    if (action !== 'init') return usageErr('usage: live init --plan <dir> --name <name> --dir <new folder> --base <branch> | live list');
+    if (action === 'adopt') return adoptCommand(ctx, f);
+    if (action !== 'init') return usageErr('usage: live init --plan <dir> --name <name> --dir <new folder> --base <branch> | live list | live adopt --from <folder> --dry-run');
     const made = initLive(ctx, ctx.dir, { name: one(f, 'name'), dir: one(f, 'dir'), base: one(f, 'base') });
     if (!made.ok) return made;
     return ok({ text: `the live plan is @${made.value.name}, in ${made.value.plan}, from ${made.value.base} at ${made.value.commit.slice(0, 12)}. Never commit, check out or reset in that folder`, data: made.value, notes: ['Git now has the setting extensions.worktreeConfig in this repository, because the live copy holds only a part of the files; the README says how to undo it'] });
   },
+  publish: publishCommand,
   history(ctx, [, id], f) {
     if (!ctx.live) return err('only a live plan has a history');
+    if (f.verify) return verifyHistory(ctx);
     if (f.since && Number.isNaN(Date.parse(one(f, 'since')))) return usageErr('--since needs an ISO time');
     const read = readHistory(ctx.dir, { id, actor: one(f, 'actor'), since: f.since && new Date(one(f, 'since')).toISOString() });
     const { lines, unreadable } = read.value;
     const text = lines.map((l) => `${l.at}  ${l.actor}  ${l.command}  ${l.nodes.map((n) => `${n.id}: ${n.fields.join(', ')}`).join('; ')}${l.plan ? `  plan: ${l.plan.join(', ')}` : ''}`);
-    return ok({ text: text.join('\n') || 'no edits yet', data: lines, notes: unreadable ? [`${unreadable} line(s) of the history cannot be read`] : [] });
+    const open = unpublished(ctx);
+    return ok({ text: text.join('\n') || 'no edits yet', data: lines, notes: [...(unreadable ? [`${unreadable} line(s) of the history cannot be read`] : []), ...(open.ok ? [`${open.value} plan file(s) are not in a published batch yet`] : [])] });
   },
   complete: completeCommand,
   accept: acceptCommand,
@@ -412,7 +421,7 @@ const COMMANDS = {
  * Run one command. Returns a Result of the output text (`code` is a non-zero exit code for a failed check; `notes` are
  * remarks that main prints on stderr, so --json output keeps its shape).
  * opts: { env, now (a Date), io (fs functions for tests), lockWaitMs, github (runs gh with an argument list),
- * progress (gets lines about a running sync), clock (ms), cwd }. The environment variables IMPERIUM_PLAN_DIR,
+ * progress (gets lines about a running sync), clock (ms), cwd, onStep (tests: gets the name of each step of publish) }. The environment variables IMPERIUM_PLAN_DIR,
  * IMPERIUM_PLAN_NOW (an ISO time) and IMPERIUM_PLAN_LOCK_WAIT_MS set the plan directory, the clock and the lock wait.
  * The older DOCTRINE_PLAN_* names still work; the IMPERIUM_PLAN_* one wins when both are set.
  */
@@ -453,7 +462,7 @@ export function run(argv, opts = {}) {
   const who = { actor: role.value.isRoot ? 'root' : 'somebody', ...hostOf(env) };
   const ctx = {
     expected, guards: guards.value, onRepair: (note) => repairs.push(note), env, cwd, who, live: place.live, claimed: place.claimed, github: opts.github, progress: opts.progress,
-    clock: opts.clock, dir: place.dir, now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (setting(env, 'LOCK_WAIT_MS') ? Number(setting(env, 'LOCK_WAIT_MS')) : undefined),
+    clock: opts.clock, onStep: opts.onStep, dir: place.dir, now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (setting(env, 'LOCK_WAIT_MS') ? Number(setting(env, 'LOCK_WAIT_MS')) : undefined),
   };
   if (place.live) ctx.onSaved = (change) => recordEdit(ctx, right.name, change);
   if (place.noWrites) repairs.push(place.noWrites.error);

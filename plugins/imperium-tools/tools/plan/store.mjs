@@ -130,11 +130,25 @@ function reclaimStaleLock(lock) {
  * opts.onRepair gets a note about a repair. opts.keepTransaction runs fn beside an unfinished change (command repair).
  */
 export function withLock(dir, fn, opts = {}) {
-  const lock = planPaths(dir).lock;
+  if (!fs.existsSync(dir)) return err(`no plan directory ${dir}`);
+  return holdLock(planPaths(dir).lock, () => {
+    if (!opts.keepTransaction && hasTransaction(dir)) {
+      const repaired = repairTransaction(dir);
+      if (!repaired.ok) return repaired;
+      opts.onRepair?.(repaired.value);
+    }
+    return fn();
+  }, opts);
+}
+
+/**
+ * Hold any lock file that follows the rules of the plan lock while fn runs. opts.busy(process ID or null) words the
+ * refusal when it stays busy.
+ */
+export function holdLock(lock, fn, opts = {}) {
   const waitMs = opts.lockWaitMs ?? LOCK_WAIT_MS;
   if (!Number.isFinite(waitMs) || waitMs < 0) return err('lock wait must be a finite non-negative number');
   const token = `${process.pid}-${Math.random().toString(36).slice(2)}\n`;
-  if (!fs.existsSync(dir)) return err(`no plan directory ${dir}`);
   let isTold = false;
   const got = attempt(() => {
     const start = Date.now();
@@ -145,11 +159,12 @@ export function withLock(dir, fn, opts = {}) {
       } catch (e) {
         if (!['EEXIST', 'EPERM', 'EACCES'].includes(e.code)) throw e;
         if (reclaimStaleLock(lock)) continue;
-        if (Date.now() - start >= waitMs) throw new Error(`another writer holds ${lock}; try again, or delete the file if no plan command is running`);
+        const owner = () => OWNER_RE.exec(attempt(() => fs.readFileSync(lock, 'utf8')).value ?? '')?.[1] ?? null;
+        if (Date.now() - start >= waitMs) throw new Error(opts.busy?.(owner()) ?? `another writer holds ${lock}; try again, or delete the file if no plan command is running`);
         if (!isTold && Date.now() - start >= LOCK_NEWS_MS) {
           isTold = true;
-          const owner = OWNER_RE.exec(attempt(() => fs.readFileSync(lock, 'utf8')).value ?? '');
-          opts.progress?.(`waiting: ${owner ? `process ${owner[1]}` : 'another process'} holds the plan`);
+          const pid = owner();
+          opts.progress?.(`waiting: ${pid ? `process ${pid}` : 'another process'} holds the plan`);
         }
         sleep(15 + Math.floor(Math.random() * 25));
       }
@@ -165,11 +180,6 @@ export function withLock(dir, fn, opts = {}) {
   };
   process.once('exit', release);
   try {
-    if (!opts.keepTransaction && hasTransaction(dir)) {
-      const repaired = repairTransaction(dir);
-      if (!repaired.ok) return repaired;
-      opts.onRepair?.(repaired.value);
-    }
     const r = fn();
     return r && typeof r === 'object' && 'ok' in r ? r : ok(r);
   } catch (e) {
@@ -180,22 +190,27 @@ export function withLock(dir, fn, opts = {}) {
   }
 }
 
+const onDisk = (dir) => {
+  const p = planPaths(dir);
+  return { hasPlan: () => fs.existsSync(p.plan), plan: () => fs.readFileSync(p.plan), nodeNames: () => fs.readdirSync(p.nodes), node: (f) => fs.readFileSync(path.join(p.nodes, f)) };
+};
 const parseJson = (bytes) => JSON.parse(bytes.toString('utf8').replace(/^\p{Cf}/u, ''));
 
 /**
  * Read a plan directory without judging it: { plan, nodes: [node], problems: [{ code, message }], revisions: Map<id, rev> }.
  * An unreadable plan.json is an error; every other fault (bad node file, duplicate ID, wrong file name) is a problem.
  * onUnreadable is called for each file that is missing, blocked or no JSON: without the lock, that may be a passing state.
+ * source replaces the files on disk, to judge a plan before it is written: { hasPlan, plan, nodeNames, node(file) }.
  */
-export function readPlanDir(dir, { onUnreadable = () => {} } = {}) {
+export function readPlanDir(dir, { onUnreadable = () => {}, source = onDisk(dir) } = {}) {
   const p = planPaths(dir);
-  if (!fs.existsSync(p.plan)) onUnreadable();
-  if (!fs.existsSync(p.plan)) return err(`no plan in ${dir} (run: plan.mjs init --plan ${dir})`);
+  if (!source.hasPlan()) onUnreadable();
+  if (!source.hasPlan()) return err(`no plan in ${dir} (run: plan.mjs init --plan ${dir})`);
   const problems = [];
   const bad = (code, message) => problems.push({ code, message });
   let plan;
   try {
-    plan = parseJson(fs.readFileSync(p.plan));
+    plan = parseJson(source.plan());
   } catch (e) {
     onUnreadable();
     return err(`plan.json is not readable: ${e.message}`);
@@ -204,7 +219,7 @@ export function readPlanDir(dir, { onUnreadable = () => {} } = {}) {
   for (const m of validatePlanDoc(plan)) bad('schema', `plan.json: ${m}`);
   let names = [];
   try {
-    names = fs.readdirSync(p.nodes).filter((f) => f.endsWith('.json')).sort();
+    names = source.nodeNames().filter((f) => f.endsWith('.json')).sort();
   } catch (e) {
     onUnreadable();
     if (e.code !== 'ENOENT') return err(`cannot read ${p.nodes}: ${e.message}`);
@@ -216,7 +231,7 @@ export function readPlanDir(dir, { onUnreadable = () => {} } = {}) {
     let raw;
     let bytes;
     try {
-      bytes = fs.readFileSync(path.join(p.nodes, f));
+      bytes = source.node(f);
       raw = parseJson(bytes);
     } catch (e) {
       onUnreadable();

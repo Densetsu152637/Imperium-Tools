@@ -14,10 +14,11 @@ export const TABLE = Object.freeze({
   'gate add': 'root', 'gate open': 'root', 'gate close': 'root', 'repo alias': 'root', 'repo rm': 'root',
   'sync --apply': 'root', 'sync --accept-history': 'root', 'repair --keep-current': 'root',
   'claim take': 'root', 'claim takeover': 'root', 'claim drop': 'root', 'claim reconcile': 'root', 'claim reset': 'root', 'live init': 'root',
+  'live adopt': 'root', publish: 'root', 'history --verify': 'root',
 });
 /** Commands with a second word, and flags that turn a reading command into a writing one. */
 const WITH_ACTION = ['gate', 'repo', 'claim', 'live'];
-const WRITING_FLAGS = { sync: ['apply', 'accept-history'], repair: ['keep-current'] };
+const WRITING_FLAGS = { sync: ['apply', 'accept-history'], repair: ['keep-current'], history: ['verify'] };
 
 /** { name, who }: the row of the table for a command line. `who` is undefined when there is none. */
 export function rightOf(cmd, action, flags) {

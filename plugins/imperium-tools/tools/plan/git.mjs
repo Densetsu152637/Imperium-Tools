@@ -13,13 +13,26 @@ const KEPT_RE = /^GIT_(SSH|SSH_COMMAND|SSH_VARIANT|ASKPASS|SSL_.+|HTTP_.+|PROXY_
  */
 export const gitEnv = (from = process.env) => Object.fromEntries(Object.entries(from).filter(([k]) => !/^GIT_/i.test(k) || KEPT_RE.test(k)));
 
+/**
+ * Run git in a folder with input on stdin. options: { input, indexFile, timeout, isBytes }. Returns its output, or its
+ * message and exit status. Git never asks for a password here; it fails instead.
+ */
+export function gitWith(cwd, { input = '', indexFile, timeout = 60000, isBytes = false }, ...args) {
+  try {
+    return ok(execFileSync('git', ['-C', cwd, ...args], {
+      env: { ...gitEnv(), GIT_TERMINAL_PROMPT: '0', ...(indexFile ? { GIT_INDEX_FILE: indexFile } : {}) },
+      input: Buffer.from(input), encoding: isBytes ? 'buffer' : 'utf8', windowsHide: true, timeout, maxBuffer: 1 << 28, stdio: ['pipe', 'pipe', 'pipe'],
+    }));
+  } catch (e) {
+    const message = e.code === 'ENOENT' ? 'git is not installed or not on PATH' : e.code === 'ETIMEDOUT' ? 'git gave no answer in time' : clean(String(e.stderr || e.message), 300);
+    return { ...err(message), status: e.status ?? null };
+  }
+}
+
 /** Run git in a folder. Returns its output without the last line break, or its message and exit status. */
 export function git(cwd, ...args) {
-  try {
-    return ok(execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: gitEnv(), windowsHide: true, timeout: 60000, maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'pipe'] }).replace(/\r?\n$/, ''));
-  } catch (e) {
-    return { ...err(e.code === 'ENOENT' ? 'git is not installed or not on PATH' : clean(e.stderr || e.message, 300)), status: e.status ?? null };
-  }
+  const r = gitWith(cwd, {}, ...args);
+  return r.ok ? ok(r.value.replace(/\r?\n$/, '')) : r;
 }
 
 /** The one spelling of an existing path: links resolved, the case of the disk, forward slashes. */
