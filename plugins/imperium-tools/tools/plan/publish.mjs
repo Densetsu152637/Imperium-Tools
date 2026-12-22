@@ -174,6 +174,19 @@ export function pullText(summary) {
   };
 }
 
+/**
+ * The question to root when the target branch does not continue what the live plan last took in. Somebody rewrote it, or the
+ * history is only missing here, because the clone is shallow; Git can tell which clones are.
+ */
+function askAfterRewrite(live, ids) {
+  const list = ids.join(', ');
+  const isShallow = git(live.worktree, 'rev-parse', '--is-shallow-repository').value === 'true';
+  const decide = `Look at each node by itself. One side for all of them can lose work: live may bring back what was removed on ${live.base}, and base drops the edits of the live plan. Then: publish --take live=<ID,...> --take base=<ID,...>`;
+  return isShallow
+    ? `this clone is shallow, so a part of the history of ${live.base} is missing, and nobody can tell what happened there to: ${list}. Nothing was changed. Run "git fetch --unshallow origin" in ${live.worktree} and publish again; most likely that settles it. If it asks again: ${decide}`
+    : `${live.base} was rewritten (a forced push), so nobody can tell what happened there to: ${list}. They need not have changed on both sides. Nothing was changed. ${decide}`;
+}
+
 /** Steps under the plan lock: compare, check, commit, take in, move HEAD. Returns what there is to push. */
 function prepare(ctx, take, remote) {
   const { live } = ctx;
@@ -215,7 +228,8 @@ function prepare(ctx, take, remote) {
   if (stray.length) return err(`--take names no node ${stray.join(', ')}; an ID must be written exactly. Nothing was changed`);
   if (conflicts.length) {
     const ids = conflicts.map(label).sort(idCompare);
-    return { ...err(`changed both in the live plan and on ${live.base}: ${ids.join(', ')}. Nothing was changed. Decide for each: publish --take live=<ID,...> or --take base=<ID,...>`), exit: CONFLICT_EXIT, data: { code: 'publish-conflict', ids } };
+    const wasRewritten = isRewritten || conflicts.some((name) => arrived.some((b) => b.since === null && b.changed.has(name)));
+    return { ...err(wasRewritten ? askAfterRewrite(live, ids) : `changed both in the live plan and on ${live.base}: ${ids.join(', ')}. Nothing was changed. Decide for each: publish --take live=<ID,...> or --take base=<ID,...>`), exit: CONFLICT_EXIT, data: { code: 'publish-conflict', ids } };
   }
   step('merged');
   const judged = judgeFiles(live, merged, contents.value);

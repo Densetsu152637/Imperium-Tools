@@ -266,6 +266,7 @@ test('a discarded edit that was merged and then changed by somebody is a conflic
   w.editUp('A', { title: 'theirs' });
   const stopped = w.publish();
   assert.deepEqual([stopped.exit, stopped.data], [5, { code: 'publish-conflict', ids: ['A'] }]);
+  assert.match(stopped.error, /^changed both in the live plan and on main: A\./);
   assert.deepEqual([JSON.parse(w.file('A')).notes, JSON.parse(w.file('A')).title], ['', 'A']);
   assert.deepEqual(w.good(['--take', 'live=A']).nodes.changed, ['A']);
 });
@@ -310,6 +311,8 @@ test('a rewritten target branch: what our batches touched is for root to decide,
   git(w.remote, 'update-ref', 'refs/heads/main', 'main~2'); // our merge and their change are gone
   const stopped = w.publish();
   assert.deepEqual([stopped.exit, stopped.data], [5, { code: 'publish-conflict', ids: ['A'] }]);
+  assert.match(stopped.error, /^main was rewritten \(a forced push\).*: A\. .*Nothing was changed.*Look at each node by itself.*--take live=/);
+  assert.doesNotMatch(stopped.error, /changed both|shallow/);
   const r = w.good(['--take', 'base=A']);
   assert.deepEqual([r.takenIn, r.commit, JSON.parse(w.file('A')).notes, JSON.parse(w.file('B')).title], [['A', 'B'], null, '', 'B']);
   assert.equal(git(w.liveDir, 'rev-parse', 'HEAD'), git(w.remote, 'rev-parse', 'main'));
@@ -329,4 +332,22 @@ test('a live edit back to an older content is not lost when the target branch is
   w.editUp('A', { title: 'third' });
   assert.deepEqual(w.publish().data, { code: 'publish-conflict', ids: ['A'] });
   assert.equal(JSON.parse(w.file('A')).title, 'A');
+});
+
+test('a shallow clone is told apart from a rewritten branch, and its whole history settles the question', (t) => {
+  const w = makePublishWorld(t, ABC);
+  note(w, 'A', 'ours');
+  w.good();
+  w.squash({ keepBranch: true });
+  w.editUp('B', { title: 'one' });
+  w.editUp('B', { title: 'two' });
+  note(w, 'A', 'more');
+  git(w.repo, 'fetch', '-q', '--depth', '1', w.remote, '+main:refs/remotes/origin/main');
+  const stopped = w.publish();
+  assert.deepEqual([stopped.exit, stopped.data], [5, { code: 'publish-conflict', ids: ['A'] }]);
+  assert.match(stopped.error, /^this clone is shallow.*: A\. Nothing was changed\. Run "git fetch --unshallow origin"/);
+  assert.doesNotMatch(stopped.error, /was rewritten|changed both/);
+  git(w.repo, 'fetch', '-q', '--unshallow', w.remote);
+  const r = w.good();
+  assert.deepEqual([r.takenIn, r.nodes.changed, JSON.parse(w.file('A')).notes], [['B'], ['A'], 'ours\nmore']);
 });
