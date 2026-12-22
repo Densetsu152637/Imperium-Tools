@@ -159,7 +159,7 @@ test('a change that fails and cannot be undone leaves its transaction, and the n
     fs.renameSync(from, to);
   } };
   const r = run([...MERGE, '--plan', dir], { io, now: new Date('2026-12-01T00:00:00Z') });
-  assert.match(r.error, /could not be undone/);
+  assert.match(r.error, /could not be undone.*next command undoes or finishes/);
   assert.ok(fs.existsSync(txnFile(dir)));
   good(go(dir, 'list'));
   assert.deepEqual(contents(dir), finished(t));

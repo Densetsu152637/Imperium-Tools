@@ -139,7 +139,8 @@ export function commitChanges(changes, io = REAL_IO, planDir = null) {
     }
     // With a transaction the unused temporary files stay, because the repair may need them.
     if (!isAnnounced) dropTemps();
-    return err(`write failed and could not be undone for ${stuck.join(', ')} (originals are beside them as .undo.tmp): ${why}`);
+    const next = isAnnounced ? ' The next command undoes or finishes this change; look at the plan before you try again.' : '';
+    return err(`write failed and could not be undone for ${stuck.join(', ')} (originals are beside them as .undo.tmp): ${why}.${next}`);
   }
   dropTemps();
   return ok(changes.length);

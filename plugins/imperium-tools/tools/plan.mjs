@@ -13,7 +13,7 @@
 //   set <ID> <field> <value>... [--pr o/r#N --issue o/r#N --accept text --check n --uncheck n --note text --force]
 //   dep add|rm <ID> <DEP>...
 //   merge <A> <B>... --as <A>                 union the nodes into one (pending nodes only; refuses cycles and security mixes)
-//   split <ID> --part <NEW>=<n,n> [--part-title <NEW>=<title>]...
+//   split <ID> --part <NEW>=<n,n> [--part-title <NEW>=<title>]... --if-node <rev>
 //   move-to-issue <ID> <owner/repo#N>         the node becomes an issue; dependents get a note
 //   sync [--repo r] [--apply] [--overlaps] [--max-seconds n]   compare the plan with GitHub; writes only with --apply
 //   sync --accept-history <owner/repo> <branch>          accept a gap in the history of a base
@@ -63,6 +63,12 @@ const FLAG_COMMANDS = {
 
 /** Commands that change the plan, with the position of their one node ID (0: none). Only these take --if-node and --if-graph. */
 const EDITS = { add: 0, set: 1, dep: 2, merge: 0, split: 1, 'move-to-issue': 1, gate: 0, repo: 0, 'import-md': 0, sync: 0, complete: 1, accept: 1 };
+
+/**
+ * Flags that name a node's items by their number. Numbers move when a node is split, merged or edited, so `run` refuses
+ * these without --if-node, whatever the command. A new flag of this kind belongs here.
+ */
+const NUMBERED_FLAGS = ['check', 'uncheck', 'met', 'unmet', 'part'];
 
 /** Split argv into positionals and flags; a value flag collects every value given (always a list). */
 export function parseArgv(argv) {
@@ -189,9 +195,8 @@ const COMMANDS = {
     for (let i = 0; i < rest.length; i += 2) pairs.push([rest[i], rest[i + 1]]);
     const extra = { pr: f.pr, issue: f.issue, accept: f.accept, check: f.check, uncheck: f.uncheck, note: f.note, force: f.force };
     if (!pairs.length && !Object.values(extra).some(Boolean)) return usageErr('set needs a field and value, or --pr, --issue, --accept, --check, --uncheck or --note');
-    const numbered = f.check || f.uncheck;
-    if (numbered || pairs.some(([k]) => k === 'notes')) {
-      const allowed = needsNode(ctx.guards, id, numbered ? 'ticking a check by its number' : 'replacing the notes');
+    if (pairs.some(([k]) => k === 'notes')) {
+      const allowed = needsNode(ctx.guards, id, 'replacing the notes');
       if (!allowed.ok) return allowed;
     }
     return editingNode(ctx, id, (s) => setFields(s, id, pairs, extra));
@@ -380,6 +385,11 @@ export function run(argv, opts = {}) {
   const repairs = [];
   const ctx = { expected, guards: guards.value, onRepair: (note) => repairs.push(note), env, github: opts.github, progress: opts.progress, clock: opts.clock, dir: path.resolve(dir), now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (setting(env, 'LOCK_WAIT_MS') ? Number(setting(env, 'LOCK_WAIT_MS')) : undefined) };
   if (['add', 'set', 'show', 'move-to-issue', 'split', 'dep', 'complete', 'accept'].includes(cmd) && !pos[1]) return usageErr(`${cmd} needs a node ID`);
+  const numbered = NUMBERED_FLAGS.find((name) => flags[name]);
+  if (numbered && EDITS[cmd]) {
+    const allowed = needsNode(ctx.guards, pos[EDITS[cmd]], `--${numbered} names items by their number, so ${cmd}`);
+    if (!allowed.ok) return allowed;
+  }
   if (['complete', 'accept'].includes(cmd) && pos.length > 2) return usageErr(`${cmd} takes one node ID`);
   const r = COMMANDS[cmd](ctx, pos, flags);
   if (!r.ok) return { ...r, notes: repairs };

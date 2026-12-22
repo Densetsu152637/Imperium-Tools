@@ -119,7 +119,8 @@ async function readBesideSplits(t, tool) {
 process.on('disconnect', () => process.exit());
 let ok = 0;
 const step = (n) => {
-  const made = run(['split', 'A', '--part', 'B' + n + '=1', '--plan', ${JSON.stringify(dir)}]);
+  const guard = ${tool === NEW} ? ['--if-node', JSON.parse(run(['show', 'A', '--json', '--plan', ${JSON.stringify(dir)}]).value).nodeRevision] : [];
+  const made = run(['split', 'A', '--part', 'B' + n + '=1', ...guard, '--plan', ${JSON.stringify(dir)}]);
   if (made.ok) { ok += 1; while (!run(['merge', 'A', 'B' + n, '--as', 'A', '--plan', ${JSON.stringify(dir)}]).ok); }
   process.send(ok);
   setTimeout(step, 25, n + 1);
@@ -175,14 +176,20 @@ test('S1.5 a lock at the first or the last look makes a read start again, though
   assert.deepEqual([first.loads, first.r.ok], [0, false]);
 });
 
-test('S1.9 a node split since the read refuses a tick by number; numbers and notes always need the revision', (t) => {
+test('S1.9 after a split, no command acts on an item by its old number; numbers and notes always need the revision', (t) => {
   const dir = plant(t, [{ id: 'A', acceptance: items('A', 4) }]);
   const go = (...args) => cliSync(NEW, dir, ...args);
   const { nodeRevision } = good(go('show', 'A'));
-  good(go('split', 'A', '--part', 'B=1'));
-  const r = go('set', 'A', '--check', '3', '--if-node', nodeRevision);
-  assert.equal(r.code, 5);
-  assert.ok(good(go('list')).every((n) => n.acceptance.every((a) => !a.done)));
+  good(go('split', 'A', '--part', 'B=1', '--if-node', nodeRevision));
+  const before = good(go('list'));
+  // Item 3 of the old reading is item 2 now, so nothing may be done to "3", with the old revision or with none.
+  for (const byNumber of [['set', 'A', '--check', '3'], ['set', 'A', '--uncheck', '3'], ['split', 'A', '--part', 'C=2,3'], ['accept', 'A', '--met', '3', '--title-covered', 'yes'], ['accept', 'A', '--unmet', '3=x', '--title-covered', 'yes']]) {
+    assert.equal(go(...byNumber, '--if-node', nodeRevision).code, 5, byNumber.join(' '));
+    const bare = go(...byNumber);
+    assert.equal(bare.code, 2, byNumber.join(' '));
+    assert.match(bare.error.error, /--if-node.*show A --json/);
+  }
+  assert.deepEqual(good(go('list')), before);
   for (const args of [['set', 'A', '--check', '1'], ['set', 'A', '--uncheck', '1'], ['set', 'A', 'notes', 'x'], ['accept', 'A', '--met', '1', '--title-covered', 'yes'],
     ['accept', 'A', '--unmet', '1=x', '--title-covered', 'yes'], ['set', 'A', '--check', '1', '--if-node', `B=${nodeRevision}`]]) {
     const refusal = go(...args);

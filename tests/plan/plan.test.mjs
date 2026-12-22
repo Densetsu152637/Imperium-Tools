@@ -197,7 +197,7 @@ describe('merge', () => {
   test('merge then split gives back every acceptance item', () => {
     const dir = build();
     must(go(dir, 'merge', 'A', 'B', '--as', 'A'));
-    must(go(dir, 'split', 'A', '--part', 'B2=3'));
+    must(go(dir, 'split', 'A', '--if-node', node(dir, 'A').nodeRevision, '--part', 'B2=3'));
     const all = [...node(dir, 'A').acceptance, ...node(dir, 'B2').acceptance];
     assert.deepEqual(all.map((i) => i.text).sort(), ['a1', 'a2', 'b1']);
     assert.equal(node(dir, 'B2').acceptance[0].origin, 'B');
@@ -210,7 +210,7 @@ describe('split', () => {
 
   test('moves the named items, copies dependencies and re-points dependents at every part', () => {
     const dir = build();
-    must(go(dir, 'split', 'A', '--part', 'A2=2,3', '--part-title', 'A2=Second half'));
+    must(go(dir, 'split', 'A', '--if-node', node(dir, 'A').nodeRevision, '--part', 'A2=2,3', '--part-title', 'A2=Second half'));
     assert.deepEqual(node(dir, 'A').acceptance.map((i) => i.text), ['a1']);
     const b = node(dir, 'A2');
     assert.deepEqual(b.acceptance.map((i) => [i.text, i.origin]), [['a2', 'A'], ['a3', 'A']]);
@@ -223,15 +223,15 @@ describe('split', () => {
   test('refuses taking every item, bad or repeated items, a taken ID and a non-pending node', () => {
     const dir = build();
     const before = snapshot(dir);
-    refused(go(dir, 'split', 'A', '--part', 'B=1,2,3'), /must keep at least one/);
-    refused(go(dir, 'split', 'A', '--part', 'B=4'), /no acceptance item 4/);
-    refused(go(dir, 'split', 'A', '--part', 'B=1', '--part', 'C=1'), /assigned twice/);
-    refused(go(dir, 'split', 'A', '--part', 'P=1'), /already a node/);
+    refused(go(dir, 'split', 'A', '--if-node', node(dir, 'A').nodeRevision, '--part', 'B=1,2,3'), /must keep at least one/);
+    refused(go(dir, 'split', 'A', '--if-node', node(dir, 'A').nodeRevision, '--part', 'B=4'), /no acceptance item 4/);
+    refused(go(dir, 'split', 'A', '--if-node', node(dir, 'A').nodeRevision, '--part', 'B=1', '--part', 'C=1'), /assigned twice/);
+    refused(go(dir, 'split', 'A', '--if-node', node(dir, 'A').nodeRevision, '--part', 'P=1'), /already a node/);
     refused(go(dir, 'split', 'A'), /at least one --part/);
-    refused(go(dir, 'split', 'A', '--part', 'oops'), /NEWID=1,2/);
+    refused(go(dir, 'split', 'A', '--if-node', node(dir, 'A').nodeRevision, '--part', 'oops'), /NEWID=1,2/);
     assert.deepEqual(snapshot(dir), before);
     must(go(dir, 'set', 'A', 'status', 'in progress'));
-    refused(go(dir, 'split', 'A', '--part', 'B=1'), /only pending nodes split/);
+    refused(go(dir, 'split', 'A', '--if-node', node(dir, 'A').nodeRevision, '--part', 'B=1'), /only pending nodes split/);
   });
 });
 
@@ -400,7 +400,7 @@ describe('gates follow node changes', () => {
   test('splitting a gated node holds the new parts too', () => {
     const dir = build();
     must(go(dir, 'gate', 'add', 'GA', '--node', 'A'));
-    must(go(dir, 'split', 'A', '--part', 'A2=2'));
+    must(go(dir, 'split', 'A', '--if-node', node(dir, 'A').nodeRevision, '--part', 'A2=2'));
     assert.deepEqual(gates(dir).find((g) => g.id === 'GA').nodes, ['A', 'A2']);
     assert.deepEqual(json(dir, 'ready'), ['C']);
     assert.equal(json(dir, 'check').errors, 0);
@@ -621,7 +621,7 @@ describe('safety', () => {
   test('IDs whose file name is a Windows device name are refused', () => {
     const dir = seed([add('A', '--accept', 'a1', '--accept', 'a2')]);
     for (const id of ['CON', 'nul', 'Aux', 'COM1', 'lpt9', 'con.x']) refused(go(dir, ...add(id)), /reserved device name/);
-    refused(go(dir, 'split', 'A', '--part', 'NUL=2'), /reserved device name/);
+    refused(go(dir, 'split', 'A', '--if-node', node(dir, 'A').nodeRevision, '--part', 'NUL=2'), /reserved device name/);
     must(go(dir, ...add('CONSOLE')));
   });
 

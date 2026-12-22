@@ -9,7 +9,6 @@ import { logRevision } from './ops.mjs';
 import { isListed, readPolicy } from './policy.mjs';
 import { canonicalRepo, githubRepo, nodeRepoKeys, parseRef, repoKey } from './repos.mjs';
 import { err, idCompare, ok, uniqSorted, usageErr } from './result.mjs';
-import { needsNode } from './revision.mjs';
 import { editing, reading } from './snapshot.mjs';
 import { annotate, mayRecord, nextStatus, stageOf } from './stages.mjs';
 import { nodeFile, planPaths, planRevision, stringify } from './store.mjs';
@@ -318,10 +317,6 @@ export function acceptCommand(ctx, pos, f) {
   const covered = last(f, 'title-covered');
   if (!['yes', 'no'].includes(covered)) return usageErr('accept needs --title-covered yes|no');
   const input = { met: csv(f.met), unmet: f.unmet ?? [], covered: covered === 'yes', reason: last(f, 'reason') };
-  if (f.met || f.unmet) {
-    const allowed = needsNode(ctx.guards, pos[1], 'judging a check by its number');
-    if (!allowed.ok) return allowed;
-  }
   return judged(ctx, pos[1], (s, k) => accept(s, pos[1], input, k.facts, k.policy, ctx.now));
 }
 

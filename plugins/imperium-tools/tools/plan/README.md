@@ -44,7 +44,7 @@ Every command takes `--plan <dir>`. An edit either changes the plan or changes n
 | `accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes\|no [--reason <why>]` | Record which checks the merged work met. `--met` and `--unmet` need [`--if-node`](#many-agents-on-one-plan). |
 | `dep add\|rm <ID> <DEP>...` | Add or remove hard dependencies; an add that makes a cycle is refused and the cycle is named. |
 | `merge <A> <B>... --as <A>` | Union the nodes into one. The result takes the union of external dependencies, dependents are re-pointed, every acceptance item stays tagged with its origin and the old IDs become aliases. Refused when a member is not `pending`, when a security-flagged node would mix with others, when the kinds differ or when the result would make a cycle. |
-| `split <ID> --part <NEW>=<n,n> [--part-title <NEW>=<title>]` | The inverse: the numbered acceptance items move to the new node. The new nodes take the original's dependencies, and its dependents depend on all of them. The original keeps at least one item. |
+| `split <ID> --part <NEW>=<n,n> [--part-title <NEW>=<title>] --if-node <rev>` | The inverse: the numbered acceptance items move to the new node. The new nodes take the original's dependencies, and its dependents depend on all of them. The original keeps at least one item. |
 | `move-to-issue <ID> <owner/repo#N>` | Remove the node, replace its dependents' edge by a note, and record the move with its acceptance kept. Only `pending`, `blocked` or `owner-deferred` nodes move. |
 | `gate add <ID> [--title t --group g --node n] \| gate show\|open\|close <ID>` | A named hold on groups or nodes keeps them out of `ready`. Inspect a gate with `show`. Roadmap gates require their input nodes to be done and prerequisite gates to be closed before you can close them. Closing a gate records your confirmation of any remaining checklist conditions. |
 | `repo show \| repo alias <repository> [<name>...] \| repo rm <name>...` | Declare the one name of a repository and its other spellings. See [repository names](#repository-names). |
@@ -151,7 +151,7 @@ Any number of processes can read and edit one plan folder at the same time. Read
 | `--if-graph <rev>` | a dependency, gate, move, confirmation or security mark changed, or a node became `done`, `blocked` or `owner-deferred`, or stopped being so | `graph` of `revision --json` |
 | `--if-revision <rev>` | anything changed | `revision`; see [one person alone](#guarding-every-step) |
 
-- **Required:** `set --check`, `set --uncheck`, `set <ID> notes`, `accept --met` and `accept --unmet` need `--if-node` for their node. Item numbers move when a node is split, merged or edited, so number 3 may be another check by now.
+- **Required:** `set --check`, `set --uncheck`, `set <ID> notes`, `accept --met`, `accept --unmet` and `split --part` need `--if-node` for their node. Item numbers move when a node is split, merged or edited, so number 3 may be another check by now.
 - **Free:** `--note`, `--pr`, `--issue` and `--accept <text>` only add something and need no revision. Prefer `--note` to replacing `notes`.
 - Give the revision with every other value that you replace because of what you read.
 
@@ -178,6 +178,7 @@ On `stale revision` (exit 1), discard the decision, capture a fresh revision and
 ## Safety
 
 - Every command that writes takes the exclusive `.plan.lock` in the plan folder, `render` and `view` included. Other commands read without it and prove that no plan file changed meanwhile. If that fails 8 times, they take the lock too, so they need permission to create it. A command waits up to 45 seconds by default, which is longer than the recovery of a lock whose process has died. After 2 seconds it says which process holds the lock. Set `IMPERIUM_PLAN_LOCK_WAIT_MS` to a finite, non-negative number of milliseconds to change the wait. The lock coordinates commands in one folder only. Separate clones have independent locks.
+- Keep the plan on a local disk. Network drives and synced folders can delay file times and locks, and then neither the lock nor the check of a read can be trusted.
 - The owner releases the lock on completion or normal exit. A waiting command can recover a lock older than 30 seconds when the original process has exited. If a command is killed during recovery, remove an abandoned `.plan.lock.reap` only after confirming no plan command is running.
 - Every file is written to a temp file and renamed. A command that changes several files (a merge touches at least three) stages them all first and restores the originals if any step fails, so a failure leaves the plan as it was.
 - While another process has a plan file open, Windows refuses to replace or delete it. The tool repeats that for up to 2 seconds, then undoes the change.
