@@ -1,0 +1,98 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  # A pull request into a release train (release/**) runs the cheap lane on Ubuntu only. .github/ci-scope.mjs
+  # decides; anything else runs on every system. `edited` reruns a pull request retargeted from a train to
+  # main, so cheap results never stand for it.
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  # Cancel only for a new head or a new base. A run cancelled before the matrix expands leaves a failed
+  # check that no later run replaces, so a title or body edit, or a reopen, queues instead.
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request'
+        && (github.event.action == 'synchronize' || github.event.changes.base != null) }}
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.decide.outputs.scope }}
+      os: ${{ steps.decide.outputs.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Decide the scope
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: node .github/ci-scope.mjs scope
+  repo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Check the repository
+        shell: bash
+        env:
+          # Set only for a train pull request: release/x.y.z of this repository into main.
+          RELEASE_REF: >-
+            ${{ github.event_name == 'pull_request'
+                && github.base_ref == 'main'
+                && github.event.pull_request.head.repo.full_name == github.repository
+                && startsWith(github.head_ref, 'release/') && github.head_ref || '' }}
+        run: |
+          if [[ -n "$RELEASE_REF" ]]; then
+            node scripts/check-repo.mjs --release "${RELEASE_REF#release/}"
+          else
+            node scripts/check-repo.mjs
+          fi
+  node:
+    needs: [scope]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.scope.outputs.os) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Run the tests
+        run: node --test "tests/**/*.test.mjs"
+  gate:
+    # The one check that says the run is complete: it fails when any job did not succeed.
+    needs: [scope, repo, node]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Require every job
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node .github/ci-scope.mjs gate
