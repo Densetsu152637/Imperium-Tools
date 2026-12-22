@@ -32,10 +32,17 @@ const resolveSource = (root, source) => {
   return /^plugins\/[^/]+$/.test(folder) ? { ok: true, value: folder } : { ok: false, error: 'is not a folder directly under plugins/' };
 };
 
+// The first folder is compared without case: Windows and macOS may check Plugins/ out inside plugins/.
+const underPlugins = (path) => path.split('/')[0].toLowerCase() === 'plugins';
+
 export const linkProblems = (links) =>
-  links
-    .filter((path) => path === 'plugins' || path.startsWith('plugins/'))
-    .map((path) => `${path}: nothing automatic: a link under plugins/`);
+  links.filter(underPlugins).map((path) => `${path}: nothing automatic: a link under plugins/`);
+
+/** Submodules are read from the index alone: Git may leave one absent or as an empty folder on disk. */
+export const submoduleProblems = (index) =>
+  index
+    .filter(({ mode, path }) => mode === '160000' && underPlugins(path))
+    .map(({ path }) => `${path}: nothing automatic: a submodule under plugins/`);
 
 /** The Codex catalogue may only offer a plugin; other policy values install it without being asked. */
 const policyProblems = (path, entries) =>
