@@ -3,13 +3,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { arrivable, decide, differing, stillNeeded } from '../../plugins/imperium-tools/tools/plan/merge3.mjs';
-import { filesAlong, filesAt, isAncestor, readBatches } from '../../plugins/imperium-tools/tools/plan/plan-git.mjs';
+import { decide, REASON, remember } from '../../plugins/imperium-tools/tools/plan/merge3.mjs';
 import { git, good } from './live-helpers.mjs';
-import { BRANCH, gitCount, makePublishWorld, note, refs, state, tip } from './publish-helpers.mjs';
+import { gitCount, makePublishWorld, note, refs, state, tip } from './publish-helpers.mjs';
 import { items, LONG } from './shared-helpers.mjs';
 
 const ABC = [{ id: 'A', acceptance: items('A', 2) }, { id: 'B' }, { id: 'C' }];
+
+const { both, earlier, unclear } = REASON;
+const f = (v) => new Map([['f', v]]);
+/** What we ever pushed of the file f: '1 2' is at the end of our branch and still expected, '(1)' is not. */
+const oursOf = (text) => f(text.split(' ').filter(Boolean).map((x) => ({ content: x.replace(/[()]/g, '') === '-' ? undefined : x.replace(/[()]/g, ''), isOut: !x.startsWith('(') })));
 
 test('a file is taken from the side that changed; our own batch coming back is no conflict', () => {
   const m = (o) => new Map(Object.entries(o).filter(([, v]) => v));
@@ -20,9 +24,9 @@ test('a file is taken from the side that changed; our own batch coming back is n
     [[null, '1', null], '1'], [[null, null, '1'], '1', 'taken'], [['1', null, '1'], null], [['1', '1', null], null, 'taken'], [['1', null, '2'], undefined, 'conflict'], [['1', '2', null], undefined, 'conflict'], [[null, '1', '2'], undefined, 'conflict'],
   ];
   for (const [[o, l, b, k], want, kind] of cases) {
-    const r = decide({ old: m({ f: o }), live: m({ f: l }), base: m({ f: b }), batches: k ? [{ changed: m({ f: k }), since: new Map() }] : [] });
+    const r = decide({ old: m({ f: o }), live: m({ f: l }), base: m({ f: b }), ours: oursOf(k ?? '') });
     const text = JSON.stringify([o, l, b, k]);
-    assert.deepEqual([r.conflicts.length, r.takenIn.length], [kind === 'conflict' ? 1 : 0, kind === 'taken' ? 1 : 0], text);
+    assert.deepEqual([r.conflicts.size, r.takenIn.length], [kind === 'conflict' ? 1 : 0, kind === 'taken' ? 1 : 0], text);
     if (kind !== 'conflict') assert.equal(r.merged.get('f') ?? null, want, text);
   }
   assert.equal(decide({ old: m({ f: '1' }), live: m({ f: '2' }), base: m({ f: '1' }), take: new Map([['f', 'base']]) }).merged.get('f'), '2'); // no conflict, so nothing to take; that is what --discard is for
@@ -32,21 +36,23 @@ test('a file is taken from the side that changed; our own batch coming back is n
 test('what the target branch went through decides whose content is the newer one', () => {
   const side = (v) => new Map(v ? [['f', v]] : []);
   const cases = [
-    // old, live, contents on the target branch, batches -> merged
-    ['0', '1', ['1', '0'], ['1'], '0'], // ours was merged and reverted, and nobody went on from it
-    ['0', '2', ['1', '0'], ['1'], 'conflict'], // the same, but the live plan went on
-    ['0', '2', ['1', '2'], ['1', '2'], '2'], ['0', '3', ['1', '2'], ['1', '2'], '3'], ['0', '0', ['1', '2'], ['1', '2'], '0'], // all ours, one after the other
-    ['0', '3', ['1', '2'], ['1', '2', '1'], '3'], // a content that two batches have
-    ['0', '2', ['2', '1'], ['1', '2'], 'conflict'], ['0', '3', ['2', '1'], ['1', '2'], 'conflict'], // back to an earlier batch: not ours
-    ['0', '1', ['1', null], ['1'], null], ['1', null, [null], [null], null], ['1', null, [null, '1'], [null], '1'], // deletions
-    ['0', '1', ['5', '0'], [], 'conflict'], ['0', '0', ['5', '0'], [], '0'],
-    ['0', '1', ['1', '2', '1', '5'], ['2'], '5'], // the target branch came back to the content of the live plan and went on
-    ['0', '1', ['1', '0', '2', '5'], ['2'], 'conflict'], ['0', '1', ['2', '1', '5'], ['2'], '5'], // ours came after the content of the live plan, or before it
-    ['0', '0', ['1', '5'], ['1'], 'conflict'], // ours was discarded here, merged there, and changed there by somebody
+    // old, live, contents on the target branch, ours -> merged, or the reason to ask
+    ['0', '1', ['1', '0'], '1', '0'], // ours was merged and reverted, and nobody went on from it
+    ['0', '2', ['1', '0'], '1', both], // the same, but the live plan went on
+    ['0', '2', ['1', '2'], '1 2', '2'], ['0', '3', ['1', '2'], '1 2', '3'], ['0', '0', ['1', '2'], '1 2', '0'], // all ours, one after the other
+    ['0', '2', ['2', '1'], '1 2', earlier], ['0', '3', ['2', '1'], '1 2', earlier], // back to an earlier batch
+    ['0', '1', ['1', null], '1', null], ['1', null, [null], '-', null], ['1', null, [null, '1'], '-', '1'], // deletions
+    ['0', '1', ['5', '0'], '', both], ['0', '0', ['5', '0'], '', '0'],
+    ['0', '1', ['1', '2', '1', '5'], '2', '5'], // the target branch came back to the content of the live plan and went on
+    ['0', '1', ['1', '0', '2', '5'], '2', both], ['0', '1', ['2', '1', '5'], '2', '5'], // ours came after the content of the live plan, or before it
+    ['0', '0', ['1', '5'], '1', both], // ours was discarded here, merged there, and changed there by somebody
+    // An earlier content of ours that is not expected any more is never taken in, whatever happened around it.
+    ['0', '0', ['1'], '(1)', earlier], ['2', '2', ['1'], '(1) (2)', earlier], ['2', '3', ['1'], '(1) (2)', earlier], ['0', '0', ['5', '0', '1'], '(1)', earlier],
+    ['0', '3', ['3', '1'], '(1) 3', earlier], ['0', '0', [null], '(-)', earlier], ['0', '3', ['1', '2'], '(1) 2', earlier], ['0', '1', ['1'], '(1)', '1'],
   ];
   for (const [o, l, values, ours, want] of cases) {
-    const r = decide({ old: side(o), live: side(l), base: side(values.at(-1)), mainline: new Map([['f', values.map((v) => v ?? undefined)]]), batches: ours.map((v) => ({ changed: new Map([['f', v ?? undefined]]), since: new Map() })) });
-    assert.equal(r.conflicts.length ? 'conflict' : r.merged.get('f') ?? null, want, JSON.stringify([o, l, values, ours]));
+    const r = decide({ old: side(o), live: side(l), base: side(values.at(-1)), mainline: f(values.map((v) => v ?? undefined)), ours: oursOf(ours) });
+    assert.equal(r.conflicts.get('f') ?? r.merged.get('f') ?? null, want, JSON.stringify([o, l, values, ours]));
   }
 });
 
@@ -118,62 +124,37 @@ test('S3.6 a foreign change is taken in; one to a node also changed here stops p
   assert.deepEqual([JSON.parse(w.file('A')).title, JSON.parse(w.file('A')).notes], ['theirs again', '']);
 });
 
-const f = (v) => new Map([['f', v]]);
-/** A batch that made the file `value`; before `old` the target branch gave it the contents `before`; null: nobody can tell. */
-const batch = (value, before = []) => ({ changed: f(value), since: before && (before.length ? f(before) : new Map()) });
-
-test('what has arrived before is no work of ours that comes back', () => {
-  const sides = (o, l, b) => ({ old: f(o), live: f(l), base: f(b), mainline: f([b]) });
-  const result = (r) => (r.conflicts.length ? 'conflict' : r.merged.get('f'));
-  // Batch 2 arrived, so batch 1 cannot any more: who puts 1 there now has decided that.
-  assert.equal(result(decide({ ...sides('2', '2', '1'), batches: [batch('1', ['2']), batch('2', ['2'])] })), '1');
-  assert.equal(result(decide({ ...sides('2', '3', '1'), batches: [batch('1', ['2']), batch('2', ['2'])] })), 'conflict');
-  // Batch 1 arrived, and batch 2 still can.
-  assert.equal(result(decide({ ...sides('1', '3', '2'), batches: [batch('1', ['1']), batch('2', ['1'])] })), '3');
-  // Nobody can tell whether it had arrived.
-  assert.equal(result(decide({ ...sides('0', '0', '1'), batches: [batch('1', null)] })), 'conflict');
-});
-
 test('after a rewrite of the target branch root decides wherever contents may have come and gone', () => {
   const cases = [
-    // old, live, base, what the new line shows, batches -> merged
-    ['0', '1', '0', [], [], '1'], ['1', '1', '0', ['0'], [], '0'], ['0', '0', '0', [], ['1'], '0'], ['0', '1', '1', ['1'], ['1'], '1'],
-    ['0', '1', '0', [], ['1'], 'conflict'], ['0', '0', '1', ['1'], ['1'], 'conflict'], ['0', '0', '5', ['5'], ['1'], 'conflict'],
-    ['0', '1', '0', ['1', '0'], [], 'conflict'], ['0', '1', '5', ['5'], [], 'conflict'],
+    // old, live, base, what the new line shows, ours -> merged, or the reason to ask
+    ['0', '1', '0', [], '', '1'], ['1', '1', '0', ['0'], '', '0'], ['0', '0', '0', [], '1', '0'], ['0', '1', '1', ['1'], '1', '1'],
+    ['0', '1', '0', [], '1', unclear], ['0', '0', '1', ['1'], '1', unclear], ['0', '0', '5', ['5'], '1', unclear],
+    ['0', '1', '0', ['1', '0'], '', unclear], ['0', '1', '5', ['5'], '', unclear], ['0', '0', '1', ['1'], '(1)', earlier], ['0', '0', '5', ['5'], '(1)', '5'], ['1', '2', '0', [], '(1)', unclear],
   ];
   for (const [o, l, b, line, ours, want] of cases) {
-    const r = decide({ old: f(o), live: f(l), base: f(b), mainline: line.length ? f(line) : new Map(), batches: ours.map((v) => batch(v)), isRewritten: true });
-    assert.equal(r.conflicts.length ? 'conflict' : r.merged.get('f'), want, JSON.stringify([o, l, b, line, ours]));
+    const r = decide({ old: f(o), live: f(l), base: f(b), mainline: line.length ? f(line) : new Map(), ours: oursOf(ours), isRewritten: true });
+    assert.equal(r.conflicts.get('f') ?? r.merged.get('f'), want, JSON.stringify([o, l, b, line, ours]));
   }
-  // Batch 1 had arrived before the rewrite. As the last one it can arrive again, but not once a later one took its place.
-  const again = (batches) => decide({ old: f('0'), live: f('0'), base: f('1'), mainline: f(['1']), batches, isRewritten: true }).conflicts;
-  assert.deepEqual([again([batch('1', ['1', '0'])]), again([batch('1', ['1', '0']), { changed: new Map([['g', '1']]), since: new Map() }])], [['f'], []]);
-  const r = { old: f('0'), live: f('1'), base: f('0'), batches: [batch('1')], isRewritten: true };
+  const r = { old: f('0'), live: f('1'), base: f('0'), ours: oursOf('1'), isRewritten: true };
   assert.deepEqual(['live', 'base'].map((side) => decide({ ...r, take: f(side) }).merged.get('f')), ['1', '0']);
 });
 
-test('all that was pushed may have arrived, also what came after an older end of our branch', () => {
-  const may = (tip, begun) => arrivable({ batches: ['a', 'b', 'c'], tip, isBegun: (b) => begun.includes(b) }).join('');
-  assert.deepEqual([may(null, 'abc'), may(null, 'ac'), may(null, ''), may('b', 'abc'), may('b', 'ac'), may('a', 'abc'), may('c', '')], ['abc', 'ac', '', 'abc', 'abc', 'abc', 'c']);
-});
-
-test('a batch is forgotten only when nothing depends on it, and the last one never', () => {
-  const two = (a, b) => ({ changed: new Map([['f', a], ['g', b]]), since: new Map() });
+test('every content that was pushed stays known; it is expected as long as it ends our branch and has not arrived', () => {
+  const text = (ours) => ours.get('f').map((x) => (x.isOut ? x.content ?? '-' : `(${x.content ?? '-'})`)).join(' ');
   const cases = [
-    [[], new Map(), []], [[batch('1')], f(['1']), [0]], [[batch('1'), batch('2')], new Map(), [0, 1]],
-    [[batch('1'), batch('2')], f(['1']), [1]], [[batch('1'), batch('2')], f(['2']), [1]], [[batch('1', ['1']), batch('2')], new Map(), [1]],
-    // Batch 0 still claims g, and only batch 1 shows that its f is settled.
-    [[two('1', '1'), { changed: new Map([['f', '2'], ['h', '2']]), since: new Map() }, batch('3')], new Map([['f', ['2']], ['h', ['2']]]), [0, 1, 2]],
-    [[two('1', '1'), batch('2'), batch('3')], f(['2']), [0, 1, 2]], [[two('1', '1'), batch('2'), batch('3')], f(['1', '2']), [0, 2]],
-    [[two('1', '1'), batch('2'), batch('3')], new Map([['f', ['2']], ['g', ['1']]]), [2]], [[batch('1', null), batch('2')], f(['1']), [0, 1]],
+    // ours, base, way of the target branch, end of our branch (null: gone), new batch, more -> ours
+    ['1', '0', [], '1', undefined, {}, '1'], ['1', '0', [], null, undefined, {}, '(1)'], ['1', '1', ['1'], '1', undefined, {}, '(1)'], ['1', '5', ['1', '5'], '1', undefined, {}, '(1)'],
+    ['1 2', '0', [], '2', '3', {}, '(1) 2 3'], ['(1)', '0', [], '1', undefined, {}, '(1)'], ['', '0', [], null, '1', {}, '1'], ['(1) (2)', '0', [], null, '1', {}, '(2) 1'],
+    ['1', '0', [], '1', '2', { isRefused: true }, '1 (2)'], ['1', '0', [], '1', '1', { isRefused: true }, '1'], ['(1)', '0', [], null, '1', { isRefused: true }, '(1)'],
+    ['(1) (2)', '1', ['1'], null, undefined, { takenIn: ['f'] }, '(2)'], ['(1) (2)', '1', ['1'], null, undefined, { takenIn: ['g'] }, '(1) (2)'], ['-', '0', [], '-', '1', {}, '- 1'],
   ];
-  for (const [i, [batches, mainline, want]] of cases.entries()) assert.deepEqual(stillNeeded({ batches, mainline }), want, `case ${i}`);
-  // The end of our branch stays although nothing depends on it.
-  assert.deepEqual([-1, 0, 1].map((tip) => stillNeeded({ batches: [batch('1', ['1']), batch('2', ['2']), batch('3')], tip }).join('')), ['2', '02', '12']);
-  // What a rewritten branch shows is no proof that something arrived; what arrived before is.
-  assert.deepEqual([false, true].map((isRewritten) => stillNeeded({ batches: [batch('1'), batch('2')], mainline: f(['1']), isRewritten }).join('')), ['1', '01']);
-  assert.deepEqual(stillNeeded({ batches: [batch('1', ['1']), batch('2')], isRewritten: true }), [1]);
-  assert.deepEqual(stillNeeded({ batches: [], isRewritten: true }), []);
+  const value = (x) => (x === '-' ? undefined : x);
+  for (const [ours, base, line, tip, batch, more, want] of cases) {
+    const r = remember({ ours: oursOf(ours), base: f(base), mainline: line.length ? f(line) : new Map(), tip: tip && f(value(tip)), batch: batch && f(batch), ...more });
+    assert.equal(text(r), want, JSON.stringify([ours, base, line, tip, batch, more]));
+  }
+  // The end of our branch says nothing of a file that it does not change.
+  assert.equal(text(remember({ ours: oursOf('-'), base: f('0'), tip: new Map() })), '(-)');
 });
 
 /** Files of nodes as they are on the target branch now, to put them back later. */
@@ -215,7 +196,12 @@ test('a revert and a deletion on the target branch stay, after a squash merge th
   assert.deepEqual([r.takenIn, r.nodes, JSON.parse(w.file('A')).notes], [['A', 'D'], { changed: ['B'], added: [], removed: [] }, '']);
   assert.deepEqual([inBatch(w, 'D'), w.at(w.repo, tip(w))], [false, w.onDisk()]);
 
-  // Reverted, and then set again by somebody: that is taken in as well.
+  // Reverted, and then set again by somebody: publish asks once, and root's answer is kept.
+  w.editUp('A', { notes: 'ours' });
+  assert.match(w.publish().error, /^main brings back A: this is an earlier version of ours that was replaced or discarded\. Nothing was changed\. Decide for each/);
+  assert.deepEqual([w.good(['--take', 'base=A']).takenIn, JSON.parse(w.file('A')).notes], [['A'], 'ours']);
+  putBack(w, before);
+  w.good();
   w.editUp('A', { notes: 'ours' });
   assert.deepEqual([w.good().takenIn, JSON.parse(w.file('A')).notes], [['A'], 'ours']);
 });
@@ -358,43 +344,7 @@ test('a shallow clone is told apart from a rewritten branch, and its whole histo
   assert.deepEqual([r.takenIn, r.nodes.changed, JSON.parse(w.file('A')).notes], [['B'], ['A'], 'ours\nmore']);
 });
 
-/** Close the open pull request and delete our branch, as a person on GitHub would. Returns what brings both back. */
-function abandon(w) {
-  const sha = tip(w);
-  const { number } = w.gh().pulls.find((p) => p.state === 'open');
-  const setState = (state) => w.setGh({ pulls: w.gh().pulls.map((p) => (p.number === number ? { ...p, state } : p)) });
-  setState('closed');
-  git(w.remote, 'update-ref', '-d', `refs/heads/${BRANCH}`);
-  return () => { git(w.remote, 'update-ref', `refs/heads/${BRANCH}`, sha); setState('open'); };
-}
-
-test('an older pull request is opened again and merged: a discarded edit stays discarded', (t) => {
-  const w = makePublishWorld(t, ABC);
-  note(w, 'A', 'one');
-  w.good();
-  const reopen = abandon(w);
-  good(w.root('publish', '--discard', 'A', '--note', 'no'));
-  for (const text of ['x', 'y']) { note(w, 'B', text); w.good(); }
-  w.squash();
-  reopen();
-  w.squash();
-  assert.deepEqual([w.good().nodes.changed, JSON.parse(w.file('A')).notes], [['A'], '']);
-});
-
-test('an older pull request is opened again after a later one was merged: a discarded edit stays discarded', (t) => {
-  const w = makePublishWorld(t, ABC);
-  note(w, 'A', 'one');
-  w.good();
-  const reopen = abandon(w);
-  note(w, 'A', 'two');
-  w.good();
-  good(w.root('publish', '--discard', 'A', '--note', 'no'));
-  w.squash();
-  reopen();
-  assert.deepEqual([w.good().nodes.changed, JSON.parse(w.file('A')).notes], [['A'], '']);
-});
-
-test('a pull request that stays open: more batches are kept, but not more Git processes started, until it is merged', (t) => {
+test('a pull request that stays open: publish does not get slower, and keeps one batch and a small memory', (t) => {
   const w = makePublishWorld(t, ABC);
   const rounds = [];
   let lockedAt;
@@ -405,82 +355,11 @@ test('a pull request that stays open: more batches are kept, but not more Git pr
     rounds.push({});
     const before = gitCount();
     w.good([], { onStep });
-    Object.assign(rounds.at(-1), { processes: gitCount() - before, batches: refs(w).length });
+    Object.assign(rounds.at(-1), { processes: gitCount() - before, batches: refs(w).length, bytes: Number(git(w.repo, 'cat-file', '-s', 'refs/plan/batch-memory/roadmap')) });
   }
-  t.diagnostic(`batches, Git processes, ms under the plan lock: ${rounds.map((r) => `${r.batches}/${r.processes}/${Math.round(r.ms)}`).join(' ')}`);
+  t.diagnostic(`bytes of memory, Git processes, ms under the plan lock: ${rounds.map((r) => `${r.bytes}/${r.processes}/${Math.round(r.ms)}`).join(' ')}`);
   assert.equal(w.gh().pulls.length, 1);
-  assert.equal(rounds.at(-1).batches, rounds.length - 1); // and the oldest one, which has a ref of its own
+  assert.ok(rounds.every((r) => r.batches === 1));
+  assert.ok(rounds.at(-1).bytes <= 200 + 100 * rounds.length, `${rounds.at(-1).bytes} bytes`); // a commit and a content for each batch
   assert.ok(rounds.at(-1).processes <= Math.max(...rounds.slice(1, 4).map((r) => r.processes)), 'as many Git processes as at the start');
-  w.squash();
-  w.good();
-  note(w, 'C', 'after the merge');
-  w.good();
-  assert.ok(refs(w).length <= 2, `${refs(w).length} batches are left`);
-});
-
-test('the end of our branch stays known, also when all of it has arrived and a later batch exists', (t) => {
-  const w = makePublishWorld(t, ABC);
-  note(w, 'A', 'one');
-  w.good();
-  const reopen = abandon(w);
-  note(w, 'B', 'x');
-  w.good(); // brings the edit of A as well
-  w.squash();
-  reopen();
-  note(w, 'C', 'more');
-  const hook = path.join(w.remote, 'hooks', 'pre-receive');
-  fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-  assert.equal(w.publish().data.code, 'push-failed');
-  fs.rmSync(hook);
-  assert.deepEqual(w.good().nodes.changed, ['C']);
-});
-
-test('all batches are read together as one by one', (t) => {
-  const w = makePublishWorld(t, ABC);
-  const live = { worktree: w.up.split(path.sep).join('/'), plan: path.join(w.up, 'docs', 'roadmap').split(path.sep).join('/') };
-  const write = (name, text) => (dir) => fs.writeFileSync(path.join(dir, name), text);
-  const head = () => git(w.up, 'rev-parse', 'HEAD');
-  const batches = [];
-  /** A commit beside the target branch, as publish makes them: on the present one, and on the batch before. */
-  const makeBatch = (change) => {
-    const base = head();
-    change(path.join(w.up, 'docs', 'roadmap'));
-    git(w.up, 'add', '-A');
-    const last = batches.length ? ['-p', batches.at(-1)] : [];
-    batches.push(git(w.up, 'commit-tree', git(w.up, 'write-tree'), '-p', base, ...last, '-m', 'batch'));
-    git(w.up, 'reset', '-q', '--hard', base);
-  };
-  makeBatch(write('nodes/a.json', '1'));
-  w.upstream(write('nodes/b.json', '2'));
-  makeBatch(write('nodes/b.json', '3'));
-  w.upstream(write('../../elsewhere.txt', 'no plan file')); // a batch stands on a commit that changed nothing in the plan
-  makeBatch(write('README.md', 'no plan file either'));
-  makeBatch((dir) => fs.rmSync(path.join(dir, 'nodes', 'c.json')));
-  git(w.up, 'merge', '-q', '--no-ff', '-m', 'merged', '-X', 'theirs', batches[1]);
-  makeBatch(write('nodes/a.json', '4'));
-  w.upstream(write('nodes/b.json', '5'));
-  const before = head();
-  git(w.up, 'reset', '-q', '--hard', 'HEAD~1');
-  w.upstream(write('nodes/a.json', '6')); // a line that is given up again
-  makeBatch(write('nodes/a.json', '7'));
-  git(w.up, 'reset', '-q', '--hard', before);
-  makeBatch(write('plan.json', '8'));
-  w.upstream(write('nodes/a.json', '9'));
-
-  const slow = batches.map((sha, i) => {
-    const [files, parent] = [filesAt(live, sha).value, filesAt(live, `${sha}^1`).value];
-    return { changed: new Map(differing(parent, files).map((name) => [name, files.get(name)])), since: i !== 2 && isAncestor(live, `${sha}^1`, head()) ? filesAlong(live, `${sha}^1`, head()).value : null };
-  });
-  const isUnclear = (sha) => sha === batches[2];
-  const now = head();
-  const started = gitCount();
-  const together = readBatches(live, batches, now, isUnclear).value;
-  assert.equal(gitCount() - started, 5); // two for the batches, two for the line of the target branch, one for the batch beside it
-  assert.deepEqual(together, slow);
-  assert.deepEqual(slow.map((b) => b.since === null), batches.map((_, i) => i === 2 || i === 5));
-  assert.deepEqual([slow[2].changed.size, slow[3].changed.get('nodes/c.json')], [0, undefined]);
-  // Also when the oldest one does not stand on the line of the target branch.
-  const order = [5, 1, 0, 4, 3, 6];
-  assert.deepEqual(readBatches(live, order.map((i) => batches[i]), head(), isUnclear).value, order.map((i) => slow[i]));
-  assert.deepEqual(readBatches(live, [], head(), isUnclear).value, []);
 });

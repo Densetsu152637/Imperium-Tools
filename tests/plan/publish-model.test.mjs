@@ -48,6 +48,9 @@ for (const [name, text] of Object.entries(FOUND)) {
 const OLDER = {
   'its batch was forgotten, and it was merged before the next publish': 'edit A, publish, close, discard A, edit B, publish, publish, merge, deleteBranch, reopenOlder 0, merge, deleteBranch, publish',
   'the batch after it was merged, but counts as never pushed': 'edit A, publish, close, edit A, publish, discard A, merge, deleteBranch, reopenOlder 0, publish',
+  'two batches had arrived since': 'edit A, publish, close, deleteBranch, discard A, edit A, publish, merge, discard A, publish, merge, deleteBranch, reopenOlder 0, merge, publish',
+  'the same, seen by a publish before': 'edit A, publish, close, deleteBranch, discard A, edit A, publish, merge, discard A, publish, merge, deleteBranch, reopenOlder 0, publish, merge, publish',
+  'somebody had reverted the target branch': 'edit A, publish, close, deleteBranch, discard A, edit A, publish, merge, edit A, discard A, revert A 0, deleteBranch, reopenOlder 0, merge, publish',
 };
 for (const [name, text] of Object.entries(OLDER)) {
   test(`an older pull request comes back: ${name}`, () => {
@@ -56,25 +59,14 @@ for (const [name, text] of Object.entries(OLDER)) {
   });
 }
 
-test('one pull request after the other: publish remembers no more than a few batches', () => {
-  let most = 0;
-  const most50 = (cycle) => {
-    most = 0;
-    assert.equal(play(Array.from({ length: 50 }, () => events(cycle)).flat(), undefined, (_, { kept }) => { most = Math.max(most, kept); }), null);
-    return most;
-  };
-  assert.ok(most50('edit A, publish, edit B, edit A, publish, foreign C, publish, merge, deleteBranch, edit A, noPush, publishFails, publish, merge, publish') <= 7, `${most} batches`);
-  // What was published and then thrown away may still arrive one day: at most one batch for each time.
-  assert.ok(most50('edit A, publish, close, deleteBranch, discard A, edit B, publish, merge, deleteBranch') <= 53, `${most} batches`);
-});
-
 test('the model notices decisions that break a promise', () => {
   const broken = {
-    'the live plan always wins': (sides) => ({ ...decide(sides), merged: sides.live, conflicts: [], takenIn: [] }),
-    'the target branch always wins': (sides) => ({ ...decide(sides), merged: sides.base, conflicts: [] }),
-    'every difference is a conflict': (sides) => { const all = [...new Set([...sides.live.keys(), ...sides.base.keys()])].filter((n) => sides.live.get(n) !== sides.base.get(n) && !sides.take?.has(n)); return { ...decide(sides), conflicts: all }; },
-    'nothing is known of our batches': (sides) => decide({ ...sides, batches: [] }),
-    'a content that has arrived may arrive again': (sides) => decide({ ...sides, batches: sides.batches.map((b) => ({ ...b, since: new Map() })) }),
+    'the live plan always wins': (sides) => ({ ...decide(sides), merged: sides.live, conflicts: new Map(), takenIn: [] }),
+    'the target branch always wins': (sides) => ({ ...decide(sides), merged: sides.base, conflicts: new Map() }),
+    'every difference is a conflict': (sides) => { const all = [...new Set([...sides.live.keys(), ...sides.base.keys()])].filter((n) => sides.live.get(n) !== sides.base.get(n) && !sides.take?.has(n)); return { ...decide(sides), conflicts: new Map(all.map((n) => [n, 'both'])) }; },
+    'nothing is known of our batches': (sides) => decide({ ...sides, ours: new Map() }),
+    'a content is forgotten when it is not expected any more': (sides) => decide({ ...sides, ours: new Map([...sides.ours].map(([n, list]) => [n, list.filter((x) => x.isOut)])) }),
+    'a content that has arrived may arrive again': (sides) => decide({ ...sides, ours: new Map([...sides.ours].map(([n, list]) => [n, list.map((x) => ({ ...x, isOut: true }))])) }),
     'nothing is known of the way of the target branch': (sides) => decide({ ...sides, mainline: new Map() }),
   };
   for (const [name, decision] of Object.entries(broken)) assert.ok(Array.from({ length: 6000 }, (_, i) => i + 1).some((seed) => play(sequence(seed, seed > 3000 ? 40 : 14), decision)), name);
@@ -133,6 +125,7 @@ test('the real command does what the model does, event by event', (t) => {
   const template = git(w.remote, 'show', 'main:docs/roadmap/nodes/a.json').replace('"title": "A0"', '"title": "A"');
   const titles = (names, read) => Object.fromEntries(NODES.filter((id) => names.includes(`${id.toLowerCase()}.json`)).map((id) => [id, JSON.parse(read(id.toLowerCase())).title]));
   // The races need an exact moment, so they stay with the tests that name them.
+  // The later ways of an older pull request are played with real Git in publish-older.test.mjs as well.
   // And a node that went to an issue cannot be added again under its ID, so a missing node is not edited.
   const real = (seed, length) => sequence(seed, length).map((e) => (['publishRace', 'publishLate'].includes(e.op) ? { ...e, op: 'publish' } : e.op === 'publishKilled' && e.pick % 4 === 2 ? { ...e, pick: 1 } : e)).reduce((list, e) => {
     let isThere = true;
@@ -140,7 +133,7 @@ test('the real command does what the model does, event by event', (t) => {
     return ['edit', 'editBack'].includes(e.op) && !isThere ? list : [...list, e];
   }, []);
   const seeds = LONG ? Array.from({ length: 12 }, (_, i) => i + 1) : [9];
-  const lists = [...seeds.map((seed) => [`seed ${seed}`, real(seed, LONG ? 25 : 16)]), ...Object.entries(OLDER).map(([name, text]) => [name, events(text)]), ['after a rewrite', events('edit B, publish, merge, publish, rewrite 6, publish take base, cherryPick B, publish, publish take base')]];
+  const lists = [...seeds.map((seed) => [`seed ${seed}`, real(seed, LONG ? 25 : 16)]), ...Object.entries(OLDER).slice(0, LONG ? undefined : 2).map(([name, text]) => [name, events(text)]), ['after a rewrite', events('edit B, publish, merge, publish, rewrite 6, publish take base, cherryPick B, publish, publish take base')]];
   for (const [name, list] of lists) {
     const world = list === lists[0][1] ? w : makePublishWorld(t, NODES.map((id) => ({ id, title: `${id}0` })));
     const start = new Map(NODES.map((id) => [id, `${id}0`]));
