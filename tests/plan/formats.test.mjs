@@ -87,3 +87,8 @@ test('IMPERIUM_PLAN_* wins over DOCTRINE_PLAN_*, which still works alone', (t) =
   assert.equal(listed({ DOCTRINE_PLAN_DIR: first }).value, revisionOf(first));
   assert.equal(listed({ DOCTRINE_PLAN_DIR: first, IMPERIUM_PLAN_DIR: second }).value, revisionOf(second));
 });
+
+test('FORMATS.md lets a reader without the lock read one file, and several only with the proof', () => {
+  const formats = fs.readFileSync(path.join(REPO_ROOT, 'plugins', 'imperium-tools', 'tools', 'plan', 'FORMATS.md'), 'utf8');
+  assert.match(formats, /may read without it: one plan file as it is, or several if it proves that no plan file changed/);
+});
