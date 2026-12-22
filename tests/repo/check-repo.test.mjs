@@ -315,6 +315,26 @@ test('nothing automatic: a submodule recorded in the Git index under plugins/, p
   expectProblem({}, `${path}: nothing automatic: a submodule under plugins/`, undefined, prepare);
 });
 
+// Windows and macOS may check a folder named Plugins/ out inside plugins/, so the folder name is compared without case.
+test('nothing automatic: a submodule under a case variant of plugins/ is refused', () => {
+  const path = `Plugins/imperium-tools/skills/s`;
+  const prepare = (root) => {
+    git(root, 'init', '-q');
+    git(root, 'update-index', '--add', '--cacheinfo', `160000,${SUBMODULE_COMMIT},${path}`);
+  };
+  expectProblem({}, `${path}: nothing automatic: a submodule under plugins/`, undefined, prepare);
+});
+
+test('nothing automatic: a link under a case variant of plugins/ is refused', () => {
+  const path = `Plugins/imperium-tools/linked`;
+  const prepare = (root) => {
+    git(root, 'init', '-q');
+    const blob = spawnSync('git', ['hash-object', '-w', path], { cwd: root, encoding: 'utf8' }).stdout.trim();
+    git(root, 'update-index', '--add', '--cacheinfo', `120000,${blob},${path}`);
+  };
+  expectProblem({ [path]: '../../..' }, `${path}: nothing automatic: a link under plugins/`, undefined, prepare);
+});
+
 test('private data: UTF-16 text is read', () => {
   const text = `first\nsee ${secrets()['e-mail address']} here\n`;
   const little = Buffer.from(`\uFEFF${text}`, 'utf16le');
