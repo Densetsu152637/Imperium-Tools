@@ -8,23 +8,47 @@ import { clean } from './text.mjs';
 /** Settings of a surrounding Git command (a hook, a rebase) would point at another repository. */
 const env = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|PREFIX|OBJECT_DIRECTORY|NAMESPACE)$/i.test(k)));
 
-/** Run git in a folder. Returns its output without the last line break, or its message. */
+/** Run git in a folder. Returns its output without the last line break, or its message and exit status. */
 export function git(cwd, ...args) {
   try {
     return ok(execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: env(), windowsHide: true, timeout: 60000, maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'pipe'] }).replace(/\r?\n$/, ''));
   } catch (e) {
-    return err(e.code === 'ENOENT' ? 'git is not installed or not on PATH' : clean(e.stderr || e.message, 300));
+    return { ...err(e.code === 'ENOENT' ? 'git is not installed or not on PATH' : clean(e.stderr || e.message, 300)), status: e.status ?? null };
   }
 }
 
 /** The one spelling of an existing path: links resolved, the case of the disk, forward slashes. */
 export const realPath = (p) => fs.realpathSync.native(p).split(path.sep).join('/');
 
-/** The worktree that holds a folder: { top, gitDir (private to this worktree), commonDir }, or null outside Git. */
+/**
+ * What the file system says about the repository around an existing folder, without asking Git:
+ * { top, gitDir (private to this worktree), commonDir }, or null when no parent holds a `.git`.
+ */
+export function repositoryAround(folder) {
+  const start = attempt(() => fs.realpathSync.native(folder));
+  if (!start.ok) return null;
+  for (let at = start.value; ; at = path.dirname(at)) {
+    const mark = path.join(at, '.git');
+    const seen = attempt(() => fs.statSync(mark, { throwIfNoEntry: false }));
+    if (!seen.ok || seen.value) {
+      const link = seen.value?.isFile() ? attempt(() => /^gitdir: (.+?)\s*$/m.exec(fs.readFileSync(mark, 'utf8'))?.[1]).value : null;
+      const gitDir = link ? path.resolve(at, link) : mark;
+      const common = attempt(() => fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim());
+      return { top: at, gitDir, commonDir: common.ok ? path.resolve(gitDir, common.value) : gitDir };
+    }
+    if (path.dirname(at) === at) return null;
+  }
+}
+
+/**
+ * The worktree that holds a folder, as Git sees it: { top, gitDir (private to this worktree), commonDir }; null outside Git.
+ * When a parent holds a `.git` but Git does not answer (not installed, or it refuses the owner), that is an error and
+ * never "outside Git": such a folder would otherwise get rules and claims of its own.
+ */
 export function worktreeOf(folder) {
+  if (!repositoryAround(folder)) return ok(null);
   const read = git(folder, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir');
-  if (!read.ok) return null;
+  if (!read.ok) return err(`${folder} is in a Git repository, but Git does not answer: ${read.error}`);
   const [top, gitDir, commonDir] = read.value.split(/\r?\n/);
-  const real = attempt(() => ({ top: realPath(top), gitDir: realPath(gitDir), commonDir: realPath(commonDir) }));
-  return real.ok ? real.value : null;
+  return attempt(() => ({ top: realPath(top), gitDir: realPath(gitDir), commonDir: realPath(commonDir) }));
 }

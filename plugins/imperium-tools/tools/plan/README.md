@@ -207,9 +207,11 @@ plan.mjs live init --plan docs/roadmap --name roadmap --dir ../plan-live --base 
 plan.mjs list --plan @roadmap
 ```
 
-- The live copy is a new linked Git worktree that holds only the plan folder. It has a detached HEAD and is locked, so that cleaning up worktrees leaves it alone. Git's sparse checkout turns on the setting `extensions.worktreeConfig` for the repository. Never commit, check out or reset in that folder.
+- The live copy is a new linked Git worktree that holds only the plan folder. It has a detached HEAD and is locked, so that cleaning up worktrees leaves it alone. Never commit, check out or reset in that folder.
+- Because the live copy holds only a part of the files, Git turns on the setting `extensions.worktreeConfig` for the whole repository; `live init` says so. To give up a live plan, first take over what it holds. Then run `git worktree unlock <folder>` and `git worktree remove <folder>`, and remove its entry from `live.json`. If no other worktree has settings of its own (`config.worktree` in its private Git folder), `git config --unset extensions.worktreeConfig` undoes the setting.
 - `--plan @roadmap` works from every folder. `live list` shows the names. The registry is in `~/.imperium-tools/plan-state/` (`IMPERIUM_PLAN_STATE_DIR` moves it); sandboxed hosts must allow writing there and in the live folder.
-- An edit of another branch's copy of the plan is refused (exit code 6). Reading it works, with a remark.
+- An edit of another branch's copy of the plan is refused (exit code 6). Reading it works, with a remark. The same holds when it cannot be known what a copy is: Git gives no answer, or `live.json` is lost or in another state folder.
+- **Older copies of this tool,** release 0.1.0 included, know nothing of live plans. They edit the live folder and branch copies without roles, claims or history. Do not use them on a plan that has a live copy.
 - `history [<ID>] [--actor <who>] [--since <time>]` shows who changed which fields, never the text. It is kept in the live folder and not in Git.
 - There is no command yet that brings the live plan back into a branch. Until then, use a live plan only for trials.
 
@@ -247,9 +249,12 @@ On a live plan, only the coordinating session changes the graph and decides what
 
 1. `claim reconcile` once, when the claim store is new. It lists every sign of work under way and changes nothing. Then answer with `--held <IDs>` and `--free <IDs>`, or `--free rest`.
 2. `claim take <ID> --worktree <folder> [--holder <name>] [--branch <name>]` gives a node to a worktree. It refuses a node that cannot start yet.
-3. `claim takeover <ID> --note <why> --worktree <folder>` replaces a holder that is gone. Stop that agent first. It refuses while somebody worked in the old folder during the last 15 minutes, unless you add `--force`. The new branch name has a number, so two agents never push to one branch.
+3. `claim takeover <ID> --note <why> --worktree <folder>` replaces a holder that is gone. Stop that agent first. It refuses while somebody worked in the old folder during the last 15 minutes, unless you add `--force`. The new holder needs another folder, and the new branch name has a number, so two agents never push to one branch.
 4. `set <ID> --pr <ref>` also ends the claim of a holder that is gone.
-5. `claim reset --note <why>` puts a damaged store aside, without deleting it. Then run `claim reconcile` again.
+5. `claim drop <ID> --note <why>` ends a claim without a new holder. It does not look at the node, so it also works when the node is done, merged into another or gone.
+6. `claim reset --note <why>` puts a damaged store aside, without deleting it. Then run `claim reconcile` again.
+
+A claim belongs to a folder, not to one agent. If you end a claim and give a node to the same folder again, an agent that still runs there goes on with the new claim. The tool cannot tell the two apart, so stop the old agent first or use a new worktree.
 
 `--branch-copy` allows an edit of a branch's own copy, for example for a trial. On a live plan every replaced value needs `--if-node`.
 

@@ -1,10 +1,12 @@
 // One live copy of a plan that every worktree and every host edits, and how a command finds it.
 //   registry    <state folder>/live.json: plan key -> { name, worktree, plan, base }
+//   marker      plan-live.json in the private Git folder of the live copy, so that a lost registry does not turn the live
+//               plan into an ordinary one without roles
 //   claim file  plan-claim.json in the private Git folder of the claimed worktree, so it can never be committed
 // The live copy is a linked, locked Git worktree with a detached HEAD that holds only the plan folder.
 import fs from 'node:fs';
 import path from 'node:path';
-import { git, realPath, worktreeOf } from './git.mjs';
+import { git, realPath, repositoryAround, worktreeOf } from './git.mjs';
 import { HISTORY_FILE } from './history.mjs';
 import { attempt, err, ok, usageErr } from './result.mjs';
 import { notAllowed } from './rights.mjs';
@@ -16,6 +18,7 @@ const COPY_EXIT = 6;
 const FORMAT = 1;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 const CLAIM_FILE = 'plan-claim.json';
+const MARKER_FILE = 'plan-live.json';
 const registryFile = (env) => path.join(stateDir(env), 'live.json');
 const isText = (v) => typeof v === 'string' && v !== '';
 
@@ -30,12 +33,51 @@ export function readRegistry(env) {
 }
 
 const samePath = (a, b) => attempt(() => realPath(a) === realPath(b)).value === true;
-const present = (plan) => (fs.existsSync(path.join(plan.plan, 'plan.json')) ? ok(plan)
-  : err(`the live plan "${plan.name}" is registered at ${plan.plan}, but no plan is there. Nothing was done; the coordinating session has to restore it`));
+const readMarker = (gitDir) => {
+  const file = path.join(gitDir, MARKER_FILE);
+  if (!fs.existsSync(file)) return null;
+  const read = attempt(() => JSON.parse(fs.readFileSync(file, 'utf8')));
+  return { file, ...(read.ok && read.value && typeof read.value === 'object' ? read.value : {}) };
+};
+
+/** A registered live plan that is there and is the one that was registered, or an error. */
+function present(plan) {
+  if (!fs.existsSync(path.join(plan.plan, 'plan.json'))) return err(`the live plan "${plan.name}" is registered at ${plan.plan}, but no plan is there. Nothing was done; the coordinating session has to restore it`);
+  const at = repositoryAround(plan.plan);
+  const marker = at && readMarker(at.gitDir);
+  return marker?.key === plan.key ? ok(plan) : err(`the registry names ${plan.plan} as the live plan "${plan.name}", but that folder is not marked as this plan. Nothing was done; the coordinating session has to look at live.json`);
+}
+
+/** Before a write: does the plan still have the key it is registered under? Another origin would mean another claim store. */
+export function checkKey(live) {
+  const key = planKey(live.plan);
+  if (!key.ok) return key;
+  return key.value === live.key ? ok(null) : err(`the live plan "${live.name}" is registered under another key than its repository gives now, probably because the address of origin changed. Nothing was done; set the address back, or have the coordinating session correct live.json`);
+}
 
 /**
- * Find the plan a command means. `given` is @<name> or a folder. Returns { dir, live, copyOf }: `live` is the entry when the
- * folder is the live copy; `copyOf` is the entry when it is another branch's copy of a plan that has a live one.
+ * The marker of a live copy: of the folder itself (`isOwn`), or of one in the same repository for the same plan. Found
+ * without Git. A marker that the registry does not know means that live.json is lost or that IMPERIUM_PLAN_STATE_DIR names
+ * another folder.
+ */
+function markedLive(dir) {
+  const at = repositoryAround(dir);
+  if (!at) return null;
+  const own = readMarker(at.gitDir);
+  if (own) return { ...own, isOwn: true };
+  const inside = path.relative(at.top, fs.realpathSync.native(dir)).split(path.sep).join('/');
+  const others = attempt(() => fs.readdirSync(path.join(at.commonDir, 'worktrees'))).value ?? [];
+  return others.map((name) => readMarker(path.join(at.commonDir, 'worktrees', name))).find((m) => m && m.inside === inside) ?? null;
+}
+const refuseUnregistered = (marker) => ({
+  ...err(`this plan has a live copy${marker.plan ? ` (${marker.plan})` : ''}, but the registry in use does not know it. Nothing was changed. Set IMPERIUM_PLAN_STATE_DIR to the folder where it was registered, or have the coordinating session put the entry back into live.json; ${marker.file} holds it`),
+  exit: COPY_EXIT, data: { code: 'live-unregistered' },
+});
+
+/**
+ * Find the plan a command means. `given` is @<name> or a folder. Returns { dir, live, copyOf, noWrites }: `live` is the
+ * entry when the folder is the live copy; `copyOf` is the entry when it is another branch's copy of a plan that has a live
+ * one; `noWrites` is the refusal for every write when it cannot be known what the folder is.
  */
 export function locatePlan(env, given) {
   const plans = readRegistry(env);
@@ -49,9 +91,29 @@ export function locatePlan(env, given) {
   }
   const dir = path.resolve(given);
   const live = entries.find((p) => samePath(p.plan, dir));
-  if (live || entries.length === 0 || !fs.existsSync(dir)) return ok({ dir, live: live ?? null, copyOf: null });
-  const key = planKey(dir);
-  return ok({ dir, live: null, copyOf: key.ok ? entries.find((p) => p.key === key.value) ?? null : null });
+  if (live) {
+    const there = present(live);
+    return there.ok ? ok({ dir, live, copyOf: null }) : there;
+  }
+  if (!fs.existsSync(dir)) return ok({ dir, live: null, copyOf: null });
+  const key = entries.length ? planKey(dir) : ok(null);
+  const marker = markedLive(dir);
+  // The marker of a live copy in the same repository tells a branch copy even when Git gives no answer.
+  const known = key.ok ? key.value : marker?.isOwn ? null : marker?.key;
+  const copyOf = marker?.isOwn ? null : entries.find((p) => p.key === known) ?? null;
+  const lost = copyOf ? null : marker;
+  const noWrites = lost ? refuseUnregistered(lost) : copyOf || key.ok ? null : { ...err(`it cannot be told whether this is a branch's own copy of a live plan, so nothing was changed. ${key.error}`), exit: COPY_EXIT, data: { code: 'plan-unknown' } };
+  return ok({ dir, live: null, copyOf, noWrites });
+}
+
+/** True when a file or folder to be written lies in a live copy, registered or marked. */
+export function isInLive(env, target) {
+  let at = path.resolve(target);
+  while (!fs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
+  const real = attempt(() => realPath(at)).value;
+  const plans = readRegistry(env);
+  const around = repositoryAround(at);
+  return Boolean(around && readMarker(around.gitDir)) || !plans.ok || Object.values(plans.value).some((p) => real === p.worktree || real?.startsWith(`${p.worktree}/`));
 }
 
 export const refuseCopy = (copyOf) => ({
@@ -63,7 +125,9 @@ const NO_CLAIM = 'this folder holds no claim on a node. Here you may read the pl
 
 /** The claim file of the worktree that holds `cwd`: { top, claim: { key, plan, node, token } }. There is no way to name another folder. */
 export function readClaimFile(cwd) {
-  const at = worktreeOf(cwd);
+  const place = worktreeOf(cwd);
+  if (!place.ok) return notAllowed(`the claim of this folder cannot be checked, so nothing was changed. ${place.error}`, { code: 'no-claim' });
+  const at = place.value;
   const read = at && attempt(() => JSON.parse(fs.readFileSync(path.join(at.gitDir, CLAIM_FILE), 'utf8')));
   const claim = read?.ok ? read.value : null;
   if (claim?.format !== FORMAT || !['key', 'plan', 'node', 'token'].every((k) => isText(claim[k]))) return notAllowed(NO_CLAIM, { code: 'no-claim' });
@@ -75,8 +139,13 @@ export function planOfClaim(env, claim) {
   const plans = readRegistry(env);
   if (!plans.ok) return plans;
   const entry = plans.value[claim.key];
-  if (!entry) return ok({ dir: claim.plan, live: null, copyOf: null });
+  if (!entry) {
+    const lost = fs.existsSync(claim.plan) ? markedLive(claim.plan) : null;
+    return lost ? refuseUnregistered(lost) : ok({ dir: claim.plan, live: null, copyOf: null });
+  }
   const there = present({ key: claim.key, ...entry });
+  const same = there.ok ? checkKey(there.value) : there;
+  if (!same.ok) return same;
   return there.ok ? ok({ dir: entry.plan, live: there.value, copyOf: null }) : there;
 }
 
@@ -111,7 +180,9 @@ export function initLive(ctx, source, { name, dir, base }) {
   if (isNetworkPath(dir)) return err(`${dir} is on another machine. File times and locks are not reliable there, so a live plan needs a local disk`);
   const target = path.resolve(dir);
   if (fs.existsSync(target)) return err(`${target} exists already; name a new folder`);
-  const at = worktreeOf(source);
+  const place = worktreeOf(source);
+  if (!place.ok) return place;
+  const at = place.value;
   if (!at) return err(`${source} is not in a Git repository`);
   const inside = path.posix.relative(at.top, realPath(source));
   if (!inside) return err('the plan is the whole repository; a live plan needs a folder of its own');
@@ -138,8 +209,11 @@ export function initLive(ctx, source, { name, dir, base }) {
       () => excludeHistory(at.commonDir),
       () => {
         const plan = { name, worktree: realPath(target), plan: realPath(path.join(target, inside)), base };
+        const own = worktreeOf(target);
+        if (!own.ok) return own;
         const temp = `${registryFile(ctx.env)}.${process.pid}.tmp`;
         return attempt(() => {
+          fs.writeFileSync(path.join(own.value.gitDir, MARKER_FILE), `${JSON.stringify({ format: FORMAT, key: key.value, inside, ...plan }, null, 2)}\n`);
           fs.writeFileSync(temp, `${JSON.stringify({ format: FORMAT, plans: { ...plans.value, [key.value]: plan } }, null, 2)}\n`);
           fs.renameSync(temp, registryFile(ctx.env));
           return plan;

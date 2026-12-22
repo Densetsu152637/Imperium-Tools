@@ -83,6 +83,88 @@ test('a registered live plan whose folder is gone is named, and nothing falls ba
   assert.match(w.any('show', 'A').error.error, /registry of live plans .* cannot be read/);
 });
 
+/** Two ways in which Git gives no answer although the folder is in a repository. */
+const NO_GIT = { 'git is not on PATH': { PATH: '', Path: '' }, 'git refuses the owner of the folder': { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' } };
+for (const [how, env] of Object.entries(NO_GIT)) {
+  test(`when ${how}, a branch copy is not taken for an ordinary plan and gets no claim store of its own`, (t) => {
+    const w = makeWorld(t, AB);
+    const tree = w.claim('A');
+    git(w.path, 'clone', '-q', w.repo, path.join(w.path, 'clone'));
+    const clone = path.join(w.path, 'clone', 'docs', 'roadmap'); // no marker is near, so only Git could tell
+    const before = [filesIn(w.source), filesIn(w.plan), filesIn(w.env.IMPERIUM_PLAN_STATE_DIR)];
+    for (const [plan, code] of [[w.source, 'not-the-live-plan'], [clone, 'plan-unknown']]) {
+      for (const args of [['set', 'A', '--note', 'x'], ['claim', 'take', 'B', '--worktree', tree], ['claim', 'reconcile', '--free', 'rest'], ['sync', '--apply']]) {
+        const r = w.run(w.code, [...args, '--plan', plan], env);
+        assert.deepEqual([r.code, r.error.code], [6, code], `${args.join(' ')}: ${r.stderr}`);
+        if (code === 'plan-unknown') assert.match(r.error.error, /in a Git repository, but Git does not answer/);
+        assert.doesNotMatch(r.stderr, SECRET);
+      }
+    }
+    assert.notEqual(w.run(tree, ['update', '--note', 'x'], env).code, 0);
+    assert.notEqual(w.run(w.code, ['set', 'A', '--note', 'x', '--plan', '@roadmap', '--as', 'root'], env).code, 0);
+    assert.deepEqual([filesIn(w.source), filesIn(w.plan), filesIn(w.env.IMPERIUM_PLAN_STATE_DIR)], before);
+    assert.equal(w.run(w.code, ['show', 'A', '--plan', w.source], env).data.id, 'A'); // reading goes on
+    // Without any live plan or claim, editing still needs no Git, but a claim does.
+    const alone = { ...env, IMPERIUM_PLAN_STATE_DIR: path.join(w.path, 'other-state') };
+    const plain = makeWorld(t, AB, { live: false });
+    assert.equal(plain.run(plain.code, ['set', 'A', '--note', 'x', '--plan', plain.source], alone).code, 0);
+    assert.equal(plain.run(plain.code, ['claim', 'reconcile', '--free', 'rest', '--plan', plain.source], alone).code, 1);
+    assert.equal(fs.existsSync(alone.IMPERIUM_PLAN_STATE_DIR), false);
+  });
+}
+
+test('without its registry a live plan keeps its roles: every write is refused, there and in a branch copy', (t) => {
+  const w = makeWorld(t, AB);
+  const tree = w.claim('A');
+  const registry = path.join(w.env.IMPERIUM_PLAN_STATE_DIR, 'live.json');
+  const entry = fs.readFileSync(registry, 'utf8');
+  const elsewhere = { IMPERIUM_PLAN_STATE_DIR: path.join(w.path, 'state-2') };
+  const attempts = (env) => [
+    ...[w.plan, w.source].flatMap((plan) => [['set', 'A', 'status', 'done'], ['set', 'A', '--note', 'x', '--as', 'root'], ['claim', 'reconcile', '--free', 'rest'], ['claim', 'take', 'A', '--worktree', tree], ['live', 'init', '--name', 'two', '--dir', path.join(w.path, 'two'), '--base', 'main']]
+      .map((args) => w.run(w.code, [...args, '--plan', plan], env))),
+    w.run(tree, ['update', '--note', 'x'], env), w.run(tree, ['claim', 'end', '--pr', 'o/r#1'], env),
+  ];
+  const before = [filesIn(w.plan), filesIn(w.source)];
+  const check = (env) => {
+    for (const r of attempts(env)) assert.deepEqual([r.code, r.error?.code], [6, 'live-unregistered'], r.stderr);
+    assert.deepEqual([filesIn(w.plan), filesIn(w.source)], before);
+    assert.equal(w.run(w.code, ['show', 'A', '--plan', w.plan], env).data.id, 'A');
+  };
+  check(elsewhere);
+  assert.equal(fs.existsSync(elsewhere.IMPERIUM_PLAN_STATE_DIR), false);
+  fs.rmSync(registry);
+  check({});
+  fs.writeFileSync(registry, entry);
+  good(w.in(tree, 'update', '--note', 'back again'));
+});
+
+test('a registry entry counts only for the plan it was made for', (t) => {
+  const w = makeWorld(t, AB);
+  const tree = w.claim('A');
+  git(w.repo, 'remote', 'set-url', 'origin', 'https://github.com/acme/renamed.git');
+  for (const r of [w.root('set', 'A', '--note', 'x'), w.in(tree, 'update', '--note', 'x')]) assert.match(r.error.error, /registered under another key/);
+  git(w.repo, 'remote', 'set-url', 'origin', 'https://github.com/Acme/Plans.git');
+  const registry = path.join(w.env.IMPERIUM_PLAN_STATE_DIR, 'live.json');
+  const doc = JSON.parse(fs.readFileSync(registry, 'utf8'));
+  const [entry] = Object.values(doc.plans);
+  fs.writeFileSync(registry, JSON.stringify({ ...doc, plans: { ['f'.repeat(32)]: entry } }));
+  assert.match(w.any('show', 'A').error.error, /not marked as this plan/);
+});
+
+test('live init says that it changes a setting of the repository, and only root writes pages into a live folder', (t) => {
+  const w = makeWorld(t, AB, { live: false });
+  assert.match(w.run(w.repo, ['live', 'init', '--plan', w.source, '--name', 'roadmap', '--dir', w.liveDir, '--base', 'main']).stderr, /extensions\.worktreeConfig/);
+  assert.equal(git(w.repo, 'config', 'extensions.worktreeConfig'), 'true');
+  const inside = path.join(w.plan, 'out');
+  for (const args of [['render', '--out', inside, '--plan', '@roadmap'], ['render', '--out', inside, '--plan', w.source], ['view', '--force', '--out', path.join(w.plan, 'nodes', 'a.json'), '--plan', '@roadmap']]) {
+    const r = w.in(w.code, ...args);
+    assert.deepEqual([r.code, r.error.code], [7, 'not-allowed'], args.join(' '));
+  }
+  assert.equal(fs.existsSync(inside), false);
+  good(w.in(w.code, 'render', '--out', path.join(w.path, 'pages'), '--plan', '@roadmap'));
+  good(w.root('render', '--out', inside));
+});
+
 test('S2.3 update changes only the claimed node; another ID, folder or token changes nothing', (t) => {
   const w = makeWorld(t, AB);
   const tree = w.claim('A');
@@ -161,7 +243,7 @@ const EXAMPLES = {
   'move-to-issue': ['move-to-issue', 'B', 'o/r#1'], complete: ['complete', 'A', '--prs', 'o/r#1'], accept: ['accept', 'A', '--title-covered', 'yes'], 'import-md': ['import-md', 'x.md'],
   'gate add': ['gate', 'add', 'G'], 'gate open': ['gate', 'open', 'G'], 'gate close': ['gate', 'close', 'G'], 'repo alias': ['repo', 'alias', 'o/r'], 'repo rm': ['repo', 'rm', 'o/r'],
   'sync --apply': ['sync', '--apply'], 'sync --accept-history': ['sync', 'main', '--accept-history', 'o/r'], 'repair --keep-current': ['repair', '--keep-current', '--note', 'x'],
-  'claim take': ['claim', 'take', 'A'], 'claim takeover': ['claim', 'takeover', 'A', '--note', 'x'], 'claim reconcile': ['claim', 'reconcile'], 'claim reset': ['claim', 'reset', '--note', 'x'],
+  'claim take': ['claim', 'take', 'A'], 'claim takeover': ['claim', 'takeover', 'A', '--note', 'x'], 'claim drop': ['claim', 'drop', 'A', '--note', 'x'], 'claim reconcile': ['claim', 'reconcile'], 'claim reset': ['claim', 'reset', '--note', 'x'],
   'live init': ['live', 'init', '--name', 'x', '--dir', 'y', '--base', 'main'],
 };
 

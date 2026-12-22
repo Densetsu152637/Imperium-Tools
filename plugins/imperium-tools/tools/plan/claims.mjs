@@ -51,7 +51,7 @@ const over = (message, code, claim) => ({ ...err(message), exit: RIGHTS_EXIT, da
 export function claimByToken(db, token, worktree) {
   const claim = db.prepare('SELECT * FROM claims WHERE token_hash = ?').get(hashOf(String(token)));
   if (!claim) return over('this claim is not valid. Change nothing, and report that to the coordinating session', 'claim-invalid');
-  const ended = { 'handed-in': 'was handed in with its pull request', released: 'was given back', 'taken-over': 'was taken over by somebody else' }[claim.state];
+  const ended = { 'handed-in': 'was handed in with its pull request', released: 'was given back, or ended by the coordinating session', 'taken-over': 'was taken over by somebody else' }[claim.state];
   if (ended) return over(`the claim on ${claim.node} ${ended}. Stop work on it, push nothing more, and report that to the coordinating session`, 'claim-ended', claim);
   if (worktree !== null && claim.worktree !== worktree) return over(`the claim on ${claim.node} belongs to another folder`, 'claim-elsewhere', claim);
   return ok(claim);

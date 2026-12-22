@@ -33,13 +33,16 @@ export function normalUrl(url) {
 /** The store key from its two parts. */
 export const keyOf = (home, inside) => createHash('sha256').update(['imperium-plan-key/1', home, inside].join('\n')).digest('hex').slice(0, 32);
 
-/** The key of a plan folder, the same in every worktree and clone of its repository. */
+/** The key of a plan folder, the same in every worktree and clone of its repository. An error when Git does not answer. */
 export function planKey(dir) {
   const real = attempt(() => realPath(dir));
   if (!real.ok) return err(`no plan directory ${dir}`);
-  const at = worktreeOf(dir);
+  const place = worktreeOf(dir);
+  if (!place.ok) return place;
+  const at = place.value;
   if (!at) return ok(keyOf(real.value, ''));
   const url = git(dir, 'config', '--get', 'remote.origin.url');
+  if (!url.ok && url.status !== 1) return err(`Git does not say where ${dir} comes from: ${url.error}`); // 1: there is no origin
   return ok(keyOf(url.ok && url.value ? normalUrl(url.value) : at.commonDir, path.posix.relative(at.top, real.value) || '.'));
 }
 

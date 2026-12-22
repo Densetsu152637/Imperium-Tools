@@ -31,12 +31,16 @@ function planRepos({ plan, nodes }, policy) {
   return { found, unresolved: uniqSorted([...nodes.values()].flatMap((n) => nodeRepoKeys(plan, n).unresolved.map((r) => canonicalRepo(plan, r)))) };
 }
 
-/** The active claims of the plan: Map<id, claim>. Most plans have no store, and then nothing is asked. */
+/**
+ * The active claims of the plan: Map<id, claim>. Most plans have no store, and then nothing is asked. When nobody can say
+ * which store is the plan's, reading goes on without claims, and `isUnsure` keeps sync from writing.
+ */
 function heldNodes(ctx) {
   const any = attempt(() => fs.readdirSync(stateDir(ctx.env)).some((f) => f.endsWith('.sqlite')));
   if (!any.ok || !any.value) return ok(new Map());
   const key = ctx.live ? ok(ctx.live.key) : planKey(ctx.dir);
-  const claims = key.ok ? withStore(ctx.env, key.value, (db) => ok(activeClaims(db))) : ok(null);
+  if (!key.ok) return ok(Object.assign(new Map(), { isUnsure: key.error }));
+  const claims = withStore(ctx.env, key.value, (db) => ok(activeClaims(db)));
   return claims.ok ? ok(new Map((claims.value ?? []).map((c) => [c.node, c]))) : claims;
 }
 
@@ -287,6 +291,7 @@ export function syncCommand(ctx, pos, f) {
   const state = start.value;
   const before = known(ctx, state);
   if (!before.ok) return before;
+  if (f.apply && before.value.claims.isUnsure) return err(`nothing was written, because the claims of this plan cannot be read: ${before.value.claims.isUnsure}`);
   const only = f.repo?.map((r) => repoKey(state.plan, r) ?? r);
   const stranger = only?.find((key) => !before.value.repos.found.has(key));
   if (stranger) return err(`the plan uses no repository ${stranger}`);

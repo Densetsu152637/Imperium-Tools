@@ -1,4 +1,4 @@
-// The commands around claims: claim take, renew, end, release, takeover, list, reconcile, reset, and `update`, with which an
+// The commands around claims: claim take, renew, end, release, takeover, drop, list, reconcile, reset, and `update`, with which an
 // agent reports about its own node. Locks are always taken in one order: the plan, then the claim store.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -78,7 +78,9 @@ function obstacle(state, node, { facts, policy }) {
 /** Claim for a folder: checks the node and the folder, then stores the claim and puts its file into the folder's Git data. */
 function claimFor(ctx, id, f, before) {
   const folder = path.resolve(ctx.cwd, last(f, 'worktree') ?? '.');
-  const at = fs.existsSync(folder) ? worktreeOf(folder) : null;
+  const place = fs.existsSync(folder) ? worktreeOf(folder) : ok(null);
+  if (!place.ok) return place;
+  const at = place.value;
   if (!at) return err(`${folder} is not in a Git worktree; create the node's worktree first`);
   if (ctx.live && realPath(ctx.live.worktree) === at.top) return err('the live plan folder is not a place to work in; name the worktree of the node');
   const branch = last(f, 'branch');
@@ -93,7 +95,7 @@ function claimFor(ctx, id, f, before) {
     const key = storeKey(ctx);
     if (!key.ok) return key;
     return withStore(ctx.env, key.value, (db) => {
-      const old = before(db);
+      const old = before(db, at.top);
       if (!old.ok) return old;
       const taken = takeClaim(db, { node: id, worktree: at.top, branch, name: `node/${slug(id)}`, who: whoIs(ctx, f), now: ctx.now });
       if (!taken.ok) return taken;
@@ -117,9 +119,11 @@ const take = (ctx, [, , id], f) => (id ? claimFor(ctx, id, f, () => ok(null)) : 
 function takeover(ctx, [, , id], f) {
   const note = last(f, 'note')?.trim();
   if (!id || !note) return usageErr('usage: claim takeover <ID> --note <why> [--worktree <folder>] [--holder <who>]');
-  return claimFor(ctx, id, f, (db) => {
+  return claimFor(ctx, id, f, (db, top) => {
     const claim = activeClaim(db, id);
     if (!claim) return err(`${id} has no active claim; use claim take`);
+    // The claim file of a folder serves whoever works there, so in the same folder the old agent would get the new token.
+    if (claim.worktree === top) return { ...err(`${top} is the folder of the claim that you take over. An agent that still runs there would simply go on with the new claim. Name another worktree with --worktree; the earlier work is on branch ${claim.branch}`), data: { code: 'same-folder' } };
     const quiet = ctx.now.getTime() - lastChange(claim.worktree, claim.branch);
     if (quiet < QUIET_MS && !f.force) return { ...err(`somebody worked in ${claim.worktree} less than 15 minutes ago. Stop ${claim.holder} first; --force takes over all the same`), data: { code: 'busy' } };
     endClaim(db, claim, 'taken-over', ctx.now, note);
@@ -157,6 +161,19 @@ const release = (ctx, _pos, f) => withOwnClaim(ctx, f, (db, claim) => {
   endClaim(db, claim, 'released', ctx.now, last(f, 'note')?.trim() ?? null);
   return ok({ text: `gave ${claim.node} back`, data: { id: claim.node, state: 'released' } });
 });
+
+/** End a claim without looking at its node, which may be finished, merged into another or gone. */
+function drop(ctx, [, , id], f) {
+  const note = last(f, 'note')?.trim();
+  if (!id || !note) return usageErr('usage: claim drop <ID> --note <why>');
+  const r = onClaims(ctx, (db) => {
+    const claim = activeClaim(db, id);
+    if (!claim) return err(`${id} has no active claim`);
+    endClaim(db, claim, 'released', ctx.now, note);
+    return ok({ text: `ended the claim of ${claim.holder} on ${id}; branch ${claim.branch} and ${claim.worktree} are as they were`, data: { id, state: 'released', holder: claim.holder, branch: claim.branch, worktree: claim.worktree } });
+  });
+  return r.ok && r.value === null ? err(`${id} has no active claim`) : r;
+}
 
 function list(ctx, _pos, f) {
   const r = onClaims(ctx, (db) => ok((f.all ? db.prepare('SELECT * FROM claims ORDER BY seq').all() : activeClaims(db)).map((c) => withLife(c, ctx.now))));
@@ -235,7 +252,7 @@ function reset(ctx, _pos, f) {
   }, ctx);
 }
 
-const ACTIONS = { take, takeover, renew, end, release, list, reconcile, reset };
+const ACTIONS = { take, takeover, drop, renew, end, release, list, reconcile, reset };
 export function claimCommand(ctx, pos, f) {
   const action = Object.hasOwn(ACTIONS, pos[1] ?? '') ? ACTIONS[pos[1]] : null;
   if (!action) return usageErr(`usage: claim ${Object.keys(ACTIONS).join('|')}`);

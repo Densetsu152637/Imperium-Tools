@@ -21,6 +21,7 @@
 //   accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes|no [--reason <why>]   judge the merged work
 //   live init --plan <dir> --name <n> --dir <new folder> --base <branch> | live list    one live copy for everybody: @<n>
 //   claim take <ID> [--worktree <folder> --branch b --holder who] | claim takeover <ID> --note <why> | claim list [--all]
+//   claim drop <ID> --note <why>
 //   claim reconcile [--held A,B] [--free C|rest] | claim reset --note <why>
 //   claim renew | claim end --pr <ref> | claim release    for the claim of the current folder
 //   update [--status s --reason r] [--note t] [--pr ref] [--evidence "2=<text>" --if-node <rev>]    about the claimed node
@@ -46,13 +47,13 @@ import { byHolds, chainRoot, holdCounts, oversplitChains } from './plan/graph.mj
 import { readHistory } from './plan/history.mjs';
 import { parseStagedPlan } from './plan/importmd.mjs';
 import { isMain } from './plan/is-main.mjs';
-import { initLive, readRegistry } from './plan/live.mjs';
+import { initLive, isInLive, readRegistry } from './plan/live.mjs';
 import { addNode, editDeps, editGate, logRevision, mergeNodes, moveToIssue, setFields, splitNode } from './plan/ops.mjs';
 import { renderPlan } from './plan/render.mjs';
 import { addRepoAliases, canonicalRepo, describeRepos, nodeRepos, removeRepoAliases, unknownReposNote } from './plan/repos.mjs';
 import { attempt, err, idCompare, ok, usageErr } from './plan/result.mjs';
 import { findPlan, hostOf, recordEdit } from './plan/place.mjs';
-import { readRole, rightOf } from './plan/rights.mjs';
+import { notAllowed, readRole, rightOf } from './plan/rights.mjs';
 import { isEcosystemRoadmap, parseEcosystemRoadmap } from './plan/roadmap-import.mjs';
 import { graphRevision, needsNode, parseGuards } from './plan/revision.mjs';
 import { SCHEMA_VERSION } from './plan/schema.mjs';
@@ -258,7 +259,7 @@ const COMMANDS = {
     if (action !== 'init') return usageErr('usage: live init --plan <dir> --name <name> --dir <new folder> --base <branch> | live list');
     const made = initLive(ctx, ctx.dir, { name: one(f, 'name'), dir: one(f, 'dir'), base: one(f, 'base') });
     if (!made.ok) return made;
-    return ok({ text: `the live plan is @${made.value.name}, in ${made.value.plan}, from ${made.value.base} at ${made.value.commit.slice(0, 12)}. Never commit, check out or reset in that folder`, data: made.value });
+    return ok({ text: `the live plan is @${made.value.name}, in ${made.value.plan}, from ${made.value.base} at ${made.value.commit.slice(0, 12)}. Never commit, check out or reset in that folder`, data: made.value, notes: ['Git now has the setting extensions.worktreeConfig in this repository, because the live copy holds only a part of the files; the README says how to undo it'] });
   },
   history(ctx, [, id], f) {
     if (!ctx.live) return err('only a live plan has a history');
@@ -455,6 +456,9 @@ export function run(argv, opts = {}) {
     clock: opts.clock, dir: place.dir, now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (setting(env, 'LOCK_WAIT_MS') ? Number(setting(env, 'LOCK_WAIT_MS')) : undefined),
   };
   if (place.live) ctx.onSaved = (change) => recordEdit(ctx, right.name, change);
+  if (place.noWrites) repairs.push(place.noWrites.error);
+  const written = ['render', 'view'].includes(cmd) && one(flags, 'out');
+  if (written && !role.value.isRoot && isInLive(env, path.resolve(cwd, written))) return notAllowed('the live plan folder holds only the plan; name another place with --out');
   if (place.copyOf) repairs.push(`this is a branch's own copy; the live plan is @${place.copyOf.name} at ${place.copyOf.plan}`);
   if (['add', 'set', 'show', 'move-to-issue', 'split', 'dep', 'complete', 'accept'].includes(cmd) && !pos[1]) return usageErr(`${cmd} needs a node ID`);
   const numbered = Object.keys(flags).find((name) => Object.hasOwn(VALUE_FLAGS, name) && VALUE_FLAGS[name] !== 'plain');

@@ -13,7 +13,7 @@ export const TABLE = Object.freeze({
   init: 'root', add: 'root', set: 'root', dep: 'root', merge: 'root', split: 'root', 'move-to-issue': 'root', complete: 'root', accept: 'root', 'import-md': 'root',
   'gate add': 'root', 'gate open': 'root', 'gate close': 'root', 'repo alias': 'root', 'repo rm': 'root',
   'sync --apply': 'root', 'sync --accept-history': 'root', 'repair --keep-current': 'root',
-  'claim take': 'root', 'claim takeover': 'root', 'claim reconcile': 'root', 'claim reset': 'root', 'live init': 'root',
+  'claim take': 'root', 'claim takeover': 'root', 'claim drop': 'root', 'claim reconcile': 'root', 'claim reset': 'root', 'live init': 'root',
 });
 /** Commands with a second word, and flags that turn a reading command into a writing one. */
 const WITH_ACTION = ['gate', 'repo', 'claim', 'live'];

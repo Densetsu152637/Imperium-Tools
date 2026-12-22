@@ -72,9 +72,10 @@ test('2.11 takeover needs a note and a quiet folder; the old token is dead and t
   for (const args of [['claim', 'renew'], ['claim', 'release'], ['claim', 'end', '--pr', 'o/r#1'], ['update', '--note', 'x']]) assert.equal(w.in(tree, ...args).error.code, 'claim-ended', args.join(' '));
   good(w.in(next, 'claim', 'renew'));
   assert.deepEqual(good(w.any('claim', 'list', '--all')).claims.map((c) => c.state), ['taken-over', 'live']);
-  // The same folder can go on under the new claim, too.
-  good(w.root('claim', 'takeover', 'A', '--note', 'again', '--worktree', next, '--force'));
-  assert.equal(good(w.in(next, 'claim', 'renew')).claim.branch, 'node/a-3');
+  // In the same folder the old agent would simply get the new token.
+  const same = w.root('claim', 'takeover', 'A', '--note', 'again', '--worktree', next, '--force');
+  assert.deepEqual([same.code, same.error.code], [1, 'same-folder']);
+  assert.equal(good(w.in(next, 'claim', 'renew')).claim.branch, 'node/a-2');
 });
 
 test('2.16 an unusable store stops every claim command with exit 4, names the file and creates nothing elsewhere', (t) => {
@@ -192,6 +193,23 @@ test('a pull request that the coordinating session records ends the claim of a h
   const r = w.root('set', 'A', '--pr', 'o/r#1');
   assert.match(r.stderr, /this ended the claim of agent-a/);
   assert.equal(w.in(tree, 'update', '--note', 'x').error.code, 'claim-ended');
+});
+
+test('claim drop ends a claim whose node is finished, merged away or unreadable; only the coordinating session may', (t) => {
+  const w = makeWorld(t, [...AB, { id: 'D' }, { id: 'E' }]);
+  const trees = Object.fromEntries(['A', 'B', 'D'].map((id) => [id, w.claim(id)]));
+  good(w.root('set', 'A', 'status', 'done', '--force', '--note', 'by hand', '--if-node', w.node('A').nodeRevision));
+  good(w.root('merge', 'E', 'B', '--as', 'E'));
+  fs.writeFileSync(path.join(w.plan, 'nodes', 'd.json'), '{');
+  assert.equal(w.any('claim', 'drop', 'A', '--note', 'x').code, 7);
+  assert.equal(w.root('claim', 'drop', 'A').code, 2);
+  for (const id of ['A', 'B', 'D']) {
+    const r = good(w.root('claim', 'drop', id, '--note', 'over'));
+    assert.deepEqual([r.state, r.worktree], ['released', trees[id].split(path.sep).join('/')]);
+    assert.match(w.in(trees[id], 'claim', 'renew').error.error, /ended by the coordinating session/);
+  }
+  assert.deepEqual(good(w.any('claim', 'list')).claims, []);
+  assert.match(w.root('claim', 'drop', 'A', '--note', 'x').error.error, /A has no active claim/);
 });
 
 test('claim end without a pull request points at release, and a claim has a limit of updates', (t) => {

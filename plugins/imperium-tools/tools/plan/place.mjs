@@ -2,7 +2,7 @@
 // the history of a live plan.
 import path from 'node:path';
 import { appendHistory, historyLine } from './history.mjs';
-import { locatePlan, planOfClaim, readClaimFile, refuseCopy } from './live.mjs';
+import { checkKey, locatePlan, planOfClaim, readClaimFile, refuseCopy } from './live.mjs';
 import { ok, usageErr } from './result.mjs';
 import { checkRight } from './rights.mjs';
 
@@ -28,9 +28,13 @@ export function findPlan({ env, cwd, flags, right, isRoot, given }) {
   if (!given) return usageErr('give --plan <dir or @name> (or set IMPERIUM_PLAN_DIR)');
   const at = locatePlan(env, given.startsWith('@') ? given : path.resolve(cwd, given));
   if (!at.ok) return at;
+  if (at.value.noWrites && right.who !== 'any') return at.value.noWrites;
   if (at.value.copyOf && right.who !== 'any' && !flags['branch-copy']) return refuseCopy(at.value.copyOf);
-  const allowed = at.value.live ? checkRight(right, isRoot) : ok(null);
-  return allowed.ok ? at : allowed;
+  if (!at.value.live) return at;
+  const allowed = checkRight(right, isRoot);
+  if (!allowed.ok) return allowed;
+  const same = right.who === 'any' ? ok(null) : checkKey(at.value.live);
+  return same.ok ? at : same;
 }
 
 /** Under the plan lock, after an edit of a live plan: add its line to the history. */
