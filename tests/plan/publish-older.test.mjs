@@ -26,6 +26,8 @@ function abandon(w) {
 const WAYS = {
   'two later batches have arrived': (w, again, discard) => { discard(); note(w, 'A', 'two'); w.good(); w.squash(); discard(); w.good(); w.squash(); again(); w.squash(); },
   'the discard has arrived, and publish has seen that': (w, again, discard) => { note(w, 'A', 'two'); w.good(); w.squash(); discard(); w.good(); w.squash(); w.good(); again(); w.squash(); },
+  'the discard came only after the later batch, and publish has not seen it arrive': (w, again, discard) => { note(w, 'A', 'two'); w.good(); w.squash(); discard(); w.good(); w.squash(); again(); w.squash(); },
+  'the later batch was seen, and somebody changed the node back': (w, again, discard) => { discard(); note(w, 'A', 'two'); w.good(); w.squash(); w.good(); note(w, 'A', 'three'); discard(); w.editUp('A', { notes: '' }); again(); w.squash(); },
   'publish ran in between, without the discard': (w, again, discard) => { discard(); for (const x of ['x', 'y']) { note(w, 'B', x); w.good(); } w.squash(); again(); w.squash(); },
   'the discard was seen while a later batch arrived': (w, again, discard) => { note(w, 'A', 'two'); w.good(); discard(); w.squash(); w.good(); w.squash(); again(); w.squash(); },
   'somebody reverted the target branch before': (w, again, discard) => { discard(); note(w, 'A', 'two'); w.good(); w.squash(); note(w, 'A', 'three'); discard(); w.editUp('A', { notes: '' }); again(); w.squash(); },
@@ -71,6 +73,20 @@ test('an older pull request is opened again before the next publish: the batch w
   assert.equal(w.gh().pulls.filter((p) => p.state === 'open').length, 1);
   w.squash();
   assert.deepEqual([w.good().commit, notes(w)], [null, '']);
+});
+
+test('an older pull request is only opened again, and the batch that was thrown away later arrives as expected', (t) => {
+  const w = makePublishWorld(t, ABC);
+  note(w, 'A', 'one');
+  w.good();
+  const again = abandon(w);
+  note(w, 'A', 'two');
+  w.good();
+  good(w.root('publish', '--discard', 'A', '--note', 'no'));
+  w.squash();
+  again();
+  const r = w.good();
+  assert.deepEqual([r.takenIn, r.nodes.changed, notes(w)], [[], ['A'], '']);
 });
 
 test('a publisher was killed after its push, and that pull request is merged later', (t) => {
