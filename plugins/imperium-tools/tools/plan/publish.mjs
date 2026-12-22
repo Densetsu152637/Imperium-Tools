@@ -9,10 +9,11 @@ import { git, gitWith } from './git.mjs';
 import { runGh } from './github.mjs';
 import { appendHistory, readHistory } from './history.mjs';
 import { differing, mergeFiles } from './merge3.mjs';
-import { commitFiles, contentsOf, filesAt, filesOnDisk, homeOf, judgeFiles, labelOf, strangersIn } from './plan-git.mjs';
+import { resolveOrigin } from './origin.mjs';
+import { commitFiles, contentsOf, filesAlong, filesAt, filesOnDisk, homeOf, judgeFiles, labelOf, strangersIn } from './plan-git.mjs';
 import { attempt, err, idCompare, ok, usageErr } from './result.mjs';
 import { nodeRevision } from './revision.mjs';
-import { normalUrl, stateDir } from './state.mjs';
+import { stateDir } from './state.mjs';
 import { commitChanges, holdLock, nodeFile, slug, withLock } from './store.mjs';
 import { clean } from './text.mjs';
 import { sweepTemps } from './transaction.mjs';
@@ -31,43 +32,67 @@ export const holdPublishLock = (ctx, fn) => holdLock(path.join(stateDir(ctx.env)
 
 const branchOf = (live) => `plan/${live.name}-batch`;
 const refsOf = (live) => `refs/plan/batches/${live.name}/`;
+/** The end of the batch branch on origin, kept when its batches are finished: a commit there that is ours, but nothing to compare with. */
+const endRef = (live) => `refs/plan/batch-ends/${live.name}`;
 
-/** Earlier batches that are still kept, oldest first: [{ n, ref, sha }]. */
-export function batchesOf(live) {
-  const listed = git(live.worktree, 'for-each-ref', '--format=%(refname) %(objectname)', refsOf(live));
+/**
+ * What the repository knows by itself, read with one command: { batches: [{ n, ref, sha }], end, base }. batches may still
+ * arrive on the target branch, oldest first; end is the last known end of the batch branch on origin, or null; base is the
+ * commit of the target branch, or null.
+ */
+export function refsNow(live) {
+  const bases = [`refs/remotes/origin/${live.base}`, `refs/heads/${live.base}`];
+  const listed = git(live.worktree, 'for-each-ref', '--format=%(refname) %(objectname)', refsOf(live), endRef(live), ...bases);
   if (!listed.ok) return listed;
-  return ok(listed.value.split(/\r?\n/).filter(Boolean).map((l) => l.split(' ')).map(([ref, sha]) => ({ n: Number(ref.slice(refsOf(live).length)), ref, sha })).sort((a, b) => a.n - b.n));
+  const refs = new Map(listed.value.split(/\r?\n/).filter(Boolean).map((l) => l.split(' ')));
+  const batches = [...refs].filter(([ref]) => ref.startsWith(refsOf(live))).map(([ref, sha]) => ({ n: Number(ref.slice(refsOf(live).length)), ref, sha })).sort((a, b) => a.n - b.n);
+  return ok({ batches, end: refs.get(endRef(live)) ?? null, base: bases.map((ref) => refs.get(ref)).find(Boolean) ?? null });
 }
 
 const isAncestor = (live, a, b) => git(live.worktree, 'merge-base', '--is-ancestor', a, b).ok;
-/** The target branch as this repository knows it. */
-export const baseCommit = (live) => [`refs/remotes/origin/${live.base}`, `refs/heads/${live.base}`].map((ref) => git(live.worktree, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`)).find((r) => r.ok && r.value) ?? err(`branch ${live.base} is not known here`);
+
+/** May the plan go into this repository? Only a private one is fine without being asked for; an internal one is not. */
+function checkVisibility({ gh, repo, branch }, live, f) {
+  const seen = gh('repo', 'view', repo, '--json', 'visibility,defaultBranchRef');
+  const about = seen.ok ? attempt(() => JSON.parse(seen.value)) : seen;
+  if (!about.ok || typeof about.value?.visibility !== 'string') return err(`GitHub does not say who can read ${repo}, so nothing was published: ${clean(about.error ?? 'an answer that cannot be read')}`);
+  if (about.value.visibility !== 'PRIVATE' && !f['allow-public']) return err(`${repo} is ${clean(about.value.visibility.toLowerCase(), 20)}, not private, and a plan may hold private text. Nothing was published. If everybody who can read that repository may read this plan, add --allow-public`);
+  if ([live.base, about.value.defaultBranchRef?.name].includes(branch)) return err(`${branch} is the target or default branch of ${repo}; it is never written`);
+  return ok(null);
+}
 
 /** Before anything changes: may we push there, what does the target branch hold, and whose is the batch branch? */
 function lookAtRemote(ctx, f) {
   const { live } = ctx;
-  const branch = branchOf(live);
-  // Git pushes to every pushurl, or without one to every url, so all of them must be the repository that is looked at here.
-  const urls = ['url', 'pushurl'].flatMap((key) => (git(live.worktree, 'config', '--get-all', `remote.origin.${key}`).value ?? '').split(/\r?\n/).filter(Boolean).map(normalUrl));
-  if (new Set(urls).size > 1) return err('origin pushes to another address than it is read from, or to several, so nothing was published; give origin one address');
-  const repo = /^github\.com\/([a-z0-9_.-]+\/[a-z0-9_.-]+)$/.exec(urls[0] ?? '')?.[1];
-  if (!repo) return err('origin is not a repository on GitHub, so no pull request can be opened; publish --no-push makes the commit only');
+  const where = (ctx.originOf ?? resolveOrigin)(live.worktree);
+  if (!where.ok) return where;
   const gh = (...args) => (ctx.github ?? runGh)(args, { timeout: NETWORK_MS });
-  const seen = gh('repo', 'view', repo, '--json', 'visibility,defaultBranchRef');
-  const about = seen.ok ? attempt(() => JSON.parse(seen.value)) : seen;
-  if (!about.ok || typeof about.value?.visibility !== 'string') return err(`GitHub does not say whether ${repo} is public, so nothing was published: ${clean(about.error ?? 'an answer that cannot be read')}`);
-  if (about.value.visibility.toUpperCase() === 'PUBLIC' && !f['allow-public']) return err(`${repo} is public, and a plan may hold private text. Nothing was published. If everybody may read this plan, add --allow-public`);
-  if ([live.base, about.value.defaultBranchRef?.name].includes(branch)) return err(`${branch} is the target or default branch of ${repo}; it is never written`);
-  const fetched = gitWith(live.worktree, { timeout: NETWORK_MS }, 'fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${live.base}:refs/remotes/origin/${live.base}`);
+  // With the host in the name, GH_HOST cannot send gh to another server.
+  const remote = { where: where.value, repo: `github.com/${where.value.repo}`, gh, branch: branchOf(live) };
+  const allowed = checkVisibility(remote, live, f);
+  if (!allowed.ok) return allowed;
+  // First the pull request, then the branch: if it is merged in between, it still counts as open, and its batches are kept.
+  const open = openPull(gh, remote.repo, remote.branch);
+  if (!open.ok) return open;
+  const fetched = gitWith(live.worktree, { timeout: NETWORK_MS }, 'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', remote.where.fetch, `+refs/heads/${live.base}:refs/remotes/origin/${live.base}`);
   if (!fetched.ok) return err(`branch ${live.base} could not be fetched, so nothing was published: ${fetched.error}`);
-  const remote = gitWith(live.worktree, { timeout: NETWORK_MS }, 'ls-remote', 'origin', `refs/heads/${branch}`);
-  if (!remote.ok) return err(`the remote repository could not be read, so nothing was published: ${remote.error}`);
-  const tip = /^([0-9a-f]+)\t/.exec(remote.value)?.[1] ?? null;
-  const batches = batchesOf(live);
-  if (!batches.ok) return batches;
-  if (tip && !batches.value.some((b) => b.sha === tip)) return err(`branch ${branch} on origin ends in a commit that publish did not make here (${tip.slice(0, 12)}). Nothing was published. Look at that commit, then delete or rename the branch`);
-  const open = openPull(gh, repo, branch);
-  return open.ok ? ok({ repo, gh, branch, tip, open: open.value }) : open;
+  const listed = gitWith(live.worktree, { timeout: NETWORK_MS }, 'ls-remote', remote.where.push, `refs/heads/${remote.branch}`);
+  if (!listed.ok) return err(`the remote repository could not be read, so nothing was published: ${listed.error}`);
+  const tip = /^([0-9a-f]+)\t/.exec(listed.value)?.[1] ?? null;
+  const known = refsNow(live);
+  if (!known.ok) return known;
+  if (tip && tip !== known.value.end && !known.value.batches.some((b) => b.sha === tip)) return err(`branch ${remote.branch} on origin ends in a commit that publish did not make here (${tip.slice(0, 12)}). Nothing was published. Look at that commit, then delete or rename the branch`);
+  return ok({ ...remote, tip, open: open.value });
+}
+
+/** Push one commit to the batch branch, after asking once more where that is and who can read it. */
+function pushBatch(ctx, f, remote, commit) {
+  const again = (ctx.originOf ?? resolveOrigin)(ctx.live.worktree);
+  if (!again.ok) return again;
+  if (JSON.stringify(again.value) !== JSON.stringify(remote.where)) return err('origin leads to another address than a moment ago');
+  const allowed = checkVisibility(remote, ctx.live, f);
+  if (!allowed.ok) return allowed;
+  return gitWith(ctx.live.worktree, { timeout: NETWORK_MS }, 'push', '--porcelain', '--no-follow-tags', '--no-recurse-submodules', remote.where.push, `${commit}:refs/heads/${remote.branch}`);
 }
 
 function openPull(gh, repo, branch) {
@@ -76,13 +101,13 @@ function openPull(gh, repo, branch) {
   return pulls.ok && Array.isArray(pulls.value) ? ok(pulls.value[0] ?? null) : err(`GitHub did not list the open pull requests: ${clean(pulls.error ?? 'an answer that cannot be read')}`);
 }
 
-/** --take live=<ID,...> and --take base=<ID,...>, as Map<file name, side>. */
+/** --take live=<ID,...> and --take base=<ID,...>, as Map<file name, { id, side }>. */
 function readTakes(values = []) {
   const take = new Map();
   for (const value of values) {
     const [side, ids] = [value.slice(0, value.indexOf('=')), value.slice(value.indexOf('=') + 1)];
     if (!['live', 'base'].includes(side) || !ids.trim()) return usageErr('--take must look like live=<ID,...> or base=<ID,...>');
-    for (const id of ids.split(',').map((x) => x.trim()).filter(Boolean)) take.set(['plan.json', 'policy.json'].includes(id) ? id : `nodes/${slug(id)}.json`, side);
+    for (const id of ids.split(',').map((x) => x.trim()).filter(Boolean)) take.set(['plan.json', 'policy.json'].includes(id) ? id : `nodes/${slug(id)}.json`, { id, side });
   }
   return ok(take);
 }
@@ -141,28 +166,33 @@ function prepare(ctx, take, remote) {
   step('plan locked');
   sweepTemps(ctx.dir);
   const head = git(live.worktree, 'rev-parse', '--verify', 'HEAD^{commit}');
-  const target = head.ok ? baseCommit(live) : head;
-  if (!target.ok) return target;
-  const batches = batchesOf(live);
-  if (!batches.ok) return batches;
-  const strangers = strangersIn(ctx);
-  if (!strangers.ok) return strangers;
-  const sides = {};
-  for (const [name, read] of [['old', () => filesAt(live, head.value)], ['base', () => filesAt(live, target.value)], ['live', () => filesOnDisk(live)]]) {
-    const files = read();
-    if (!files.ok) return files;
-    sides[name] = files.value;
-  }
+  const refs = head.ok ? refsNow(live) : head;
+  if (!refs.ok) return refs;
+  const { batches, end, base: target } = refs.value;
+  if (!target) return err(`branch ${live.base} is not known here`);
+  const old = filesAt(live, head.value);
+  const base = !old.ok || target === head.value ? old : filesAt(live, target);
+  const now = base.ok ? filesOnDisk(live) : base;
+  if (!now.ok) return now;
+  const sides = { old: old.value, base: base.value, live: now.value };
+  const strangers = strangersIn(ctx, sides.old, sides.live);
   const published = [];
-  for (const b of batches.value) {
-    const files = filesAt(live, b.sha);
-    if (!files.ok) return files;
+  const changedBy = [];
+  for (const b of batches) {
+    const [files, parent] = [filesAt(live, b.sha), filesAt(live, `${b.sha}^1`)];
+    if (!files.ok || !parent.ok) return files.ok ? parent : files;
     published.push(files.value);
+    changedBy.push(new Map(differing(parent.value, files.value).map((name) => [name, files.value.get(name)])));
   }
-  const { merged, conflicts, takenIn } = mergeFiles({ ...sides, batches: published, take });
+  const mainline = target === head.value ? ok(new Map()) : filesAlong(live, head.value, target);
+  if (!mainline.ok) return mainline;
+  const sideOf = new Map([...take].map(([name, { side }]) => [name, side]));
+  const { merged, conflicts, takenIn } = mergeFiles({ ...sides, mainline: mainline.value, batches: changedBy, take: sideOf });
   const contents = contentsOf(live, [...sides.old.values(), ...sides.base.values(), ...sides.live.values()]);
   if (!contents.ok) return contents;
   const label = (name) => labelOf(name, ...['live', 'base', 'old'].map((s) => contents.value.get(sides[s].get(name))));
+  const stray = [...take].filter(([name, { id }]) => !['live', 'base', 'old'].some((s) => sides[s].has(name)) || label(name) !== id).map(([, { id }]) => clean(id, 60));
+  if (stray.length) return err(`--take names no node ${stray.join(', ')}; an ID must be written exactly. Nothing was changed`);
   if (conflicts.length) {
     const ids = conflicts.map(label).sort(idCompare);
     return { ...err(`changed both in the live plan and on ${live.base}: ${ids.join(', ')}. Nothing was changed. Decide for each: publish --take live=<ID,...> or --take base=<ID,...>`), exit: CONFLICT_EXIT, data: { code: 'publish-conflict', ids } };
@@ -174,20 +204,20 @@ function prepare(ctx, take, remote) {
   step('checked');
 
   const summary = summarize(sides.base, merged, contents.value);
-  const tipFiles = remote?.tip && remote.open ? published[batches.value.findIndex((b) => b.sha === remote.tip)] : null;
+  const tipFiles = remote?.tip && remote.open ? filesAt(live, remote.tip).value : null;
   // An open pull request that still shows edits which are gone by now needs a commit without them.
-  const isStale = Boolean(tipFiles) && !isAncestor(live, remote.tip, target.value) && differing(tipFiles, merged).length > 0;
+  const isStale = Boolean(tipFiles) && !isAncestor(live, remote.tip, target) && differing(tipFiles, merged).length > 0;
   let commit = null;
   let isNew = false;
   if (differing(sides.base, merged).length > 0 || isStale) {
-    const newest = batches.value.at(-1);
-    const isSame = newest && differing(published.at(-1), merged).length === 0 && git(live.worktree, 'rev-parse', `${newest.sha}^1`).value === target.value && (!remote?.tip || isAncestor(live, remote.tip, newest.sha));
+    const newest = batches.at(-1);
+    const isSame = newest && differing(published.at(-1), merged).length === 0 && git(live.worktree, 'rev-parse', `${newest.sha}^1`).value === target && (!remote?.tip || isAncestor(live, remote.tip, newest.sha));
     if (isSame) commit = newest.sha;
     else {
       const { value: { lines } } = readHistory(ctx.dir);
       // The end of the batch branch becomes a second parent, so that a normal push is enough.
-      const second = remote?.tip && !isAncestor(live, remote.tip, target.value) ? [remote.tip] : [];
-      const made = commitFiles(live, { base: target.value, baseFiles: sides.base, files: merged, parents: [target.value, ...second], message: messageOf(summary, lines) });
+      const second = remote?.tip && !isAncestor(live, remote.tip, target) ? [remote.tip] : [];
+      const made = commitFiles(live, { base: target, baseFiles: sides.base, files: merged, parents: [target, ...second], message: messageOf(summary, lines) });
       if (!made.ok) return made;
       commit = made.value;
       isNew = true;
@@ -204,13 +234,16 @@ function prepare(ctx, take, remote) {
   }
   if (takenIn.length) noteTakenIn(ctx, takenIn, sides.live, merged, contents.value);
   step('written');
-  const n = (batches.value.at(-1)?.n ?? 0) + 1;
-  const moves = ['start', 'option no-deref', target.value === head.value ? `verify HEAD ${head.value}` : `update HEAD ${target.value} ${head.value}`, ...(isNew ? [`create ${refsOf(live)}${n} ${commit}`] : []), 'prepare', 'commit', ''];
+  const n = (batches.at(-1)?.n ?? 0) + 1;
+  // Without an open pull request the earlier batches are finished: merged, and compared for the last time above, or closed.
+  const finished = remote && !remote.open ? batches.filter((b) => b.sha !== commit) : [];
+  const endMove = !remote || remote.tip === end ? [] : [remote.tip ? `update ${endRef(live)} ${remote.tip} ${end ?? '0'.repeat(remote.tip.length)}` : `delete ${endRef(live)} ${end}`];
+  const moves = ['start', 'option no-deref', target === head.value ? `verify HEAD ${head.value}` : `update HEAD ${target} ${head.value}`, ...(isNew ? [`create ${refsOf(live)}${n} ${commit}`] : []), ...finished.map((b) => `delete ${b.ref} ${b.sha}`), ...endMove, 'prepare', 'commit', ''];
   const moved = gitWith(live.worktree, { input: moves.join('\n') }, 'update-ref', '--stdin');
   if (!moved.ok) return moved;
   step('moved');
-  if (target.value !== head.value) followBase(ctx, head.value, target.value);
-  return ok({ commit, target: target.value, summary, takenIn: takenIn.map(label).sort(idCompare), base: sides.base, strangers: strangers.value });
+  if (target !== head.value) followBase(ctx, head.value, target);
+  return ok({ commit, target: target, summary, takenIn: takenIn.map(label).sort(idCompare), strangers });
 }
 
 /** The history line for files that came from the target branch. */
@@ -235,19 +268,6 @@ function followBase(ctx, from, to) {
   if (!reset.ok || !out.ok) ctx.onRepair('git status in the live folder may show more than it should until the next publish');
 }
 
-/** Forget batches whose content the target branch holds by now, and everything older. The end of the batch branch stays known. */
-function forgetArrived(ctx, target, baseFiles, tip) {
-  const { live } = ctx;
-  const batches = batchesOf(live);
-  if (!batches.ok) return;
-  const arrived = batches.value.findLastIndex((b) => {
-    if (isAncestor(live, b.sha, target)) return true;
-    const [files, parent] = [filesAt(live, b.sha), filesAt(live, `${b.sha}^1`)];
-    return files.ok && parent.ok && differing(parent.value, files.value).every((name) => baseFiles.get(name) === files.value.get(name));
-  });
-  for (const b of batches.value.slice(0, arrived + 1)) if (b.sha !== tip) git(live.worktree, 'update-ref', '-d', b.ref, b.sha);
-}
-
 function runPublish(ctx, f) {
   const take = readTakes(f.take);
   if (!take.ok) return take;
@@ -259,25 +279,20 @@ function runPublish(ctx, f) {
     step('fetched');
     const done = withLock(ctx.dir, () => prepare(ctx, take.value, remote.value), ctx);
     if (!done.ok) return done;
-    const { commit, target, summary, takenIn, base, strangers } = done.value;
+    const { commit, target, summary, takenIn, strangers } = done.value;
     step('plan released');
     const data = { commit, base: target, nodes: { changed: summary.changed, added: summary.added, removed: summary.removed }, files: summary.files, takenIn, strangers, pushed: false, pullRequest: remote.value?.open?.url ?? null };
     const inText = takenIn.length ? `took in from ${ctx.live.base}: ${takenIn.join(', ')}` : '';
     const strangeText = strangers.length ? `not edited with this tool, look at them: ${strangers.map((s) => clean(s.id)).join(', ')}` : '';
     const say = (...lines) => [...lines, inText, strangeText].filter(Boolean).join('\n');
-    if (!commit) {
-      // Without the network nobody knows where the batch branch ends, and that batch must stay known.
-      if (remote.value) forgetArrived(ctx, target, base, remote.value.tip);
-      step('cleaned');
-      return ok({ text: say('nothing to publish'), data });
-    }
+    if (!commit) return ok({ text: say('nothing to publish'), data });
     const what = `${count(total(summary), 'node')} in ${commit.slice(0, 12)}`;
     if (!remote.value) return ok({ text: say(`committed ${what}, not pushed`), data });
 
     const { gh, repo, branch, tip } = remote.value;
     const later = 'The live plan is unharmed and the commit is kept; run publish again';
     if (tip !== commit) {
-      const pushed = gitWith(ctx.live.worktree, { timeout: NETWORK_MS }, 'push', '--porcelain', '--no-follow-tags', 'origin', `${commit}:refs/heads/${branch}`);
+      const pushed = pushBatch(ctx, f, remote.value, commit);
       if (!pushed.ok) return { ...err(`the batch could not be pushed to ${branch}: ${pushed.error}. ${later}`), data: { ...data, code: 'push-failed' } };
     }
     data.pushed = true;
@@ -290,8 +305,6 @@ function runPublish(ctx, f) {
     if (!text.ok) return { ...err(`the batch is pushed to ${branch}, but its pull request could not be written: ${clean(text.error)}. ${later}`), data: { ...data, code: 'pull-request-failed' } };
     data.pullRequest = open.value?.url ?? /https:\/\/\S+/.exec(text.value)?.[0] ?? null;
     step('pull request');
-    forgetArrived(ctx, target, base, commit);
-    step('cleaned');
     return ok({ text: say(`published ${what}: ${data.pullRequest ?? branch}`), data });
   });
 }
@@ -306,7 +319,9 @@ function discard(ctx, f) {
     const failed = [old, now].find((r) => !r.ok);
     if (failed) return failed;
     const name = `nodes/${slug(id)}.json`;
-    if (!old.value.has(name) && !now.value.has(name)) return err(`no node ${id}, neither here nor on ${ctx.live.base}`);
+    const found = contentsOf(ctx.live, [old, now].map((side) => side.value.get(name)).filter(Boolean));
+    if (!found.ok) return found;
+    if (![...found.value.values()].some((b) => attempt(() => JSON.parse(b.toString('utf8')).id).value === id)) return err(`no node ${clean(id, 60)}, neither here nor on ${ctx.live.base}; an ID must be written exactly`);
     if (old.value.get(name) === now.value.get(name)) return ok({ text: `${id} is as on ${ctx.live.base} already`, data: { id, changed: false } });
     const files = new Map(now.value);
     if (old.value.has(name)) files.set(name, old.value.get(name)); else files.delete(name);

@@ -421,7 +421,8 @@ const COMMANDS = {
  * Run one command. Returns a Result of the output text (`code` is a non-zero exit code for a failed check; `notes` are
  * remarks that main prints on stderr, so --json output keeps its shape).
  * opts: { env, now (a Date), io (fs functions for tests), lockWaitMs, github (runs gh with an argument list),
- * progress (gets lines about a running sync), clock (ms), cwd, onStep (tests: gets the name of each step of publish) }. The environment variables IMPERIUM_PLAN_DIR,
+ * progress (gets lines about a running sync), clock (ms), cwd, onStep (tests: gets the name of each step of publish),
+ * originOf (tests: stands in for the addresses of origin) }. The environment variables IMPERIUM_PLAN_DIR,
  * IMPERIUM_PLAN_NOW (an ISO time) and IMPERIUM_PLAN_LOCK_WAIT_MS set the plan directory, the clock and the lock wait.
  * The older DOCTRINE_PLAN_* names still work; the IMPERIUM_PLAN_* one wins when both are set.
  */
@@ -462,7 +463,7 @@ export function run(argv, opts = {}) {
   const who = { actor: role.value.isRoot ? 'root' : 'somebody', ...hostOf(env) };
   const ctx = {
     expected, guards: guards.value, onRepair: (note) => repairs.push(note), env, cwd, who, live: place.live, claimed: place.claimed, github: opts.github, progress: opts.progress,
-    clock: opts.clock, onStep: opts.onStep, dir: place.dir, now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (setting(env, 'LOCK_WAIT_MS') ? Number(setting(env, 'LOCK_WAIT_MS')) : undefined),
+    clock: opts.clock, onStep: opts.onStep, originOf: opts.originOf, dir: place.dir, now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (setting(env, 'LOCK_WAIT_MS') ? Number(setting(env, 'LOCK_WAIT_MS')) : undefined),
   };
   if (place.live) ctx.onSaved = (change) => recordEdit(ctx, right.name, change);
   if (place.noWrites) repairs.push(place.noWrites.error);

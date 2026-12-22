@@ -1,22 +1,36 @@
 // A live plan with a remote repository and an invented GitHub that other processes can share (not a test file).
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { run } from '../../plugins/imperium-tools/tools/plan.mjs';
-import { git, makeWorld } from './live-helpers.mjs';
+import { filesIn, git, good, makeWorld } from './live-helpers.mjs';
 import { NEW } from './shared-helpers.mjs';
 
 export const BRANCH = 'plan/roadmap-batch';
 /** The steps of publish, in order, as onStep names them. */
-export const STEPS = ['publish locked', 'fetched', 'plan locked', 'merged', 'checked', 'committed', 'written', 'moved', 'plan released', 'pushed', 'pull request', 'cleaned'];
+export const STEPS = ['publish locked', 'fetched', 'plan locked', 'merged', 'checked', 'committed', 'written', 'moved', 'plan released', 'pushed', 'pull request'];
+
+/** The ID that Git gives the content of a file. Computed here, because a process for each file takes most of the time on Windows. */
+function blobId(file) {
+  const text = Buffer.from(fs.readFileSync(file, 'utf8').replaceAll('\r\n', '\n'));
+  return createHash('sha1').update(`blob ${text.length}\0`).update(text).digest('hex');
+}
+export const refs = (w) => git(w.repo, 'for-each-ref', '--format=%(refname)', 'refs/plan/batches/').split('\n').filter(Boolean);
+export const tip = (w) => git(w.remote, 'rev-parse', BRANCH);
+export const note = (w, id, text) => good(w.root('set', id, '--note', text));
+/** Everything that must not move when publish stops: files, HEAD, refs here and there. */
+export const state = (w) => [filesIn(w.plan), git(w.liveDir, 'rev-parse', 'HEAD'), refs(w), git(w.remote, 'for-each-ref'), w.gh().pulls];
 
 /** gh for `publish`: repo view, pr list, pr create, pr edit. Its state is a file: { visibility, pulls, calls, broken }. */
 export function fakeGh(file) {
   const load = () => JSON.parse(fs.readFileSync(file, 'utf8'));
   return (args) => {
     const s = load();
+    const named = args[0] === 'repo' ? args[2] : args[args.indexOf('--repo') + 1];
+    if (named !== 'github.com/acme/plans') throw new Error(`gh was asked about ${named}`);
     s.calls.push(args);
     const flag = (name) => args[args.indexOf(name) + 1];
     const done = (value) => { fs.writeFileSync(file, JSON.stringify(s)); return { ok: true, value }; };
@@ -34,44 +48,44 @@ export function fakeGh(file) {
   };
 }
 
-/** A world of live-helpers whose origin is a bare repository in the same temporary folder. `up` is a clone in which other people work. */
+/** A world of live-helpers whose origin is a bare repository in the same temporary folder. `up` is where other
+ * people work: a worktree of the bare repository, so that a commit there is on its main at once. */
 export function makePublishWorld(t, nodes) {
-  const w = makeWorld(t, nodes);
+  const inProcess = {};
+  const w = makeWorld(t, nodes, { inProcess });
   w.remote = path.join(w.path, 'remote.git');
   w.up = path.join(w.path, 'up');
   git(w.path, 'init', '-q', '--bare', '-b', 'main', w.remote);
-  git(w.repo, 'config', `url.${w.remote.split(path.sep).join('/')}.insteadOf`, 'https://github.com/Acme/Plans.git');
   git(w.repo, 'config', 'user.name', 'T');
   git(w.repo, 'config', 'user.email', 't@example.com');
-  git(w.repo, 'push', '-q', 'origin', 'main');
-  git(w.path, 'clone', '-q', w.remote, w.up);
+  git(w.repo, 'push', '-q', w.remote, 'main:main');
+  git(w.remote, 'worktree', 'add', '-q', w.up, 'main');
   w.ghFile = path.join(w.path, 'gh.json');
   fs.writeFileSync(w.ghFile, JSON.stringify({ visibility: 'PRIVATE', pulls: [], calls: [] }));
   const gh = fakeGh(w.ghFile);
+  // The address of origin stays https://github.com/Acme/Plans.git, but publish is told that it leads to the bare repository.
+  w.origin = { repo: 'acme/plans', fetch: w.remote, push: w.remote };
+  Object.assign(inProcess, { github: gh, originOf: () => ({ ok: true, value: w.origin }) });
   Object.assign(w, {
     gh: () => JSON.parse(fs.readFileSync(w.ghFile, 'utf8')),
     setGh: (change) => fs.writeFileSync(w.ghFile, JSON.stringify({ ...w.gh(), ...change })),
-    publish: (args = [], opts = {}) => run(['publish', ...args, '--json', '--plan', '@roadmap', '--as', 'root'], { env: w.env, cwd: w.code, github: gh, ...opts }),
+    publish: (args = [], opts = {}) => run(['publish', ...args, '--json', '--plan', '@roadmap', '--as', 'root'], { env: w.env, cwd: w.code, ...inProcess, ...opts }),
     good(args, opts) { const r = w.publish(args, opts); assert.ok(r.ok, r.error); return JSON.parse(r.value); },
     /** Names below the plan folder at a commit, with blob IDs. */
     at: (repo, commit) => Object.fromEntries(git(repo, 'ls-tree', '-r', commit, '--', 'docs/roadmap/').split('\n').filter(Boolean).map((l) => l.split(/\s+/)).map(([, , id, name]) => [name.slice(13), id])),
-    onDisk: () => Object.fromEntries([...['plan.json', 'policy.json'].filter((f) => fs.existsSync(path.join(w.plan, f))), ...fs.readdirSync(path.join(w.plan, 'nodes')).map((f) => `nodes/${f}`)].map((f) => [f, git(w.liveDir, 'hash-object', path.join(w.plan, f))])),
+    onDisk: () => Object.fromEntries([...['plan.json', 'policy.json'].filter((f) => fs.existsSync(path.join(w.plan, f))), ...fs.readdirSync(path.join(w.plan, 'nodes')).map((f) => `nodes/${f}`)].map((f) => [f, blobId(path.join(w.plan, f))])),
     /** Somebody else changes the target branch. */
     upstream(change, message = 'theirs') {
-      git(w.up, 'pull', '-q');
+      git(w.up, 'reset', '-q', '--hard');
       change(path.join(w.up, 'docs', 'roadmap'));
       git(w.up, 'add', '-A');
       git(w.up, 'commit', '-qm', message);
-      git(w.up, 'push', '-q');
     },
     /** GitHub squash-merges the open pull request, and deletes its branch unless told otherwise. */
     squash({ keepBranch = false } = {}) {
-      git(w.up, 'fetch', '-q', '--prune');
-      git(w.up, 'pull', '-q');
-      git(w.up, 'merge', '-q', '--squash', `origin/${BRANCH}`);
-      git(w.up, 'commit', '-qm', 'squashed');
-      git(w.up, 'push', '-q');
-      if (!keepBranch) git(w.up, 'push', '-q', 'origin', '--delete', BRANCH);
+      const tree = git(w.remote, 'merge-tree', '--write-tree', 'main', BRANCH);
+      git(w.remote, 'update-ref', 'refs/heads/main', git(w.remote, 'commit-tree', tree, '-p', 'main', '-m', 'squashed'));
+      if (!keepBranch) git(w.remote, 'update-ref', '-d', `refs/heads/${BRANCH}`);
       w.setGh({ pulls: w.gh().pulls.map((p) => ({ ...p, state: 'merged' })) });
     },
     editUp: (id, fields) => w.upstream((dir) => {
@@ -82,7 +96,7 @@ export function makePublishWorld(t, nodes) {
   /** A publish in a process of its own. `act` is JavaScript that runs at `step`. */
   const script = (step, act) => `import { run } from ${JSON.stringify(pathToFileURL(NEW).href)};
 import { fakeGh } from ${JSON.stringify(new URL('./publish-helpers.mjs', import.meta.url).href)};
-const r = run(['publish', '--json', '--plan', '@roadmap', '--as', 'root'], { github: fakeGh(${JSON.stringify(w.ghFile)}), onStep: (name) => { if (name === ${JSON.stringify(step)}) { ${act} } } });
+const r = run(['publish', '--json', '--plan', '@roadmap', '--as', 'root'], { github: fakeGh(${JSON.stringify(w.ghFile)}), originOf: () => ({ ok: true, value: ${JSON.stringify(w.origin)} }), onStep: (name) => { if (name === ${JSON.stringify(step)}) { ${act} } } });
 process.stdout.write(JSON.stringify({ ok: r.ok, error: r.error ?? null }));`;
   const nodeArgs = (step, act) => ['--input-type=module', '--eval', script(step, act)];
   /** Kill a publisher at a step. The locks it leaves are made older than the 30 seconds after which they are taken over. */
@@ -101,4 +115,30 @@ process.stdout.write(JSON.stringify({ ok: r.ok, error: r.error ?? null }));`;
     child.on('close', () => resolve(JSON.parse(out)));
   });
   return w;
+}
+
+/**
+ * Kill a publisher at each of these steps, and publish again. One world serves all of them: each round ends with a merge that
+ * deletes the branch, so the next one starts afresh.
+ */
+export async function killRounds(t, steps) {
+  const w = makePublishWorld(t, [{ id: 'A' }, { id: 'B' }, { id: 'C' }]);
+  for (const [i, step] of steps.entries()) {
+    await t.test(step, () => {
+      note(w, 'A', `mine ${i}`);
+      w.editUp('B', { title: `theirs ${i}` });
+      const killed = w.killAt(step);
+      assert.equal(killed.stdout, '', killed.stderr);
+      assert.ok(killed.locks >= 1, 'it held its lock when it died');
+      note(w, 'C', `after the crash ${i}`);
+      const r = w.good();
+      const lines = (id) => JSON.parse(w.file(id)).notes.split('\n');
+      assert.deepEqual([JSON.parse(w.file('B')).title, lines('A').length, lines('A').at(-1), lines('C').length, lines('C').at(-1)], [`theirs ${i}`, i + 1, `mine ${i}`, i + 1, `after the crash ${i}`]);
+      assert.deepEqual([w.at(w.repo, r.commit), tip(w), w.gh().pulls.length, r.nodes.changed], [w.onDisk(), r.commit, i + 1, ['A', 'C']]);
+      assert.equal(git(w.liveDir, 'rev-parse', 'HEAD'), git(w.remote, 'rev-parse', 'main'));
+      assert.deepEqual(good(w.root('history', '--verify')).strangers, []);
+      assert.deepEqual(fs.readdirSync(path.join(w.plan, 'nodes')).filter((f) => f.endsWith('.tmp')), []);
+      w.squash();
+    });
+  }
 }

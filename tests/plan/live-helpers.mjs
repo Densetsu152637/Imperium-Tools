@@ -4,21 +4,29 @@ import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { makeTmp, rmTmp } from './helpers.mjs';
+import { run as runCommand } from '../../plugins/imperium-tools/tools/plan.mjs';
 import { NEW, plantAt } from './shared-helpers.mjs';
 
 export const NOW = '2026-12-01T00:00:00.000Z';
 export const at = (minutes) => new Date(Date.parse(NOW) + minutes * 60000).toISOString();
 export const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(IMPERIUM|DOCTRINE)_PLAN_|^GIT_/.test(k)));
+const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(IMPERIUM|DOCTRINE)_PLAN_(?!OFFLINE)|^GIT_/.test(k)));
 const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
 const reply = (code, stdout, stderr) => ({ code, stdout, stderr, data: parse(stdout), error: parse(stderr.trim().split('\n').at(-1) ?? '') });
+/** The same answer as from a process of its own. */
+function runHere(args, opts) {
+  const r = runCommand(args, opts);
+  const lines = (r.notes ?? []).map((n) => `note: ${n}`);
+  return r.ok ? reply(r.code, r.value, lines.join('\n')) : reply(r.exit ?? (r.usage ? 2 : 1), '', [...lines, JSON.stringify({ ok: false, error: r.error, ...r.data })].join('\n'));
+}
 export const good = (r) => { assert.equal(r.code, 0, r.stderr); return r.data; };
 
 /**
- * nodes are fields of newNode. options: { live: false } leaves out the live copy, { open: false } the reconcile.
+ * nodes are fields of newNode. options: { live: false } leaves out the live copy, { open: false } the reconcile;
+ * { inProcess: {} } runs commands in this process, which is much faster, with these options of run.
  * Commands: w.root(...) as the coordinating session, w.in(folder, ...) from a folder, w.any(...) without a role.
  */
-export function makeWorld(t, nodes, { live = true, open = true } = {}) {
+export function makeWorld(t, nodes, { live = true, open = true, inProcess = null } = {}) {
   const root = fs.realpathSync.native(makeTmp('plan-live-'));
   t.after(() => rmTmp(root));
   const repo = path.join(root, 'plans');
@@ -38,6 +46,9 @@ export function makeWorld(t, nodes, { live = true, open = true } = {}) {
     root: null, path: root, repo, code, source, env, liveDir: path.join(root, 'live'),
     plan: path.join(root, 'live', 'docs', 'roadmap'),
     run(cwd, args, more = {}) {
+      return inProcess ? runHere([...args, '--json'], { cwd, env: { ...env, ...more }, ...inProcess }) : w.spawned(cwd, args, more);
+    },
+    spawned(cwd, args, more = {}) {
       const r = spawnSync(process.execPath, [NEW, ...args, '--json'], { cwd, env: { ...env, ...more }, encoding: 'utf8' });
       return reply(r.status, r.stdout, r.stderr);
     },

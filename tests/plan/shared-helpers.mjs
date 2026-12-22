@@ -13,7 +13,7 @@ export const OLD = path.join(REPO_ROOT, 'tests', 'compat', 'previous', 'plan.mjs
 export const LONG = process.env.IMPERIUM_PLAN_LONG_TESTS === '1';
 
 /** Nothing of the caller's settings reaches a child, so the default lock wait applies. */
-const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(IMPERIUM|DOCTRINE)_PLAN_/.test(k)));
+const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(IMPERIUM|DOCTRINE)_PLAN_(?!OFFLINE)/.test(k)));
 
 const reply = (code, stdout, stderr) => {
   const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };

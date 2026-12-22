@@ -4,21 +4,24 @@ import path from 'node:path';
 import { readHistory } from './history.mjs';
 import { differing } from './merge3.mjs';
 import { filesAt, filesOnDisk, strangersIn } from './plan-git.mjs';
-import { batchesOf, holdPublishLock } from './publish.mjs';
+import { holdPublishLock, refsNow } from './publish.mjs';
 import { err, idCompare, ok, usageErr } from './result.mjs';
 import { readPlanDir, stringify, withLock } from './store.mjs';
 import { clean } from './text.mjs';
 
 /** How many plan files differ from the newest batch, or from the target branch when there is none. */
 export function unpublished(ctx) {
-  const batches = batchesOf(ctx.live);
-  const from = batches.ok ? filesAt(ctx.live, batches.value.at(-1)?.sha ?? 'HEAD') : batches;
+  const refs = refsNow(ctx.live);
+  const from = refs.ok ? filesAt(ctx.live, refs.value.batches.at(-1)?.sha ?? 'HEAD') : refs;
   const now = from.ok ? filesOnDisk(ctx.live) : from;
   return now.ok ? ok(differing(from.value, now.value).length) : now;
 }
 
 export function verifyHistory(ctx) {
-  const found = holdPublishLock(ctx, () => withLock(ctx.dir, () => strangersIn(ctx), ctx));
+  const found = holdPublishLock(ctx, () => withLock(ctx.dir, () => {
+    const [head, now] = [filesAt(ctx.live, 'HEAD'), filesOnDisk(ctx.live)];
+    return [head, now].find((r) => !r.ok) ?? ok(strangersIn(ctx, head.value, now.value));
+  }, ctx));
   if (!found.ok) return found;
   const { value: { unreadable } } = readHistory(ctx.dir);
   const text = [

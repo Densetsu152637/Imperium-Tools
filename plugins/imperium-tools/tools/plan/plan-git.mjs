@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkPlan } from './check.mjs';
-import { git, gitWith } from './git.mjs';
+import { git, gitWith, repositoryAround } from './git.mjs';
 import { readHistory } from './history.mjs';
 import { attempt, err, idCompare, ok } from './result.mjs';
 import { nodeRevision } from './revision.mjs';
@@ -21,6 +21,22 @@ export function filesAt(live, commit, isAll = false) {
   if (!listed.ok) return listed;
   const rows = listed.value.split('\0').filter(Boolean).map((l) => /^\d+ blob ([0-9a-f]+)\t(.+)$/s.exec(l)).filter(Boolean);
   return ok(new Map(rows.map(([, id, name]) => [name.slice(inside.length + 1), id]).filter(([name]) => isAll || isPlanFile(name))));
+}
+
+/**
+ * What happened to the plan files on the way from one commit to another, along the first parents, so that a merged pull
+ * request is one step: Map<name, [blob ID after each step, or undefined where the file was deleted]>.
+ */
+export function filesAlong(live, from, to) {
+  const { top, inside } = homeOf(live);
+  const log = git(top, 'log', '--first-parent', '--diff-merges=first-parent', '--reverse', '--format=', '--raw', '--no-abbrev', '--no-renames', '-z', `${from}..${to}`, '--', `:(top,literal)${inside}`);
+  if (!log.ok) return log;
+  const out = new Map();
+  for (const [, id, name] of log.value.matchAll(/:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\0([^\0]+)/g)) {
+    const file = name.slice(inside.length + 1);
+    if (isPlanFile(file)) out.set(file, [...(out.get(file) ?? []), /^0+$/.test(id) ? undefined : id]);
+  }
+  return ok(out);
 }
 
 /** The plan files on disk: Map<name, blob ID>. Their contents are in the object store afterwards. */
@@ -76,9 +92,9 @@ export function labelOf(name, ...contents) {
 /** Make a commit on top of `base` in which the plan files are exactly `files`. Uses an index of its own; nothing else moves. */
 export function commitFiles(live, { base, baseFiles, files, parents, message }) {
   const { top, inside } = homeOf(live);
-  const gitDir = git(top, 'rev-parse', '--path-format=absolute', '--git-dir');
-  if (!gitDir.ok) return gitDir;
-  const indexFile = path.join(gitDir.value, `plan-publish.${process.pid}.index`);
+  const around = repositoryAround(top);
+  if (!around) return err(`${top} is not in a Git repository`);
+  const indexFile = path.join(around.gitDir, `plan-publish.${process.pid}.index`);
   const run = (input, ...args) => gitWith(top, { indexFile, input }, ...args);
   try {
     const read = run('', 'read-tree', base);
@@ -100,23 +116,20 @@ export function commitFiles(live, { base, baseFiles, files, parents, message }) 
 /**
  * Edits that went past this tool. Compare every file with its last history line, or with the target branch if it has none: [{ id, why }].
  */
-export function strangersIn(ctx) {
+export function strangersIn(ctx, head, now) {
   const { value: { lines } } = readHistory(ctx.dir);
-  const [head, now] = [filesAt(ctx.live, 'HEAD'), filesOnDisk(ctx.live)];
-  const failed = [head, now].find((r) => !r.ok);
-  if (failed) return failed;
   const recorded = new Map(lines.flatMap((l) => l.nodes.filter((n) => !n.fields.includes('announcedPr')).map((n) => [`nodes/${slug(n.id)}.json`, { id: n.id, after: n.after }])));
   const plan = lines.findLast((l) => l.plan);
   if (plan) recorded.set('plan.json', { id: 'plan.json', after: plan.planAfter });
   const bytes = (name) => attempt(() => fs.readFileSync(path.join(ctx.dir, name))).value;
   const found = [];
-  for (const name of new Set([...now.value.keys(), ...head.value.keys(), ...recorded.keys()])) {
+  for (const name of new Set([...now.keys(), ...head.keys(), ...recorded.keys()])) {
     if (name === 'policy.json') continue; // kept by hand
     const last = recorded.get(name);
-    const present = now.value.has(name) ? nodeRevision(bytes(name) ?? '') : null;
-    if (last ? last.after === present : now.value.get(name) === head.value.get(name)) continue;
+    const present = now.has(name) ? nodeRevision(bytes(name) ?? '') : null;
+    if (last ? last.after === present : now.get(name) === head.get(name)) continue;
     const why = present === null ? 'its file is gone' : last ? 'its file differs from the last recorded edit' : 'it was changed without a recorded edit';
     found.push({ id: last?.id ?? labelOf(name, bytes(name)), why });
   }
-  return ok(found.sort((a, b) => idCompare(a.id, b.id)));
+  return found.sort((a, b) => idCompare(a.id, b.id));
 }

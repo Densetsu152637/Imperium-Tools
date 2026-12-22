@@ -267,15 +267,19 @@ A claim belongs to a folder, not to one agent. If you end a claim and give a nod
 plan.mjs publish --plan @roadmap --as root
 ```
 
-- **What others see.** The pull request holds only plan files. Its title and text give counts and node IDs. The commit message also names the changed fields and who changed them. The files themselves hold the whole plan, so a public repository is refused unless you add `--allow-public`. The same check needs `origin` to have one address for reading and pushing.
+- **What others see.** The pull request holds only plan files. Its title and text give counts and node IDs. The commit message also names the changed fields and who changed them. The files themselves hold the whole plan, so only a private repository is written without a question; for a public or an internal one, add `--allow-public`. That is asked again directly before the push. `publish` follows the address of `origin` to its end, with `pushurl`, `insteadOf` and `pushInsteadOf`, and stops unless every address is the same repository on github.com.
 - **What it never does.** It never forces a push, and it writes no branch except `plan/<name>-batch`. If that branch ends in a commit that this tool did not make here, it stops. It merges nothing: that is up to you, with a merge commit or squashed.
-- **Changes on the target branch** are taken into the live plan. If a node was changed there and in the live plan too, `publish` changes nothing and names the nodes (exit code 5). Decide with `--take live=<ID,...>` or `--take base=<ID,...>`; `plan.json` and `policy.json` work as IDs here. It also stops, without a change, when both sides together do not pass `check`.
+- **Changes on the target branch** are taken into the live plan, and so are reverts and deletions there, also of nodes that an earlier batch brought. If a node was changed there and in the live plan too, `publish` changes nothing and names the nodes (exit code 5). Decide with `--take live=<ID,...>` or `--take base=<ID,...>`; `plan.json` and `policy.json` work as IDs here. IDs must be written exactly, as for `--discard`. It also stops, without a change, when both sides together do not pass `check`.
 - **One at a time.** A second publisher stops and says which process is at work. After a publisher was killed, the next one can start about 30 seconds later and goes on from what is there.
 - **When GitHub or the network refuses,** the live plan stays usable and the commit is kept. Run `publish` again.
 - `--no-push` makes the commit without any use of the network. The next `publish` pushes it.
 - `publish --discard <ID> --note <why>` sets one node back to what the target branch had when it was last taken in.
 - `history --verify` names files that were changed by hand or by an older copy of this tool, and says when the history is damaged. `publish` names them too, and publishes them. `policy.json` is meant to be edited by hand, so neither names it.
 - `live adopt --from <folder> --dry-run` shows field by field where another copy differs from the live plan, for example an old branch. It changes nothing; take over what is still valid with normal edits.
+
+**Your own Git hooks run.** `publish` uses normal Git commands, so hooks of the repository or of your settings run as always: `reference-transaction`, `post-checkout` and `post-index-change` while the plan lock is held, so a slow one makes agents wait, and `pre-push` without that lock. A hook that refuses stops `publish`.
+
+With the environment variable `IMPERIUM_PLAN_OFFLINE` set, the tool never starts `gh`: `publish` then needs `--no-push`, and `sync` says that GitHub was not asked.
 
 The commits need a `user.name` and `user.email` in Git, and pull requests need the GitHub command line tool `gh`, signed in.
 
