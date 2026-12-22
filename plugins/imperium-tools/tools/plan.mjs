@@ -7,11 +7,15 @@
 //   init --title <t>                          start a plan in <dir>
 //   add <ID> --title <t> [--group g --kind k --size s --status s --repo r --path p --depends A,B --accept text
 //                         --security --reason r --notes n]    (--repo, --path and --accept repeat)
-//   set <ID> <field> <value>... [--pr o/r#N --issue o/r#N --accept text --check n --uncheck n --note text]
+//   set <ID> <field> <value>... [--pr o/r#N --issue o/r#N --accept text --check n --uncheck n --note text --force]
 //   dep add|rm <ID> <DEP>...
 //   merge <A> <B>... --as <A>                 union the nodes into one (pending nodes only; refuses cycles and security mixes)
 //   split <ID> --part <NEW>=<n,n> [--part-title <NEW>=<title>]...
 //   move-to-issue <ID> <owner/repo#N>         the node becomes an issue; dependents get a note
+//   sync [--repo r] [--apply --if-revision <revision>]   compare the plan with GitHub; writes only with --apply
+//   sync --accept-history <owner/repo> <branch>          accept a gap in the history of a base
+//   complete <ID> --prs <ref,...> | --revert-cleared <ref or sha> --note <why>   confirm the node's pull requests
+//   accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes|no [--reason <why>]   judge the merged work
 //   gate add <ID> [--title t --group g --node n]... | gate show|open|close <ID>
 //   repo show | repo alias <repository> [<name>...] | repo rm <name>...     one name per repository, for list, ready and view
 //   show <ID> | list [--status s --group g --kind k --security --repo r --holds] | ready [--repo r --holds]
@@ -25,7 +29,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkPlan, formatFindings } from './plan/check.mjs';
-import { byHolds, chainRoot, holdCounts, oversplitChains, readyNodes } from './plan/graph.mjs';
+import { byHolds, chainRoot, holdCounts, oversplitChains } from './plan/graph.mjs';
 import { parseStagedPlan } from './plan/importmd.mjs';
 import { isMain } from './plan/is-main.mjs';
 import { addNode, editDeps, editGate, logRevision, mergeNodes, moveToIssue, setFields, splitNode } from './plan/ops.mjs';
@@ -34,18 +38,23 @@ import { addRepoAliases, canonicalRepo, describeRepos, nodeRepos, removeRepoAlia
 import { attempt, err, idCompare, ok, usageErr } from './plan/result.mjs';
 import { isEcosystemRoadmap, parseEcosystemRoadmap } from './plan/roadmap-import.mjs';
 import { SCHEMA_VERSION } from './plan/schema.mjs';
-import { cloneState, commitChanges, loadPlan, planPaths, planRevision, readPlanDir, saveState, sortKeys, stringify, withLock } from './plan/store.mjs';
+import { editing, loadSnapshot, reading } from './plan/snapshot.mjs';
+import { cloneState, commitChanges, planPaths, planRevision, readPlanDir, saveState, sortKeys, stringify, withLock } from './plan/store.mjs';
+import { acceptCommand, completeCommand, readyWithFacts, syncCommand } from './plan/sync.mjs';
 import { buildModel } from './plan/view/model.mjs';
 import { viewPage } from './plan/view/page.mjs';
 import { checkTarget } from './plan/view/target.mjs';
 import { VERSION } from './plan/version.mjs';
 
-const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|gate|repo|revision|show|list|ready|oversplit|check|render|view|import-md --plan <dir> [--json] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
-const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force']);
-const VALUE_FLAGS = new Set(['if-revision', 'plan', 'title', 'group', 'kind', 'size', 'status', 'repo', 'path', 'depends', 'accept', 'notes', 'note', 'reason', 'pr', 'issue', 'check', 'uncheck', 'as', 'part', 'part-title', 'out', 'node', 'source-ref', 'alias-map', 'made-at', 'made-from']);
+const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|sync|complete|accept|gate|repo|revision|show|list|ready|oversplit|check|render|view|import-md --plan <dir> [--json] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
+const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply']);
+const VALUE_FLAGS = new Set(['if-revision', 'plan', 'title', 'group', 'kind', 'size', 'status', 'repo', 'path', 'depends', 'accept', 'notes', 'note', 'reason', 'pr', 'issue', 'check', 'uncheck', 'as', 'part', 'part-title', 'out', 'node', 'source-ref', 'alias-map', 'made-at', 'made-from', 'accept-history', 'prs', 'revert-cleared', 'met', 'unmet', 'title-covered']);
 
 /** Flags that only some commands know; anywhere else they are a usage error, so a slip is not silently ignored. */
-const FLAG_COMMANDS = { holds: ['list', 'ready'], force: ['view'], 'made-at': ['view'], 'made-from': ['view'] };
+const FLAG_COMMANDS = {
+  holds: ['list', 'ready'], force: ['view', 'set'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync'], 'accept-history': ['sync'],
+  prs: ['complete'], 'revert-cleared': ['complete'], met: ['accept'], unmet: ['accept'], 'title-covered': ['accept'],
+};
 
 /** Split argv into positionals and flags; a value flag collects every value given (always a list). */
 export function parseArgv(argv) {
@@ -94,34 +103,6 @@ function selectRows(state, rows, f) {
   return { rows: sorted, holds, lines: sorted.map((n) => [`holds ${holds.get(n.id)}`, ...nodeLine(n)]) };
 }
 
-/** Keep the snapshot stable through the last render rename. Check also needs malformed records. */
-function reading(ctx, fn, load = loadSnapshot) {
-  return withLock(ctx.dir, () => {
-    const state = load(ctx);
-    return state.ok ? fn(state.value) : state;
-  }, ctx);
-}
-
-/** Compare under the lock before using the snapshot for either a decision or an edit. */
-function loadSnapshot(ctx) {
-  const state = loadPlan(ctx.dir);
-  if (!state.ok || ctx.expected === undefined) return state;
-  return planRevision(state.value) === ctx.expected ? state : err('stale revision: read the plan again before editing');
-}
-
-/** Run an edit under the lock: load, apply to a clone, save only the difference, all or nothing. */
-function editing(ctx, fn) {
-  return withLock(ctx.dir, () => {
-    const before = loadSnapshot(ctx);
-    if (!before.ok) return before;
-    const after = cloneState(before.value);
-    const done = fn(after);
-    if (!done.ok) return done;
-    const saved = saveState(ctx.dir, before.value, after, ctx.io);
-    return saved.ok ? done : saved;
-  }, ctx);
-}
-
 const COMMANDS = {
   revision: (ctx) => reading(ctx, (state) => {
     const revision = planRevision(state);
@@ -148,7 +129,7 @@ const COMMANDS = {
     if (rest.length % 2) return usageErr('set takes <ID> then pairs of <field> <value>');
     const pairs = [];
     for (let i = 0; i < rest.length; i += 2) pairs.push([rest[i], rest[i + 1]]);
-    const extra = { pr: f.pr, issue: f.issue, accept: f.accept, check: f.check, uncheck: f.uncheck, note: f.note };
+    const extra = { pr: f.pr, issue: f.issue, accept: f.accept, check: f.check, uncheck: f.uncheck, note: f.note, force: f.force };
     if (!pairs.length && !Object.values(extra).some(Boolean)) return usageErr('set needs a field and value, or --pr, --issue, --accept, --check, --uncheck or --note');
     return editing(ctx, (s) => setFields(s, id, pairs, extra));
   },
@@ -168,6 +149,9 @@ const COMMANDS = {
     return editing(ctx, (s) => splitNode(s, id, parts, ctx.now));
   },
   'move-to-issue': (ctx, [, id, ref]) => editing(ctx, (s) => moveToIssue(s, id, ref, ctx.now)),
+  sync: syncCommand,
+  complete: completeCommand,
+  accept: acceptCommand,
   gate(ctx, [, action, id], f) {
     if (action === 'show') return reading(ctx, ({ plan }) => {
       const gate = plan.gates.find((item) => item.id === id);
@@ -191,7 +175,7 @@ const COMMANDS = {
     const text = [`${n.id}: ${n.title}`, `status ${n.status}${n.blockedReason ? ` (${n.blockedReason})` : ''}, group ${n.group}, kind ${n.kind}, size ${n.size ?? 'unset'}${n.security ? `, security: ${n.securityReason}` : ''}`,
       `depends on: ${n.depends.join(', ') || 'none'}`, n.aliases.length ? `aliases: ${n.aliases.join(', ')}` : '', n.repos.length ? `repos: ${n.repos.join(', ')}` : '', n.paths.length ? `paths: ${n.paths.join(', ')}` : '',
       n.prs.length ? `prs: ${n.prs.join(', ')}` : '', n.issues.length ? `issues: ${n.issues.join(', ')}` : '',
-      ...n.acceptance.map((a, i) => `  ${i + 1}. [${a.done ? 'x' : ' '}] ${a.text}${a.origin !== n.id ? ` (from ${a.origin})` : ''}`), n.notes ? `notes: ${n.notes}` : ''].filter(Boolean).join('\n');
+      ...n.acceptance.map((a, i) => `  ${i + 1}. [${a.done ? 'x' : ' '}] ${a.text}${a.origin !== n.id ? ` (from ${a.origin})` : ''}${!a.done && a.unmet ? ` (unmet: ${a.unmet})` : ''}`), n.notes ? `notes: ${n.notes}` : ''].filter(Boolean).join('\n');
     return ok({ text, data: n });
   }),
   list: (ctx, _pos, f) => reading(ctx, (state) => {
@@ -201,8 +185,10 @@ const COMMANDS = {
     return ok({ text: rows.length ? pad(lines) : 'no matching nodes', data: holds ? rows.map((n) => ({ ...n, holds: holds.get(n.id) })) : rows, notes: repoNotes(state, f) });
   }),
   ready: (ctx, _pos, f) => reading(ctx, (state) => {
-    const { rows, lines } = selectRows(state, readyNodes(state.plan, state.nodes), f);
-    return ok({ text: rows.length ? pad(lines) : 'nothing is ready', data: rows.map((n) => n.id), notes: repoNotes(state, f) });
+    const ready = readyWithFacts(ctx, state);
+    if (!ready.ok) return ready;
+    const { rows, lines } = selectRows(state, ready.value.rows, f);
+    return ok({ text: rows.length ? pad(lines) : 'nothing is ready', data: rows.map((n) => n.id), notes: [...repoNotes(state, f), ...ready.value.notes] });
   }),
   repo(ctx, [, action, ...names]) {
     if (action === 'show') return reading(ctx, (state) => {
@@ -303,7 +289,7 @@ const COMMANDS = {
 /**
  * Run one command. Returns a Result of the output text (`code` is a non-zero exit code for a failed check; `notes` are
  * remarks that main prints on stderr, so --json output keeps its shape).
- * opts: { env, now (a Date), io (fs functions for tests), lockWaitMs }. The environment variables IMPERIUM_PLAN_DIR,
+ * opts: { env, now (a Date), io (fs functions for tests), lockWaitMs, github (runs gh with an argument list) }. The environment variables IMPERIUM_PLAN_DIR,
  * IMPERIUM_PLAN_NOW (an ISO time) and IMPERIUM_PLAN_LOCK_WAIT_MS set the plan directory, the clock and the lock wait.
  * The older DOCTRINE_PLAN_* names still work; the IMPERIUM_PLAN_* one wins when both are set.
  */
@@ -328,8 +314,9 @@ export function run(argv, opts = {}) {
   if (expected !== undefined && ['init', 'revision', 'check'].includes(cmd)) {
     return usageErr(`--if-revision is not supported by ${cmd}`);
   }
-  const ctx = { expected, dir: path.resolve(dir), now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (setting(env, 'LOCK_WAIT_MS') ? Number(setting(env, 'LOCK_WAIT_MS')) : undefined) };
-  if (['add', 'set', 'show', 'move-to-issue', 'split', 'dep'].includes(cmd) && !pos[1]) return usageErr(`${cmd} needs a node ID`);
+  const ctx = { expected, env, github: opts.github, dir: path.resolve(dir), now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (setting(env, 'LOCK_WAIT_MS') ? Number(setting(env, 'LOCK_WAIT_MS')) : undefined) };
+  if (['add', 'set', 'show', 'move-to-issue', 'split', 'dep', 'complete', 'accept'].includes(cmd) && !pos[1]) return usageErr(`${cmd} needs a node ID`);
+  if (['complete', 'accept'].includes(cmd) && pos.length > 2) return usageErr(`${cmd} takes one node ID`);
   const r = COMMANDS[cmd](ctx, pos, flags);
   if (!r.ok) return r;
   const { text, data, code, notes } = r.value;

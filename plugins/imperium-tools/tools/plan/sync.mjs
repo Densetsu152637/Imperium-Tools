@@ -1,0 +1,246 @@
+// The commands that connect the plan with GitHub: sync, complete, accept, and the facts that `ready` uses.
+// GitHub is asked before the plan lock is taken. Without --apply no plan file changes; the facts cache always may.
+import { complete, accept } from './accept.mjs';
+import { acceptHistory, cacheDir, openPullFiles, readFacts, refreshRepo, writeRepoFacts } from './facts.mjs';
+import { connect, runGh, stopsEverything } from './github.mjs';
+import { readyNodes } from './graph.mjs';
+import { logRevision } from './ops.mjs';
+import { isListed, readPolicy } from './policy.mjs';
+import { canonicalRepo, githubRepo, nodeRepoKeys, parseRef, repoKey } from './repos.mjs';
+import { err, idCompare, ok, uniqSorted, usageErr } from './result.mjs';
+import { editing, reading } from './snapshot.mjs';
+import { annotate, mayRecord, nextStatus, stageOf } from './stages.mjs';
+import { nodeFile, planPaths, planRevision, stringify } from './store.mjs';
+import { age, clean } from './text.mjs';
+import { deliveryOf, openReverts, setProblem, startable, usable } from './usable.mjs';
+
+const last = (f, k) => f[k]?.at(-1);
+const csv = (list = []) => list.flatMap((v) => v.split(',')).map((x) => x.trim()).filter(Boolean);
+
+/** GitHub names of all repositories the plan uses, by key; and the names that have no owner/name form. */
+function planRepos({ plan, nodes }, policy) {
+  const named = [...nodes.values()].flatMap((n) => [...n.repos, ...n.prs.map((r) => r.slice(0, r.lastIndexOf('#')))]);
+  const found = new Map(uniqSorted(named).filter((r) => repoKey(plan, r)).map((r) => [repoKey(plan, r), githubRepo(plan, r)]));
+  for (const key of policy.bases.keys()) if (!found.has(key)) found.set(key, key);
+  return { found, unresolved: uniqSorted([...nodes.values()].flatMap((n) => nodeRepoKeys(plan, n).unresolved.map((r) => canonicalRepo(plan, r)))) };
+}
+
+/** The cached facts and the policy for a plan state, with the owners of the pull requests worked out. */
+function known(ctx, state) {
+  const policy = readPolicy(ctx.dir, state.plan);
+  if (!policy.ok) return policy;
+  const repos = planRepos(state, policy.value);
+  const { facts, matches } = annotate(state, readFacts(cacheDir(ctx.env), [...repos.found.keys()]));
+  return ok({ policy: policy.value, facts, matches, repos });
+}
+
+/** What one repository's refresh has to cover, worked out from the plan. Only numbers leave this function for a request. */
+function needOf({ plan, nodes }, policy, key, name) {
+  const all = [...nodes.values()];
+  const here = (n) => n.prs.map((r) => parseRef(plan, r)).filter((r) => r.repo === key).map((r) => r.number);
+  const isOpen = (n) => n.status !== 'done';
+  const watched = new Set(all.filter(isOpen).flatMap((n) => [n, ...n.depends.map((d) => nodes.get(d)).filter(Boolean)]).flatMap(here));
+  const placed = new Set(all.filter((n) => isOpen(n) || deliveryOf(plan, n.id).prs).flatMap(here));
+  return {
+    name, recorded: [...new Set(all.flatMap(here))].sort((a, b) => a - b),
+    isBase: (branch) => isListed(policy, key, branch),
+    confirmable: (pull) => placed.has(pull.number),
+    oldest: (pulls) => [...watched].map((n) => pulls[n]?.mergedAt).filter(Boolean).sort()[0] ?? null,
+    released: [...policy.consumes.values()].some((m) => m.get(key) === 'release'),
+  };
+}
+
+/** Refresh each repository; one that fails keeps its old facts. Returns [{ key, name, ok, kind, error, fetchedAt }]. */
+function refreshAll(ctx, state, { policy, facts, repos }, only) {
+  const wanted = [...repos.found].filter(([key]) => !only || only.includes(key));
+  if (wanted.length === 0) return [];
+  const client = connect(ctx.github ?? runGh);
+  let stopped = client.ok ? null : client;
+  return wanted.map(([key, name]) => {
+    const before = facts.repos[key];
+    const entry = { key, name, fetchedAt: before?.fetchedAt ?? null };
+    if (stopped) return { ...entry, ok: false, kind: stopped.kind, error: stopped.error };
+    const read = refreshRepo(client.value, before, needOf(state, policy, key, name), ctx.now);
+    if (!read.ok) {
+      if (stopsEverything(read.kind)) stopped = read;
+      return { ...entry, ok: false, kind: read.kind, error: read.error };
+    }
+    const saved = writeRepoFacts(cacheDir(ctx.env), key, read.value);
+    return saved.ok ? { ...entry, ok: true, fetchedAt: read.value.fetchedAt } : { ...entry, ok: false, kind: 'cache', error: `the facts cache: ${saved.error}` };
+  });
+}
+
+/** Pairs of open pull requests of different nodes that change the same file outside the hot paths. */
+function escapes(facts, policy, repo) {
+  const isHot = (file) => policy.hot.some((h) => h.repo === repo && (file === h.path || file.startsWith(`${h.path.replace(/\/+$/, '')}/`)));
+  const pulls = openPullFiles(facts, repo).filter((p) => p.node).map((p) => ({ ...p, files: new Set(p.files.filter((f) => !isHot(f))) }));
+  return pulls.flatMap((a, i) => pulls.slice(i + 1).flatMap((b) => {
+    const files = [...a.files].filter((f) => b.files.has(f)).sort();
+    if (a.nodes.some((id) => b.nodes.includes(id)) || (!files.length && !a.wholeRepo && !b.wholeRepo)) return [];
+    return [{ kind: 'escaped', nodes: [a.node, b.node], text: `${a.ref} and ${b.ref} both change ${files.length ? `${files.slice(0, 3).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''}` : 'more files than GitHub lists'}`, files }];
+  }));
+}
+
+/** Everything root should look at that changes nothing by itself: [{ kind, nodes, text }]. */
+function attentionFor({ plan, nodes }, facts, policy, matches) {
+  const perNode = [...nodes.values()].flatMap((n) => {
+    const m = matches.byNode.get(n.id);
+    const late = n.status === 'done' && deliveryOf(plan, n.id).prs ? setProblem(plan, n, facts) : '';
+    return [
+      ...openReverts(plan, n, facts).map((r) => ({ kind: 'revert-suspected', nodes: [n.id], text: `${r.by} says it reverts ${r.ref}` })),
+      ...m.foreign.map((f) => ({ kind: 'foreign', nodes: [n.id], text: `${f.ref} is recorded but cannot count: ${f.why}` })),
+      ...m.missing.map((ref) => ({ kind: 'unknown-pr', nodes: [n.id], text: `${ref} is recorded, but GitHub shows no such pull request` })),
+      ...(n.status === 'done' && m.matched.length ? [{ kind: 'late-pr', nodes: [n.id], text: `${m.matched.map((x) => x.ref).join(', ')} matches this finished node but is not recorded` }] : late ? [{ kind: 'late-pr', nodes: [n.id], text: late }] : []),
+    ];
+  });
+  const perRepo = Object.entries(facts.repos).flatMap(([key, repo]) => [
+    ...Object.entries(repo.bases).filter(([, b]) => !b.complete).map(([branch, b]) => ({ kind: 'history-incomplete', nodes: [], text: `${branch} of ${repo.name}: ${b.reason}; look for reverts, then run sync --accept-history ${repo.name} ${branch}` })),
+    ...escapes(facts, policy, key),
+  ]);
+  return [...perNode, ...perRepo];
+}
+
+/** Compare plan and facts: stages, and the records and moves that `--apply` would write. Nodes of unread repositories stay as they are. */
+function compare(state, { facts, policy, matches }, fresh) {
+  const { plan, nodes } = state;
+  const stages = [...nodes.values()].sort((a, b) => idCompare(a.id, b.id)).map((n) => {
+    const m = matches.byNode.get(n.id);
+    const verdict = usable(plan, n, facts, policy);
+    const stage = stageOf(plan, n, m, facts, verdict.ok);
+    const touched = [...nodeRepoKeys(plan, n).keys, ...n.prs.map((r) => parseRef(plan, r).repo)];
+    const isFresh = touched.length > 0 && touched.every((key) => fresh.has(key));
+    return {
+      id: n.id, stage, status: n.status, next: isFresh ? nextStatus(n, stage) : null, code: verdict.code, detail: verdict.detail,
+      prs: [...m.recorded, ...m.matched].map((x) => x.ref), record: isFresh && mayRecord(n) ? m.matched.map((x) => x.ref) : [],
+      merged: m.recorded.length > 0 && m.recorded.every((x) => x.pull.state !== 'OPEN') && m.recorded.some((x) => x.pull.state === 'MERGED'),
+    };
+  });
+  return { stages, findings: matches.findings, attention: attentionFor(state, facts, policy, matches) };
+}
+
+/** Write the proposals into the plan. Returns the changed files as part of the command's result. */
+function applyProposals(ctx, proposals) {
+  return editing(ctx, (after, before) => {
+    for (const p of proposals) {
+      const node = after.nodes.get(p.id);
+      node.prs.push(...p.record);
+      if (p.next) node.status = p.next;
+    }
+    const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+    logRevision(after, ctx.now, 'sync', `recorded ${count(proposals.reduce((n, p) => n + p.record.length, 0), 'pull request')}, moved ${count(proposals.filter((p) => p.next).length, 'node')}`);
+    const files = [...proposals.filter((p) => stringify(after.nodes.get(p.id)) !== stringify(before.nodes.get(p.id))).map((p) => nodeFile(ctx.dir, p.id)), planPaths(ctx.dir).plan];
+    return ok({ files });
+  });
+}
+
+const line = (label, id, text) => `${label.padEnd(9)} ${id ? `${id}  ` : ''}${clean(text, 400)}`;
+
+function report(ctx, { repos, unresolved, stages, findings, attention, applied, files, revision }) {
+  const proposals = stages.filter((s) => s.next || s.record.length);
+  const waiting = stages.filter((s) => s.merged && s.status !== 'done' && s.code);
+  const lines = [
+    ...repos.map((r) => line(r.ok ? 'READ' : 'FAILED', '', r.ok ? r.name : `${r.name}: ${r.error}; ${r.fetchedAt ? `keeping facts from ${age(r.fetchedAt, ctx.now)}` : 'nothing is known about it'}`)),
+    ...(unresolved.length ? [line('UNREAD', '', `not owner/name, so never asked for: ${unresolved.join(', ')} (declare with repo alias)`)] : []),
+    ...proposals.flatMap((s) => [
+      ...(s.record.length ? [line('RECORD', s.id, s.record.join(', '))] : []),
+      ...(s.next ? [line('MOVE', s.id, `${s.status} -> ${s.next} (${s.stage}${s.prs.length ? `: ${s.prs.join(', ')}` : ''})`)] : []),
+    ]),
+    ...waiting.map((s) => line('MERGED', s.id, `${s.prs.join(', ')}, but not usable yet: ${s.detail} [${s.code}]`)),
+    ...stages.filter((s) => s.stage === 'merged').map((s) => line('ACCEPT', s.id, `${s.prs.join(', ')} merged and confirmed; judge its checks with accept`)),
+    ...findings.map((f) => line(f.kind === 'conflict' ? 'CONFLICT' : 'SUGGEST', f.nodes.join(', '), `${f.ref}: ${f.why}; title (data): "${clean(f.title)}"`)),
+    ...attention.map((a) => line('ATTENTION', a.nodes.join(', '), `${a.kind}: ${a.text}`)),
+  ];
+  const nothing = applied ? 'nothing to write; no plan file was changed' : 'nothing to write';
+  const end = proposals.length === 0 ? nothing
+    : applied ? `changed ${files.join(', ')}\nnew revision ${revision}`
+      : `dry run: no plan file was changed. To write these ${proposals.length} node(s): sync --apply --if-revision ${revision}`;
+  return {
+    text: [...lines, end].join('\n'), code: repos.every((r) => r.ok) ? 0 : 1,
+    data: { applied: applied && proposals.length > 0, revision, files, repositories: repos.map(({ key: _key, ...r }) => r), unresolved, stages: stages.filter((s) => s.stage !== 'open' || s.prs.length).map(({ merged: _merged, ...s }) => s), findings: findings.map((f) => ({ ...f, title: clean(f.title) })), attention },
+  };
+}
+
+function acceptGap(ctx, pos, name) {
+  const branch = pos[1];
+  if (!branch || pos.length !== 2) return usageErr('usage: sync --accept-history <owner/repo> <branch>');
+  return reading(ctx, (state) => {
+    const key = repoKey(state.plan, name);
+    const repoFacts = key && readFacts(cacheDir(ctx.env), [key]).repos[key];
+    if (!repoFacts) return err(`no facts about ${name}; run sync first`);
+    const next = acceptHistory(repoFacts, branch);
+    if (!next.ok) return next;
+    const saved = writeRepoFacts(cacheDir(ctx.env), key, next.value);
+    return saved.ok ? ok({ text: `accepted the history of ${branch} in ${repoFacts.name} as it is now`, data: { repository: repoFacts.name, branch } }) : saved;
+  });
+}
+
+export function syncCommand(ctx, pos, f) {
+  if (f['accept-history']) return f.apply || f['accept-history'].length > 1 ? usageErr('--accept-history takes one repository and stands alone') : acceptGap(ctx, pos, f['accept-history'][0]);
+  if (pos.length > 1) return usageErr('sync takes no arguments');
+  if (f.apply && ctx.expected === undefined) return usageErr('sync --apply needs --if-revision <revision> (run sync first; it prints the revision)');
+  const start = reading(ctx, (state) => ok(state));
+  if (!start.ok) return start;
+  const state = start.value;
+  const before = known(ctx, state);
+  if (!before.ok) return before;
+  const only = f.repo?.map((r) => repoKey(state.plan, r) ?? r);
+  const stranger = only?.find((key) => !before.value.repos.found.has(key));
+  if (stranger) return err(`the plan uses no repository ${stranger}`);
+  const repos = refreshAll(ctx, state, before.value, only);
+  const now = known(ctx, state);
+  if (!now.ok) return now;
+  const result = compare(state, now.value, new Set(repos.filter((r) => r.ok).map((r) => r.key)));
+  const proposals = result.stages.filter((s) => s.next || s.record.length);
+  const base = { ...result, repos, unresolved: now.value.repos.unresolved, applied: f.apply === true, files: [], revision: planRevision(state) };
+  if (!f.apply || proposals.length === 0) return ok(report(ctx, base));
+  const saved = applyProposals(ctx, proposals);
+  if (!saved.ok) return saved;
+  const after = reading({ ...ctx, expected: undefined }, (s) => ok(planRevision(s)));
+  return ok(report(ctx, { ...base, files: saved.value.files, revision: after.ok ? after.value : 'unknown (run revision)' }));
+}
+
+/** An edit that is judged with cached facts, and says how old they are. */
+function judged(ctx, id, fn) {
+  return editing(ctx, (state) => {
+    const facts = known(ctx, state);
+    if (!facts.ok) return facts;
+    const done = fn(state, facts.value);
+    if (!done.ok) return done;
+    const node = state.nodes.get(id);
+    const ages = [...new Set(node.prs.map((r) => parseRef(state.plan, r).repo))]
+      .map((key) => facts.value.facts.repos[key]).filter(Boolean).map((r) => `${r.name} read ${age(r.fetchedAt, ctx.now)}`);
+    return ok({ ...done.value, notes: [...(done.value.notes ?? []), ages.length ? `judged with stored facts: ${ages.join(', ')}` : 'judged without facts from GitHub; run sync'] });
+  });
+}
+
+export function completeCommand(ctx, pos, f) {
+  if (!f.prs && !f['revert-cleared']) return usageErr('complete needs --prs <owner/repo#N,...> or --revert-cleared <pull request or commit> --note <why>');
+  if (f.prs && csv(f.prs).length === 0) return usageErr('--prs needs at least one pull request');
+  if (f['revert-cleared']?.length > 1) return usageErr('clear one revert at a time');
+  return judged(ctx, pos[1], (s, k) => complete(s, pos[1], { prs: f.prs && csv(f.prs), revert: last(f, 'revert-cleared'), note: last(f, 'note') }, k.facts, ctx.now));
+}
+
+export function acceptCommand(ctx, pos, f) {
+  const covered = last(f, 'title-covered');
+  if (!['yes', 'no'].includes(covered)) return usageErr('accept needs --title-covered yes|no');
+  const input = { met: csv(f.met), unmet: f.unmet ?? [], covered: covered === 'yes', reason: last(f, 'reason') };
+  return judged(ctx, pos[1], (s, k) => accept(s, pos[1], input, k.facts, k.policy, ctx.now));
+}
+
+/** Pending nodes that may start, counting merged work that root confirmed: { rows, notes }. Uses stored facts only. */
+export function readyWithFacts(ctx, state) {
+  const read = known(ctx, state);
+  if (!read.ok) return read;
+  const { facts, policy } = read.value;
+  const isMet = (dep, node) => usable(state.plan, dep, facts, policy, node).ok;
+  const judgedRows = readyNodes(state.plan, state.nodes, isMet).map((n) => ({ n, at: startable(state, n, facts, policy) }));
+  const kept = judgedRows.filter(({ at }) => at.ok);
+  const provisional = kept.filter(({ at }) => at.provisional.length);
+  const ages = Object.values(facts.repos).map((r) => `${r.name} read ${age(r.fetchedAt, ctx.now)}`);
+  const reverted = [...state.nodes.values()].filter((n) => n.status === 'done' && openReverts(state.plan, n, facts).length).map((n) => n.id);
+  const notes = [
+    ...provisional.map(({ n, at }) => `${n.id} would build on merged work that is not accepted yet: ${at.provisional.join(', ')}`),
+    ...(reverted.length ? [`a revert is suspected, so nothing builds on: ${reverted.join(', ')}`] : []),
+  ];
+  return ok({ rows: kept.map(({ n }) => n), notes: notes.length ? [...notes, `stored facts: ${ages.join(', ')}`] : [] });
+}

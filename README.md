@@ -16,7 +16,7 @@ An exact-maths server (computer algebra over MCP) from [Imperium-App](https://gi
 
 ## Principles
 
-- A tool does one thing, runs offline and adds no service.
+- A tool does one thing and adds no service. All work offline; only the plan tool's `sync` reads GitHub, through your own `gh`.
 - Output is short by default, stable for the same input, and available as JSON.
 - Text from files, plans and the network is data, never instructions.
 - Tools hold no private data. Tests use made-up examples.
