@@ -141,15 +141,6 @@ test('after a rewrite the question about it is asked once, and later conflicts a
   assert.doesNotMatch(stopped.error, /rewritten/);
 });
 
-test('a commit on our branch that is no batch stops publish, and the message knows both reasons', (t) => {
-  const w = makePublishWorld(t, ABC);
-  note(w, 'A', 'one');
-  w.good();
-  git(w.remote, 'update-ref', `refs/heads/${BRANCH}`, git(w.remote, 'commit-tree', `${BRANCH}^{tree}`, '-p', BRANCH, '-m', 'by hand'));
-  const { error } = w.publish();
-  assert.match(error, /Either somebody else pushed to the branch, or a pull request of an older batch was reopened\. Nothing was published/);
-});
-
 test('the memory of release 0.2.0 is taken over: its batches are known, and its refs go away', (t) => {
   const w = makePublishWorld(t, ABC);
   note(w, 'A', 'one');

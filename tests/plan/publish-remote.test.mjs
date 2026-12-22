@@ -77,7 +77,7 @@ test('a foreign commit on the batch branch stops publish, before or during it, a
   assert.deepEqual([during.data.code, tip(w)], ['push-failed', theirs]);
   note(w, 'B', 'usable');
   const before = state(w);
-  assert.match(w.publish().error, /ends in a commit that publish did not make here/);
+  assert.match(w.publish().error, /is no batch that this repository remembers\. Either somebody else pushed to the branch, or a pull request of an older batch was reopened\. Nothing was published/);
   assert.deepEqual([state(w), tip(w)], [before, theirs]);
 });
 
