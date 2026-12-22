@@ -12,7 +12,7 @@
 //   merge <A> <B>... --as <A>                 union the nodes into one (pending nodes only; refuses cycles and security mixes)
 //   split <ID> --part <NEW>=<n,n> [--part-title <NEW>=<title>]...
 //   move-to-issue <ID> <owner/repo#N>         the node becomes an issue; dependents get a note
-//   sync [--repo r] [--apply --if-revision <revision>]   compare the plan with GitHub; writes only with --apply
+//   sync [--repo r] [--apply]       compare the plan with GitHub; writes only with --apply
 //   sync --accept-history <owner/repo> <branch>          accept a gap in the history of a base
 //   complete <ID> --prs <ref,...> | --revert-cleared <ref or sha> --note <why>   confirm the node's pull requests
 //   accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes|no [--reason <why>]   judge the merged work

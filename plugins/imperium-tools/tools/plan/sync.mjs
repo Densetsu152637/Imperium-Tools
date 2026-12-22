@@ -118,25 +118,46 @@ function compare(state, { facts, policy, matches }, fresh) {
   return { stages, findings: matches.findings, attention: attentionFor(state, facts, policy, matches) };
 }
 
-/** Write the proposals into the plan. Returns the changed files as part of the command's result. */
-function applyProposals(ctx, proposals) {
-  return editing(ctx, (after, before) => {
-    for (const p of proposals) {
+const hasProposal = (s) => s.next !== null || s.record.length > 0;
+
+/**
+ * Write the proposals into the plan as it is now. Other people may have edited it while GitHub answered, so each node is
+ * checked under the lock: one that changed since `read`, or that would now get another proposal, is skipped and listed.
+ * Returns { written, skipped, files }.
+ */
+function applyProposals(ctx, read, proposals, fresh) {
+  return editing(ctx, (after) => {
+    const now = known(ctx, after);
+    if (!now.ok) return now;
+    const current = new Map(compare(after, now.value, fresh).stages.map((s) => [s.id, s]));
+    const same = (a, b) => stringify(a) === stringify(b);
+    const reasonToSkip = (p) => {
+      const node = after.nodes.get(p.id);
+      if (!node) return 'it is no longer in the plan';
+      if (!same(node, read.nodes.get(p.id))) return 'it changed while GitHub was read';
+      const { next, record } = current.get(p.id);
+      return same({ next, record }, { next: p.next, record: p.record }) ? '' : 'the plan changed around it while GitHub was read';
+    };
+    const judgedNow = proposals.map((p) => ({ p, why: reasonToSkip(p) }));
+    const written = judgedNow.filter(({ why }) => !why).map(({ p }) => p);
+    const skipped = judgedNow.filter(({ why }) => why).map(({ p, why }) => ({ id: p.id, why }));
+    if (written.length === 0) return ok({ written, skipped, files: [] });
+    for (const p of written) {
       const node = after.nodes.get(p.id);
       node.prs.push(...p.record);
       if (p.next) node.status = p.next;
     }
     const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-    logRevision(after, ctx.now, 'sync', `recorded ${count(proposals.reduce((n, p) => n + p.record.length, 0), 'pull request')}, moved ${count(proposals.filter((p) => p.next).length, 'node')}`);
-    const files = [...proposals.filter((p) => stringify(after.nodes.get(p.id)) !== stringify(before.nodes.get(p.id))).map((p) => nodeFile(ctx.dir, p.id)), planPaths(ctx.dir).plan];
-    return ok({ files });
+    logRevision(after, ctx.now, 'sync', `recorded ${count(written.reduce((n, p) => n + p.record.length, 0), 'pull request')}, moved ${count(written.filter((p) => p.next).length, 'node')}`);
+    return ok({ written, skipped, files: [...written.map((p) => nodeFile(ctx.dir, p.id)), planPaths(ctx.dir).plan] });
   });
 }
 
 const line = (label, id, text) => `${label.padEnd(9)} ${id ? `${id}  ` : ''}${clean(text, 400)}`;
 
-function report(ctx, { repos, unresolved, stages, findings, attention, applied, files, revision }) {
-  const proposals = stages.filter((s) => s.next || s.record.length);
+function report(ctx, { repos, unresolved, stages, findings, attention, applied, skipped, files, revision }) {
+  const left = new Set(skipped.map((s) => s.id));
+  const proposals = stages.filter((s) => hasProposal(s) && !left.has(s.id));
   const waiting = stages.filter((s) => s.merged && s.status !== 'done' && s.code);
   const lines = [
     ...repos.map((r) => line(r.ok ? 'READ' : 'FAILED', '', r.ok ? r.name : `${r.name}: ${r.error}; ${r.fetchedAt ? `keeping facts from ${age(r.fetchedAt, ctx.now)}` : 'nothing is known about it'}`)),
@@ -145,6 +166,7 @@ function report(ctx, { repos, unresolved, stages, findings, attention, applied, 
       ...(s.record.length ? [line('RECORD', s.id, s.record.join(', '))] : []),
       ...(s.next ? [line('MOVE', s.id, `${s.status} -> ${s.next} (${s.stage}${s.prs.length ? `: ${s.prs.join(', ')}` : ''})`)] : []),
     ]),
+    ...skipped.map((s) => line('SKIPPED', s.id, `${s.why}; run sync again`)),
     ...waiting.map((s) => line('MERGED', s.id, `${s.prs.join(', ')}, but not usable yet: ${s.detail} [${s.code}]`)),
     ...stages.filter((s) => s.stage === 'merged').map((s) => line('ACCEPT', s.id, `${s.prs.join(', ')} merged and confirmed; judge its checks with accept`)),
     ...findings.map((f) => line(f.kind === 'conflict' ? 'CONFLICT' : 'SUGGEST', f.nodes.join(', '), `${f.ref}: ${f.why}; title (data): "${clean(f.title)}"`)),
@@ -153,10 +175,10 @@ function report(ctx, { repos, unresolved, stages, findings, attention, applied, 
   const nothing = applied ? 'nothing to write; no plan file was changed' : 'nothing to write';
   const end = proposals.length === 0 ? nothing
     : applied ? `changed ${files.join(', ')}\nnew revision ${revision}`
-      : `dry run: no plan file was changed. To write these ${proposals.length} node(s): sync --apply --if-revision ${revision}`;
+      : `dry run: no plan file was changed. To write these ${proposals.length} node(s): sync --apply (to insist on exactly this plan, add --if-revision ${revision})`;
   return {
     text: [...lines, end].join('\n'), code: repos.every((r) => r.ok) ? 0 : 1,
-    data: { applied: applied && proposals.length > 0, revision, files, repositories: repos.map(({ key: _key, ...r }) => r), unresolved, stages: stages.filter((s) => s.stage !== 'open' || s.prs.length).map(({ merged: _merged, ...s }) => s), findings: findings.map((f) => ({ ...f, title: clean(f.title) })), attention },
+    data: { applied: applied && proposals.length > 0, revision, files, skipped, repositories: repos.map(({ key: _key, ...r }) => r), unresolved, stages: stages.filter((s) => s.stage !== 'open' || s.prs.length).map(({ merged: _merged, ...s }) => s), findings: findings.map((f) => ({ ...f, title: clean(f.title) })), attention },
   };
 }
 
@@ -177,7 +199,6 @@ function acceptGap(ctx, pos, name) {
 export function syncCommand(ctx, pos, f) {
   if (f['accept-history']) return f.apply || f['accept-history'].length > 1 ? usageErr('--accept-history takes one repository and stands alone') : acceptGap(ctx, pos, f['accept-history'][0]);
   if (pos.length > 1) return usageErr('sync takes no arguments');
-  if (f.apply && ctx.expected === undefined) return usageErr('sync --apply needs --if-revision <revision> (run sync first; it prints the revision)');
   const start = reading(ctx, (state) => ok(state));
   if (!start.ok) return start;
   const state = start.value;
@@ -189,14 +210,15 @@ export function syncCommand(ctx, pos, f) {
   const repos = refreshAll(ctx, state, before.value, only);
   const now = known(ctx, state);
   if (!now.ok) return now;
-  const result = compare(state, now.value, new Set(repos.filter((r) => r.ok).map((r) => r.key)));
-  const proposals = result.stages.filter((s) => s.next || s.record.length);
-  const base = { ...result, repos, unresolved: now.value.repos.unresolved, applied: f.apply === true, files: [], revision: planRevision(state) };
+  const fresh = new Set(repos.filter((r) => r.ok).map((r) => r.key));
+  const result = compare(state, now.value, fresh);
+  const proposals = result.stages.filter(hasProposal);
+  const base = { ...result, repos, unresolved: now.value.repos.unresolved, applied: f.apply === true, skipped: [], files: [], revision: planRevision(state) };
   if (!f.apply || proposals.length === 0) return ok(report(ctx, base));
-  const saved = applyProposals(ctx, proposals);
+  const saved = applyProposals(ctx, state, proposals, fresh);
   if (!saved.ok) return saved;
   const after = reading({ ...ctx, expected: undefined }, (s) => ok(planRevision(s)));
-  return ok(report(ctx, { ...base, files: saved.value.files, revision: after.ok ? after.value : 'unknown (run revision)' }));
+  return ok(report(ctx, { ...base, skipped: saved.value.skipped, files: saved.value.files, revision: after.ok ? after.value : 'unknown (run revision)' }));
 }
 
 /** An edit that is judged with cached facts, and says how old they are. */

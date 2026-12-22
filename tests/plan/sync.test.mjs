@@ -29,28 +29,59 @@ test('1.1 sync without --apply leaves every plan file byte-identical', (t) => {
   assert.deepEqual(snapshot(p.dir), before);
 });
 
-test('1.2 sync --apply needs the current revision, and without it asks GitHub nothing', (t) => {
+/** A `gh` that lets `edit` happen once, while GitHub is being asked. */
+const meanwhile = (p, edit) => {
+  let isDone = false;
+  return (args) => {
+    if (!isDone) { isDone = true; edit(); }
+    return p.github.run(args);
+  };
+};
+
+test('1.2 sync --apply works without a revision; an old one is refused before GitHub is asked', (t) => {
   const p = threeStages(t);
   const old = p.revision();
   must(p.go('set', 'DB-3', '--note', 'changed since'));
   const before = snapshot(p.dir);
-  const bare = p.go('sync', '--apply');
-  refused(bare, /needs --if-revision/);
-  assert.equal(bare.usage, true);
   refused(p.go('sync', '--apply', '--if-revision', old), /stale revision/);
   assert.deepEqual(snapshot(p.dir), before);
   assert.equal(p.github.calls.length, 0);
+  must(p.go('sync', '--apply'));
+  assert.deepEqual([p.node('DB-3').status, p.node('DB-3').notes], ['in progress', 'changed since']);
 });
 
-test('1.2 a plan that changes while GitHub answers is not written', (t) => {
+test('1.2 a node edited while GitHub answers keeps the edit, is skipped and listed; the others are written', (t) => {
   const p = threeStages(t);
-  const revision = p.revision();
-  let edits = 0;
-  const slow = (args) => {
-    if (edits === 0) { edits += 1; must(p.go('set', 'DB-4', '--note', 'meanwhile')); }
-    return p.github.run(args);
+  const edit = () => {
+    must(p.go('set', 'DB-4', 'status', 'blocked', 'blocked-reason', 'owner'));
+    must(p.go('add', 'NEW', '--title', 'x'));
   };
-  refused(p.goWith(slow, 'sync', '--apply', '--if-revision', revision), /stale revision/);
+  const out = JSON.parse(must(p.goWith(meanwhile(p, edit), 'sync', '--apply', '--json')));
+  assert.deepEqual(out.skipped.map((s) => s.id), ['DB-4']);
+  assert.ok(out.files.every((f) => !f.includes('db-4')));
+  assert.deepEqual([p.node('DB-4').status, p.node('DB-4').blockedReason, p.node('DB-4').prs], ['blocked', 'owner', []]);
+  assert.deepEqual([p.node('DB-3').status, p.node('DB-5').status, p.node('NEW').status], ['in progress', 'in review', 'pending']);
+  assert.equal(p.doc().revisions.at(-1).note, 'recorded 2 pull requests, moved 2 nodes');
+});
+
+test('1.2 a node that is removed, or whose match was recorded elsewhere meanwhile, is skipped too', (t) => {
+  const p = threeStages(t);
+  const edit = () => {
+    must(p.go('move-to-issue', 'DB-3', 'acme/api#90'));
+    must(p.go('add', 'OTHER', '--title', 'x', '--repo', 'acme/api'));
+    must(p.go('set', 'OTHER', '--pr', 'acme/api#4'));
+  };
+  const text = must(p.goWith(meanwhile(p, edit), 'sync', '--apply'));
+  assert.match(text, /SKIPPED +DB-3 .*no longer in the plan/);
+  assert.match(text, /SKIPPED +DB-4 .*changed around it/);
+  assert.doesNotMatch(text, /(RECORD|MOVE) +DB-[34]/);
+  assert.deepEqual(p.node('DB-4').prs, []);
+});
+
+test('1.2 with --if-revision any edit while GitHub answers refuses the whole write', (t) => {
+  const p = threeStages(t);
+  const runner = meanwhile(p, () => must(p.go('set', 'DB-4', '--note', 'meanwhile')));
+  refused(p.goWith(runner, 'sync', '--apply', '--if-revision', p.revision()), /stale revision/);
   assert.deepEqual(p.node('DB-3').prs, []);
 });
 

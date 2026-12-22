@@ -32,7 +32,7 @@ export function makePlan(t, steps, { policy = { schema: 1, bases: { 'acme/api': 
     doc: () => JSON.parse(fs.readFileSync(path.join(dir, 'plan.json'), 'utf8')),
     writeDoc: (doc) => fs.writeFileSync(path.join(dir, 'plan.json'), JSON.stringify(doc)),
     revision: () => must(go('revision')),
-    apply: () => go('sync', '--apply', '--if-revision', plan.revision()),
+    apply: () => go('sync', '--apply'),
     /** What a dry run says about one node. */
     stage: (id) => json('sync').stages.find((s) => s.id === id),
     ready: () => json('ready'),

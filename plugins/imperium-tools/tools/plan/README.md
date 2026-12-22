@@ -37,7 +37,7 @@ Every command takes `--plan <dir>`. An edit either changes the plan or changes n
 | `add <ID> --title <t> [--group g --kind k --size s --status s --depends A,B --repo r --path p --accept text --security --reason r --notes n]` | Add a node. `--repo`, `--path` and `--accept` repeat. A new group is created on first use. |
 | `set <ID> <field> <value>... [--pr o/r#N --issue o/r#N --accept text --check n --uncheck n --note text]` | Set `title`, `group`, `kind`, `status`, `size`, `security`, `security-reason`, `blocked-reason`, `notes`, `repos` or `paths`; link a PR or issue; add, tick or untick acceptance items (numbered from 1); append a note. `in-progress` and `in progress` both work. A node with unticked checks becomes `done` only with `--force --note <why>`; the normal way is `accept`. |
 | `sync [--repo r]` | Compare the plan with GitHub and print what would change. See [following work on GitHub](#following-work-on-github). |
-| `sync --apply --if-revision <revision>` | The same, then write the printed `RECORD` and `MOVE` lines. |
+| `sync --apply [--if-revision <revision>]` | The same, then write the printed `RECORD` and `MOVE` lines. |
 | `sync --accept-history <owner/repo> <branch>` | Accept a gap in a branch's history after you have looked for reverts. |
 | `complete <ID> --prs <owner/repo#N,...>` | Confirm that these are all pull requests of the node. |
 | `complete <ID> --revert-cleared <pull request or commit> --note <why>` | Say that a suspected revert does not undo the node. |
@@ -61,7 +61,7 @@ Every command takes `--plan <dir>`. An edit either changes the plan or changes n
 GitHub shows what was merged. Only you decide what that means for the plan. So facts from GitHub never set a node to `done`, tick a check or let other work start by themselves.
 
 1. `sync` reads the repositories of the plan and prints a dry run. It changes no plan file.
-2. `sync --apply --if-revision <revision>` records pull requests that match a node and moves nodes from `pending` to `in progress` to `in review`. It never moves a node back, and it leaves `blocked`, `owner-deferred` and `done` nodes alone.
+2. `sync --apply` records pull requests that match a node and moves nodes from `pending` to `in progress` to `in review`. It never moves a node back, and it leaves `blocked`, `owner-deferred` and `done` nodes alone. Others may edit the plan while GitHub answers: `sync` checks each node again under the plan lock, and skips and lists one that changed. `--if-revision <revision>` is stricter and refuses to write if anything in the plan changed.
 3. `complete <ID> --prs ...` confirms the exact set of pull requests. You can do this as soon as the last one is open. Once all of them are merged, dependents may start. Their result is provisional, and `ready` says so.
 4. `accept <ID> ...` records which checks the merged work met. The node becomes `done` when every check is met and the work covers the whole title.
 
@@ -72,6 +72,7 @@ GitHub shows what was merged. Only you decide what that means for the plan. So f
 | `READ`, `FAILED` | Whether a repository could be read. A failed one keeps its older facts and its nodes are not changed. |
 | `UNREAD` | Names without an owner. They are never sent to GitHub. Declare them with `repo alias`. |
 | `RECORD`, `MOVE` | What `--apply` would write. |
+| `SKIPPED` | A node that somebody changed while `sync` was reading. Nothing was written to it. |
 | `MERGED` | Merged work that dependents cannot use yet, with the reason. |
 | `ACCEPT` | Merged and confirmed work that waits for `accept`. |
 | `SUGGEST`, `CONFLICT` | A pull request that may belong to a node. Only you can record it, with `set <ID> --pr`. |
