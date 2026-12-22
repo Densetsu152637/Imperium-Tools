@@ -89,7 +89,7 @@ describe('init, add, set, show and list', () => {
     let n = node(dir, 'A');
     assert.deepEqual([n.status, n.size, n.prs, n.issues, n.blockedReason, n.notes], ['blocked', 'few-medium', ['o/r#4'], ['o/r#9'], 'waiting', 'n1\nn2']);
     assert.deepEqual(n.acceptance.map((a) => a.done), [false, true]);
-    must(go(dir, 'set', 'A', 'status', 'done', '--uncheck', '2'));
+    must(go(dir, 'set', 'A', 'status', 'done', '--uncheck', '2', '--force', '--note', 'n3'));
     n = node(dir, 'A');
     assert.equal(n.blockedReason, '');
     assert.deepEqual(n.acceptance.map((a) => a.done), [false, false]);
@@ -359,7 +359,7 @@ describe('check', () => {
 
   test('warns about size and unchecked done nodes; --strict turns warnings into a failure', () => {
     const dir = seed([add('A'), add('B', '--size', 'minor-set', '--accept', '1', '--accept', '2', '--accept', '3', '--accept', '4', '--accept', '5', '--accept', '6', '--accept', '7'), add('C', '--size', 'large', '--accept', 'x')]);
-    must(go(dir, 'set', 'C', 'status', 'done'));
+    must(go(dir, 'set', 'C', 'status', 'done', '--force', '--note', 'dropped'));
     const out = json(dir, 'check');
     assert.equal(out.errors, 0);
     assert.equal(out.ok, true);

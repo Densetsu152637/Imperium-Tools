@@ -83,7 +83,7 @@ const holdsForDemand = (node) => {
   return qualifier?.split(',').some((part) => /^(?:optional|deferred|candidate|only[- ]when[- ]measured)$/i.test(part.trim())) ?? false;
 };
 
-function roadmapReady(pending, nodes) {
+function roadmapReady(pending, nodes, isMet) {
   const eligible = new Map(pending.filter((node) => node.kind !== 'input').map((node) => [node.id, node]));
   const qualified = new Set([...eligible.values()].filter(holdsForDemand).map(({ id }) => id));
   const required = new Set([...eligible.keys()].filter((id) => !qualified.has(id)));
@@ -91,19 +91,22 @@ function roadmapReady(pending, nodes) {
   // A Set iterator visits newly required inputs once, including when chains converge.
   for (const id of required) {
     const node = eligible.get(id);
-    const unfinished = node.depends.filter((dep) => nodes.get(dep)?.status !== 'done');
+    const unfinished = node.depends.filter((dep) => !(nodes.has(dep) && isMet(nodes.get(dep), node)));
     if (unfinished.length === 0) ready.push(node);
     else if (unfinished.length === 1 && qualified.has(unfinished[0])) required.add(unfinished[0]);
   }
   return ready;
 }
 
-/** Pending nodes with finished inputs and no open gates, in ID order, applying roadmap scheduling rules. */
-export function readyNodes(plan, nodes) {
+/**
+ * Pending nodes with finished inputs and no open gates, in ID order, applying roadmap scheduling rules.
+ * `isMet(dependency, node)` says whether a dependency counts as finished; by default only `done` does.
+ */
+export function readyNodes(plan, nodes, isMet = (dep) => dep.status === 'done') {
   const pending = [...nodes.values()].filter((n) => n.status === 'pending' && n.kind !== 'unrefined' && !isGated(plan, n));
   const ready = plan.source
-    ? roadmapReady(pending, nodes)
-    : pending.filter((n) => n.depends.every((d) => nodes.get(d)?.status === 'done'));
+    ? roadmapReady(pending, nodes, isMet)
+    : pending.filter((n) => n.depends.every((d) => nodes.has(d) && isMet(nodes.get(d), n)));
   return ready.sort((a, b) => idCompare(a.id, b.id));
 }
 

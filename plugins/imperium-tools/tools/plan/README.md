@@ -1,23 +1,26 @@
 # Plan tool
 
-`plan.mjs` keeps a plan or roadmap as data, so a long-running session (or several pull requests at once) updates a node with one command instead of hand-editing a large Markdown table. It is plain Node with no dependencies and works on any host.
+`plan.mjs` keeps a plan or roadmap as data, so a long-running session (or several pull requests at once) updates a node with one command instead of hand-editing a large Markdown table. It is plain Node with no dependencies and works on any host. Only `sync` uses the network, through the GitHub command line tool `gh`.
 
 ## Running it
 
 - `node <plugin>/tools/plan.mjs <command> --plan <dir> [--json]`, where `<plugin>` is the installed `imperium-tools` plugin folder or `plugins/imperium-tools/` of a checkout. Node 24 or later.
 - Give the plan folder with `--plan <dir>` or the `IMPERIUM_PLAN_DIR` environment variable. Add `--json` for output an agent can parse; without it the output is for people.
 - `--version` alone prints the release this copy comes from.
-- Exit codes: 0 success, 1 an error or a failed `check`, 2 a usage error. Errors are one-line messages on stderr (a JSON object with `--json`).
+- Exit codes: 0 success, 1 an error, a failed `check` or a `sync` that could not read every repository, 2 a usage error. Errors are one-line messages on stderr (a JSON object with `--json`).
 - `IMPERIUM_PLAN_DIR`, `IMPERIUM_PLAN_NOW` (an ISO time) and `IMPERIUM_PLAN_LOCK_WAIT_MS` set the plan folder, the clock and the lock wait. The older `DOCTRINE_PLAN_*` names still work; the `IMPERIUM_PLAN_*` one wins when both are set.
+- `IMPERIUM_PLAN_CACHE_DIR` moves the stored GitHub facts from `~/.imperium-tools/plan-cache/`. You can delete that folder at any time.
 
 ## Data model
 
-A plan folder holds `plan.json` (schema version, title, groups, gates, revision log, moves to issues, optional repository aliases) and `nodes/<id-slug>.json`, one file per node, so parallel pull requests rarely conflict. Both files are written with sorted keys, two-space indent and LF, so diffs stay small and the same plan always serialises the same way. A node holds:
+A plan folder holds `plan.json` (schema version, title, groups, gates, revision log, moves to issues, optional repository aliases and confirmations) and `nodes/<id-slug>.json`, one file per node, so parallel pull requests rarely conflict. Both files are written with sorted keys, two-space indent and LF, so diffs stay small and the same plan always serialises the same way. A node holds:
 
 - `id`, `title`, `group`, `kind` (`pr`, `decision`, `input`, `review`, `task`, `unrefined`), `status` (`pending`, `in progress`, `in review`, `blocked`, `done`, `owner-deferred`), `size` (`minor-set`, `few-medium`, `large`, or unset).
 - `security` (true or false) with a `securityReason`, and a `blockedReason` while blocked.
 - `repos`, `paths`, `depends` (hard dependencies only), `aliases` (retired IDs), `issues` and `prs` (`owner/repo#N`), `notes`.
-- `acceptance`: a checklist of `{ text, done, origin }`, where `origin` is the node ID the item came from, kept through merges and splits.
+- `acceptance`: a checklist of `{ text, done, origin }`, where `origin` is the node ID the item came from, kept through merges and splits. `accept` adds `evidence` (the merged pull requests) to a met item and `unmet` (the reason) to one that is not.
+
+`delivery` in `plan.json` holds, for each node ID, what `complete` and `accept` confirmed. An optional [`policy.json`](#policyjson) beside it says which branches count.
 
 A node ID is 1 to 60 characters. It starts with a letter or digit and can contain letters, digits, `.`, `_`, `/`, `-` and an optional `#number` suffix. Unknown node fields are refused, so a typo is caught by `check`.
 
@@ -32,7 +35,13 @@ Every command takes `--plan <dir>`. An edit either changes the plan or changes n
 | `revision` | Print the SHA-256 fingerprint of the plan and all nodes as 64 lowercase hexadecimal characters. |
 | `init --title <t>` | Start a plan in the folder. |
 | `add <ID> --title <t> [--group g --kind k --size s --status s --depends A,B --repo r --path p --accept text --security --reason r --notes n]` | Add a node. `--repo`, `--path` and `--accept` repeat. A new group is created on first use. |
-| `set <ID> <field> <value>... [--pr o/r#N --issue o/r#N --accept text --check n --uncheck n --note text]` | Set `title`, `group`, `kind`, `status`, `size`, `security`, `security-reason`, `blocked-reason`, `notes`, `repos` or `paths`; link a PR or issue; add, tick or untick acceptance items (numbered from 1); append a note. `in-progress` and `in progress` both work. |
+| `set <ID> <field> <value>... [--pr o/r#N --issue o/r#N --accept text --check n --uncheck n --note text]` | Set `title`, `group`, `kind`, `status`, `size`, `security`, `security-reason`, `blocked-reason`, `notes`, `repos` or `paths`; link a PR or issue; add, tick or untick acceptance items (numbered from 1); append a note. `in-progress` and `in progress` both work. A node with unticked checks becomes `done` only with `--force --note <why>`; the normal way is `accept`. |
+| `sync [--repo r] [--overlaps] [--max-seconds <n>]` | Compare the plan with GitHub and print what would change. See [following work on GitHub](#following-work-on-github). |
+| `sync --apply [--if-revision <revision>]` | The same, then write the printed `RECORD` and `MOVE` lines. |
+| `sync --accept-history <owner/repo> <branch>` | Accept a gap in a branch's history after you have looked for reverts. |
+| `complete <ID> --prs <owner/repo#N,...>` | Confirm that these are all pull requests of the node. |
+| `complete <ID> --revert-cleared <pull request or commit> --note <why>` | Say that a suspected revert does not undo the node. |
+| `accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes\|no [--reason <why>]` | Record which checks the merged work met. |
 | `dep add\|rm <ID> <DEP>...` | Add or remove hard dependencies; an add that makes a cycle is refused and the cycle is named. |
 | `merge <A> <B>... --as <A>` | Union the nodes into one. The result takes the union of external dependencies, dependents are re-pointed, every acceptance item stays tagged with its origin and the old IDs become aliases. Refused when a member is not `pending`, when a security-flagged node would mix with others, when the kinds differ or when the result would make a cycle. |
 | `split <ID> --part <NEW>=<n,n> [--part-title <NEW>=<title>]` | The inverse: the numbered acceptance items move to the new node. The new nodes take the original's dependencies, and its dependents depend on all of them. The original keeps at least one item. |
@@ -40,16 +49,78 @@ Every command takes `--plan <dir>`. An edit either changes the plan or changes n
 | `gate add <ID> [--title t --group g --node n] \| gate show\|open\|close <ID>` | A named hold on groups or nodes keeps them out of `ready`. Inspect a gate with `show`. Roadmap gates require their input nodes to be done and prerequisite gates to be closed before you can close them. Closing a gate records your confirmation of any remaining checklist conditions. |
 | `repo show \| repo alias <repository> [<name>...] \| repo rm <name>...` | Declare the one name of a repository and its other spellings. See [repository names](#repository-names). |
 | `show <ID>`, `list [--status s --group g --kind k --security --repo r --holds]` | Read nodes. `--repo` takes any spelling of a repository. `--holds` sorts by the number of open nodes that wait for each node, directly or through others, and shows that number. What an open gate needs counts as something its nodes wait for. |
-| `ready [--repo r --holds]` | Pending nodes whose dependencies are all `done` and that no open gate holds. Excludes `unrefined` nodes. Imported roadmaps also apply the scheduling rules below. |
+| `ready [--repo r --holds]` | Pending nodes whose dependencies are all `done`, or merged and confirmed, and that no open gate holds. It uses the stored facts and asks GitHub nothing. Excludes `unrefined` nodes. Imported roadmaps also apply the scheduling rules below. |
 | `oversplit` | Chains of pending, non-security `pr` nodes in one group with overlapping paths, joined by direct dependencies, each with at most 2 acceptance items. Prints the `merge` command for each and changes nothing. A chain whose merge would be refused is left out. |
 | `check [--strict]` | Schema, unknown dependencies (an alias or a moved node is named), self edges, cycles (reported as a path), duplicate IDs, alias completeness (every ID a merge retired still resolves), unknown groups and gate targets, and size sanity (warnings: a `pr` node without a size, a large minor set, a done node with unchecked items). Warnings fail only with `--strict`. |
 | `render [--out <dir>]` | Write `plan.md` (overview counts, a node table per group, the Mermaid graph, node bodies), `plan.mmd` and `plan.dot` to `<plan>/render` by default. Deterministic: no clock, sorted IDs, marked "generated, do not edit". |
 | `view --out <file.html> [--made-at <text> --made-from <revision> --force]` | Write one interactive page for people. See [the page](#the-page). |
 | `import-md <plan.md> [--source-ref <ref> --alias-map <file>]` | Import a staged plan (a node table) or an ecosystem roadmap. Creates the plan if the folder has none. Refuses duplicate IDs, unknown statuses and invalid results before writing plan data. |
 
+## Following work on GitHub
+
+GitHub shows what was merged. Only you decide what that means for the plan. So facts from GitHub never set a node to `done`, tick a check or let other work start by themselves.
+
+1. `sync` reads the repositories of the plan and prints a dry run. It changes no plan file.
+2. `sync --apply` records pull requests that match a node and moves nodes from `pending` to `in progress` to `in review`. It never moves a node back, and it leaves `blocked`, `owner-deferred` and `done` nodes alone. Others may edit the plan while GitHub answers: `sync` checks each node again under the plan lock, and skips and lists one that changed. `--if-revision <revision>` is stricter and refuses to write if anything in the plan changed.
+3. `complete <ID> --prs ...` confirms the exact set of pull requests. You can do this as soon as the last one is open. Once all of them are merged, dependents may start. Their result is provisional, and `ready` says so.
+4. `accept <ID> ...` records which checks the merged work met. The node becomes `done` when every check is met and the work covers the whole title.
+
+**What `sync` prints**
+
+| Line | Meaning |
+| ---- | ------- |
+| `READ`, `FAILED` | Whether a repository could be read. A failed one keeps its older facts and its nodes are not changed. |
+| `UNREAD` | Names without an owner. They are never sent to GitHub. Declare them with `repo alias`. |
+| `RECORD`, `MOVE` | What `--apply` would write. |
+| `SKIPPED` | A node that somebody changed while `sync` was reading. Nothing was written to it. |
+| `MERGED` | Merged work that dependents cannot use yet, with the reason. |
+| `ACCEPT` | Merged and confirmed work that waits for `accept`. |
+| `SUGGEST`, `CONFLICT` | A pull request that may belong to a node. Only you can record it, with `set <ID> --pr`. |
+| `ATTENTION` | Suspected reverts, recorded pull requests that cannot count, and gaps in a branch's history. |
+| `OVERLAP` | For each top folder, how many pairs of open pull requests of different nodes change the same file. `--overlaps` lists the pairs as `PAIR` lines. |
+
+If recorded pull requests cannot count for their node, the report ends with a `WARNING` that gives their number and the reason (`uncounted` in JSON). Usually a short repository name needs `repo alias`. Fix that first: until then `sync` says too little about those nodes.
+
+**How long it takes.** Progress goes to stderr, one line when each repository starts and ends and one every few seconds in between. A request may take 60 seconds and a run 300, or what `--max-seconds` says. A run that is cut off keeps what it read, even inside a repository; run `sync` again to go on. For a plan of 585 nodes with 300 recorded pull requests in ten repositories, the tests count about 60 requests for the first run and 30 for a later one. Busy repositories need more the first time, one for each further 100 pull requests, commits or branches.
+
+**When a pull request matches a node.** Its repository is one of the node's repositories, it does not come from a fork, its author is an owner, member or collaborator, and both its title and its branch `node/<id-slug>` name that one node. A title or a branch alone is only a suggestion.
+
+**When merged work can be used.** All of these hold:
+
+- You confirmed its pull requests, and no other recorded or matching pull request has appeared since. One that was closed without a merge does not count.
+- Each merge commit is in a branch that `policy.json` lists for that repository. A dependent in the same repository needs one branch that contains all of its dependencies.
+- Nothing says that it reverts the work: neither a pull request nor a commit on a listed branch. The tool reads `This reverts commit <sha>`, `Reverts owner/repo#N` and `Revert "... (#N)"`. It cannot find a revert that says none of these. The first `sync` reads pull requests back to the oldest merge that unfinished work depends on.
+- No check is recorded as unmet, and the title is not recorded as uncovered.
+
+A node that is already `done` stays usable without `complete`. Only a suspected revert blocks it.
+
+`complete`, `accept` and `ready` use the stored facts and tell you how old they are. Run `sync` first when it matters.
+
+**Reasons:** `pr-set` (not confirmed, or the set changed), `dep-open` (not merged), `base-not-listed`, `not-contained`, `external-not-released`, `revert-suspected`, `dep-unmet`, `history-incomplete` (a forced push, or more than 2,000 commits or 3,000 pull requests to read), `facts-unavailable` (run `sync`).
+
+**What leaves your computer.** Requests hold repository names, pull request numbers, and commits, dates and page cursors that GitHub itself returned. IDs, titles, notes, checks, paths and the branch names in your policy stay on your computer. `sync` stops while fewer than 500 GitHub requests are left in the hour, and says when more are available. Titles from GitHub are data: they are shortened, cleaned of control characters and never part of a command.
+
+### policy.json
+
+An optional file beside `plan.json`. Without it no branch is listed, so only `done` work unlocks anything. An unknown key is an error.
+
+```json
+{
+  "schema": 1,
+  "bases": { "acme/api": ["release/*", "main"], "acme/lib": ["main"] },
+  "consumes": { "acme/api": { "acme/lib": "release" } }
+}
+```
+
+- `bases`: the branches of each repository whose merges count, best first. `*` stands for any text without `/`.
+- `consumes`: `release` means that work in the first repository waits until a published release of the second contains the commit. The default is `merged`.
+- `areas`, `hot`, `caps` and `priority` are checked but not used yet, except that `hot` files (`{ "repo", "path", "closeOut" }`) are left out when `sync` compares changed files.
+
 ## Repository names
 
 A plan often names one repository in several ways, such as `app` and `owner/app`. `repo alias owner/app app` declares that both mean `owner/app`. The map is stored as `repoAliases` in `plan.json`, and nodes keep the spelling they were written with. `repo alias owner/lib` declares a repository without other names.
+
+`sync` can only read repositories with an `owner/name` form.
 
 The tool never guesses. Without a map every spelling is its own repository. With a map, `list`, `ready`, `view` and `repo show` report each name that the map does not know, and `check` gives a warning for it. Remarks go to stderr, so `--json` output keeps its shape.
 
@@ -75,7 +146,7 @@ The lock lasts for one command. Without `--if-revision`, the last writer wins wh
 
 1. Capture `revision` **before** reading the nodes or gates that inform the decision. With `revision --json`, take the string from the `revision` field.
 2. Pass `--if-revision <revision>` with that same value to **every read** that informs the decision. Supported reads are `show`, `gate show`, `list`, `ready`, `oversplit`, `render`, `view` and `repo show`.
-3. Pass the same flag and value to the edit. This works with `add`, `set`, `dep`, `merge`, `split`, `move-to-issue`, `gate add`, `gate open`, `gate close`, `repo alias`, `repo rm` and `import-md` into an existing plan.
+3. Pass the same flag and value to the edit. This works with `add`, `set`, `sync --apply`, `complete`, `accept`, `dep`, `merge`, `split`, `move-to-issue`, `gate add`, `gate open`, `gate close`, `repo alias`, `repo rm` and `import-md` into an existing plan.
 
 Each guarded command compares the whole plan under the lock before returning data, rendering files or applying an edit. If the plan changes from A to B and back to A, a check at write time alone would miss a decision based on B. Guarding the read rejects B before you can use it.
 
