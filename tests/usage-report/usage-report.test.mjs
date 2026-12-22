@@ -102,24 +102,26 @@ test('helpers', () => {
 
 // Published USD per million tokens: input, output, cache read, 5-minute write, 1-hour write.
 const published = {
-  'fable-5.1-5.2': ['claude-fable-5-2', 8, 40, 0.2, 10, 16],
-  'fable-5': ['claude-fable-5', 10, 50, 1, 12.5, 20],
-  'opus-5.5-5.6': ['claude-opus-5-6', 4, 20, 0.2, 5, 8],
-  'opus-4-5': ['claude-opus-4-8', 5, 25, 0.5, 6.25, 10],
-  'sonnet-5.5-5.6': ['claude-sonnet-5-6', 2, 10, 0.1, 2.5, 4],
-  'sonnet-4-5': ['claude-sonnet-5', 2, 10, 0.2, 2.5, 4],
-  haiku: ['claude-haiku-5-5', 0.1, 0.5, 0.01, 0.125, 0.2],
+  'fable-5.1-5.2': [['claude-fable-5-2', 'claude-fable-5-1', 'claude-mythos-5-2', 'claude-mythos-5-1'], 8, 40, 0.2, 10, 16],
+  'fable-5': [['claude-fable-5', 'claude-mythos-5'], 10, 50, 1, 12.5, 20],
+  'opus-5.5-5.6': [['claude-opus-5-6', 'claude-opus-5-5'], 4, 20, 0.2, 5, 8],
+  'opus-4-5': [['claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-opus-4-5', 'claude-opus-4-1', 'claude-opus-4'], 5, 25, 0.5, 6.25, 10],
+  'sonnet-5.5-5.6': [['claude-sonnet-5-6', 'claude-sonnet-5-5'], 2, 10, 0.1, 2.5, 4],
+  'sonnet-4-5': [['claude-sonnet-5', 'claude-sonnet-4-6', 'claude-sonnet-4-5', 'claude-sonnet-4'], 2, 10, 0.2, 2.5, 4],
+  haiku: [['claude-haiku-5-5', 'claude-haiku-4-5'], 0.1, 0.5, 0.01, 0.125, 0.2],
 };
 
 test('every family in the table has a published price row here', () => {
   assert.deepEqual(Object.keys(PRICES).sort(), Object.keys(published).sort());
 });
 
-for (const [family, [model, input, output, read, write5m, write1h]] of Object.entries(published)) {
-  test(`${family} weights match the published prices`, () => {
+for (const [family, [models, input, output, read, write5m, write1h]] of Object.entries(published)) {
+  test(`${family}: every model id belongs to it and weighs as published`, () => {
     const ratio = (usd) => Number((usd / input).toFixed(6));
-    assert.ok(PRICES[family].models.includes(model));
-    assert.deepEqual(weightsFor(model), { input: 1, cacheRead: ratio(read), cacheWrite5m: ratio(write5m), cacheWrite1h: ratio(write1h), output: ratio(output) });
+    assert.deepEqual([...PRICES[family].models].sort(), [...models].sort());
+    for (const model of models) {
+      assert.deepEqual(weightsFor(model), { input: 1, cacheRead: ratio(read), cacheWrite5m: ratio(write5m), cacheWrite1h: ratio(write1h), output: ratio(output) }, model);
+    }
   });
 }
 
