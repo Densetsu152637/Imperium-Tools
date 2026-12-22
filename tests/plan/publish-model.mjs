@@ -117,16 +117,27 @@ export function play(events, decision = decide, watch = () => {}) {
         const wasOnMain = (mainline.get(n) ?? []).includes(l.value);
         const isUntouched = l.value === head.files.get(n);
         if (!wasOnMain && !isUntouched) return `${n}: the edit ${l.value} disappears without a conflict`;
-        if (l.by !== 'main' && since.some((c, i) => c.isOurs && c.time > l.time && !since.slice(i).some((x) => x.files.get(n) === l.value) && changes(c, n) && c.files.get(n) !== l.value)) return `${n}: a decision against our own batch is undone without a conflict`;
+        // Who moved the target branch away from the live content? If it was somebody else, that is newer than root's decision,
+        // whatever came afterwards. If it was our own batch, root had decided against that batch.
+        const away = since.slice(since.findLastIndex((c) => c.files.get(n) === l.value) + 1).find((c) => changes(c, n));
+        if (l.by !== 'main' && away?.isOurs && away.time > l.time) return `${n}: a decision against our own batch is undone without a conflict`;
         live.set(n, { value: m, by: 'main', time });
       }
     }
-    if (killedAt === 0) return null; // the files are written, and HEAD has not moved
+    if (killedAt === 0) { // the files are written, and HEAD has not moved
+      for (const [n, l] of live) if (l.value !== sides.live.get(n)) live.set(n, { ...l, cutOff: sides.live.get(n) });
+      return null;
+    }
     // What publish does with the answer: it forgets what it no longer needs, and makes a new batch if anything is left.
     const needed = (list) => { const may = sidesNow(tip, list); return stillNeeded({ ...may, tip: may.batches.findIndex((b) => b.batch === tip) }).map((i) => may.batches[i].batch); };
     [kept, all] = target === head ? [mayArrive(tip, kept), mayArrive(tip, all)] : [needed(kept), sides.isRewritten ? needed(all) : mayArrive(tip, all)];
     if (sides.isRewritten) kept.concat(all).forEach((b) => { b.isUncertain = true; }); // what of it had arrived cannot be read any more
     head = target;
+    for (const [n, { cutOff, ...l }] of live) {
+      // HEAD has caught up. A decision of root that has arrived on the target branch is done: what comes there later is newer.
+      const isDone = l.by !== 'main' && target.files.get(n) === l.value && since.some((c) => c.isFromBranch && c.time > l.time && changes(c, n) && c.files.get(n) === l.value);
+      live.set(n, isDone ? { ...l, by: 'main' } : l);
+    }
     if (mergesLate) merge(time + 0.5);
     return makeBatch(r.merged, target, { isPushed: isPushed && killedAt === null, killedAt, isStale: pull?.state === 'open' && differing(pull.tip.files, r.merged).length > 0 });
   }
@@ -181,7 +192,7 @@ export function play(events, decision = decide, watch = () => {}) {
     rewrite: ({ pick }, time) => {
       const under = main.at(-2 - (pick % 3));
       if (!under) return;
-      for (const [n, l] of live) if (l.by === 'main' && l.value !== head.files.get(n)) live.set(n, { ...l, by: 'edit', time });
+      for (const [n, l] of live) if ('cutOff' in l) { left.get(n).add(l.cutOff); live.set(n, { value: l.value, by: 'edit', time }); }
       const { files, time: when } = main.at(-1); // putting commits together is no new decision about their contents
       main = lineOf(under);
       if (pick < 4 && differing(files, under.files).length) main.push({ files, time: when, isOurs: false, isRestored: true, isFromBranch: true, up: under });

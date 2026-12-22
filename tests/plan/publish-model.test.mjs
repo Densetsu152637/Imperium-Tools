@@ -140,7 +140,7 @@ test('the real command does what the model does, event by event', (t) => {
     return ['edit', 'editBack'].includes(e.op) && !isThere ? list : [...list, e];
   }, []);
   const seeds = LONG ? Array.from({ length: 12 }, (_, i) => i + 1) : [9];
-  const lists = [...seeds.map((seed) => [`seed ${seed}`, real(seed, LONG ? 25 : 16)]), ...Object.entries(OLDER).map(([name, text]) => [name, events(text)]), ['after a rewrite', events('edit B, publish, merge, publish, rewrite 6, publish, cherryPick B, publish, publish take base')]];
+  const lists = [...seeds.map((seed) => [`seed ${seed}`, real(seed, LONG ? 25 : 16)]), ...Object.entries(OLDER).map(([name, text]) => [name, events(text)]), ['after a rewrite', events('edit B, publish, merge, publish, rewrite 6, publish take base, cherryPick B, publish, publish take base')]];
   for (const [name, list] of lists) {
     const world = list === lists[0][1] ? w : makePublishWorld(t, NODES.map((id) => ({ id, title: `${id}0` })));
     const start = new Map(NODES.map((id) => [id, `${id}0`]));
