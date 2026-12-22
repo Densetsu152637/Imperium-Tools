@@ -314,6 +314,9 @@ test('evidence is kept beside the check without ticking it, and accept shows it'
   const late = w.in(tree, 'update', '--evidence', '2=again', '--if-node', node.nodeRevision);
   assert.equal(late.code, 5);
   assert.match(late.stderr, /run claim renew again just before --evidence/);
+  const plain = w.in(tree, 'update', '--note', 'x', '--if-node', node.nodeRevision);
+  assert.deepEqual([plain.code, plain.error.code], [5, 'conflict']);
+  assert.doesNotMatch(plain.stderr, /evidence/);
   assert.match(run(['show', 'A', '--plan', w.plan], { env: w.env }).value, /\[ \] item 2 \(reported by agent-a: test "x" = green\)/);
 });
 
