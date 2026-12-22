@@ -36,7 +36,9 @@ export function play(events, decision = decide, watch = () => {}) {
   const begun = [];
   // Contents that the live plan had before root changed, removed or discarded them, or took the other side instead.
   const left = new Map(NODES.map((n) => [n, new Set()]));
-  const leave = (n) => left.get(n).add(live.get(n).value);
+  // The same, but only as long as the decision against them has not arrived on the target branch.
+  const against = new Map(NODES.map((n) => [n, new Set()]));
+  const leave = (n) => { for (const seen of [left, against]) seen.get(n).add(live.get(n).value); };
   const lineOf = (c) => { const line = []; for (let at = c; at; at = at.up) line.unshift(at); return line; };
   const isUnder = (a, b) => lineOf(b).includes(a);
   /** The commits of one line that the other does not have, as git log from..to shows them. */
@@ -118,9 +120,9 @@ export function play(events, decision = decide, watch = () => {}) {
         const isUntouched = l.value === head.files.get(n);
         if (!wasOnMain && !isUntouched) return `${n}: the edit ${l.value} disappears without a conflict`;
         // Who moved the target branch away from the live content? If it was somebody else, that is newer than root's decision,
-        // whatever came afterwards. If it was our own batch, root had decided against that batch.
+        // whatever came afterwards. If it was our own batch, with a content that root had decided against, that must be asked.
         const away = since.slice(since.findLastIndex((c) => c.files.get(n) === l.value) + 1).find((c) => changes(c, n));
-        if (l.by !== 'main' && away?.isOurs && away.time > l.time) return `${n}: a decision against our own batch is undone without a conflict`;
+        if (l.by !== 'main' && away?.isOurs && away.time > l.time && against.get(n).has(away.files.get(n))) return `${n}: a decision against our own batch is undone without a conflict`;
         live.set(n, { value: m, by: 'main', time });
       }
     }
@@ -136,6 +138,7 @@ export function play(events, decision = decide, watch = () => {}) {
     for (const [n, { cutOff, ...l }] of live) {
       // HEAD has caught up. A decision of root that has arrived on the target branch is done: what comes there later is newer.
       const isDone = l.by !== 'main' && target.files.get(n) === l.value && since.some((c) => c.isFromBranch && c.time > l.time && changes(c, n) && c.files.get(n) === l.value);
+      if (isDone) against.get(n).clear();
       live.set(n, isDone ? { ...l, by: 'main' } : l);
     }
     if (mergesLate) merge(time + 0.5);
