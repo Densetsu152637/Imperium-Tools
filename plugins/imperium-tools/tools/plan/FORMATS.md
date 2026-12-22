@@ -14,7 +14,12 @@ A change to the lock would let two copies write at once. It needs its own plan a
 
 ## Transaction file
 
-`.plan.txn.json` in the plan folder is reserved; no release creates it yet. A later version will record an unfinished change there, to repair it after a crash. While it exists, every command refuses with a message and changes nothing.
+`.plan.txn.json` in the plan folder describes a change of two or more plan files, deletes included, that is under way or was interrupted. It is frozen like the lock, as version 1. The holder of the plan lock writes, repairs and removes it.
+
+- **Content:** `{ "format": 1, "files": [{ "path", "temp", "before", "after" }] }`, two-space indent, LF. `path` and `temp` are relative to the plan folder, with `/`. `before` and `after` are SHA-256 over the file's bytes, in lower-case hexadecimal. `before` is `null` for a new file. `after` and `temp` are `null` for a delete. Only `plan.json` and `nodes/<name>.json` may appear as `path`, and `temp` is `<path>.<process id>.<number>.tmp`.
+- **Order of a change:** write all temporary files; put `.plan.txn.json` in place by rename; do the renames and deletes in the order of the list; remove `.plan.txn.json`.
+- **Repair:** compare every file with its two hashes. All as before: remove the temporary files (undo). All as after: only clean up. Each as before or after, and the temporary file of every remaining write there with the right hash: finish. Anything else, another `format` or unreadable content: change nothing and stop with exit code 8, because somebody may have edited a file since.
+- A tool that does not know the format refuses every command while the file exists. Release 0.1.0 does. Copies from before 0.1.0 ignore the file, which is why the hashes are compared.
 
 ## Plan files
 
@@ -26,4 +31,24 @@ A change to the lock would let two copies write at once. It needs its own plan a
 
 ## Claim store
 
-Reserved; no release creates it yet. It will be one SQLite file per plan, `~/.imperium-tools/plan-state/<key>.sqlite`, with `IMPERIUM_PLAN_STATE_DIR` to move the folder and `imperium-plan-next/1` as the protocol name. The change that adds it records its tables and `user_version` here, and they are then frozen like the lock.
+One SQLite file per plan, `<key>.sqlite` in `~/.imperium-tools/plan-state/`, or in the folder that `IMPERIUM_PLAN_STATE_DIR` names. Every host and every copy of the tool uses it. It is frozen like the lock, as version 1; `tests/plan/fixture/formats/` holds a stored file and stored keys.
+
+- **Key:** the first 32 hexadecimal digits of SHA-256 over three lines joined by LF: `imperium-plan-key/1`, the address, and the path of the plan in its repository with `/` (`.` for the repository itself). The address is `remote.origin.url` without scheme, user, trailing `/` and `.git`; the host, and on github.com the whole path, is in lower case. `git@host:path` is read like `ssh://git@host/path`. Without a remote it is the real path of the shared Git folder. Without Git it is the real path of the plan, and the third line is empty. "Without Git" means that no parent folder holds a `.git`; if one does and Git gives no answer, there is no key.
+- **File:** rollback journal, `application_id` 0x494D504E, `user_version` 1. Writes use `BEGIN IMMEDIATE` and wait at most 5 seconds. A tool that finds a newer `user_version` changes nothing and stops with exit code 4.
+- **Tables** (all `STRICT`; exact definitions in the stored file):
+  - `meta (name, value)`: `protocol` = `imperium-plan-next/1`; `state` = `closed` or `open`; `opened_at`; `reset_note`.
+  - `claims`: `seq`, `node`, `state` (`active`, `handed-in`, `released`, `taken-over`), `token_hash` (SHA-256 of the token), `holder`, `host`, `session`, `worktree`, `branch`, `taken_at`, `renewed_at`, `ended_at`, `end_note`, `announced_pr`, `updates`, `risk_level`, `risk_reasons`, `no_builds`, `extra` (JSON; keep keys you do not know). At most one active claim per node and one per worktree.
+  - `outcomes`: `seq`, `claim`, `node`, `repo`, `reason`, `conflict_round`, `recorded_at`; one row per claim and repository. No command writes it yet, nor the two `risk_` columns and `no_builds`.
+- **Order of locks:** the publish lock, then the plan lock, then the store. Never the other way round.
+- A claim that was not renewed for 90 minutes is shown as suspect. That is computed, not stored, and it frees nothing.
+
+## Live plans
+
+- **Registry:** `live.json` in the same folder: `{ "format": 1, "plans": { "<key>": { "name", "worktree", "plan", "base" } } }`. Written by rename under a lock file `.plan.lock` in that folder, which follows the rules of the plan lock.
+- **Marker:** `plan-live.json` in the private Git folder of the live worktree: `{ "format": 1, "key", "inside", "name", "worktree", "plan", "base" }`, where `inside` is the plan's path in the repository. A plan with a marker that the registry does not know refuses every write, and so do the copies of the same plan in other worktrees of that repository.
+- **Publish lock:** `<key>.publish.lock` beside the claim store, with the content and the recovery of the plan lock. `publish`, `live adopt` and `history --verify` hold it from the first step to the last. The plan lock is never held while the network is used.
+- **Batches:** `refs/plan/batches/<name>/<n>` in the plan's repository points at the commit of batch `n`. They are local and never pushed under that name. Only the files that a batch changed against its first parent count as its work. Contents are compared, not commits, so a squash merge counts. A batch goes away when `publish` sees the end of the batch branch on `origin` again. While that branch is gone, a batch goes away as soon as everything it changed has arrived and no other batch needs it to tell that; the last one pushed always stays, because somebody may bring the branch back.
+- **Marks:** `refs/plan/batch-ends/<name>` is the oldest batch that may still arrive; if `publish` last saw the batch branch, that is where it ended. `refs/plan/batch-begun/<name>/<n>` marks batch `n` when its push begins, and goes away if the push is refused. `refs/plan/batch-unclear/<name>` is the batch that was kept when the target branch was rewritten: nobody can read any more what of it had arrived.
+- **Batch commit:** the first parent is the target branch. The second, if there is one, is the earlier end of `plan/<name>-batch`, so a normal push is enough. The `HEAD` of the live worktree is the commit of the target branch that was last taken in.
+- **Claim file:** `plan-claim.json` in the private Git folder of the claimed worktree: `{ "format": 1, "key", "plan", "node", "branch", "token" }`. It is the only place that holds the token.
+- **History:** `.plan.history.jsonl` in the live plan folder, one JSON object per line, written under the plan lock: `{ "v": 1, "at", "actor", "host", "session", "command", "nodes": [{ "id", "fields", "before", "after" }], "plan" }`. `before` and `after` are node revisions or `null`; `plan` lists changed keys of `plan.json`, and `planAfter` is then the revision of the new file. `publish --discard` adds `note`, the reason that was given. A line that is no JSON was cut off by a killed process. `live init` makes the file, empty, because it also marks the folder: a plan folder that holds it and is not registered refuses every write, even when its `.git` leads nowhere. The repository's `info/exclude` names the file, so it is never committed, and a checkout of the plan does not have it.

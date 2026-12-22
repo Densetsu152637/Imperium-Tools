@@ -4,6 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// No test may ask GitHub, not even by accident: with this the tool never starts gh, here and in every child process.
+process.env.IMPERIUM_PLAN_OFFLINE = '1';
+
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const TOOLS = path.join(REPO_ROOT, 'plugins', 'imperium-tools', 'tools');
 

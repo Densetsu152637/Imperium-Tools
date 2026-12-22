@@ -1,0 +1,135 @@
+// Random sequences of events against the promises of publish; see publish-model.mjs. First the decision alone, by the
+// thousand, then a few of the same sequences with the real command and real Git, which must do what the model does.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { decide } from '../../plugins/imperium-tools/tools/plan/merge3.mjs';
+import { git } from './live-helpers.mjs';
+import { BRANCH, makePublishWorld } from './publish-helpers.mjs';
+import { inWords, NODES, play, sequence, shorten } from './publish-model.mjs';
+import { LONG } from './shared-helpers.mjs';
+
+const told = (events, decision) => { const r = play(events, decision); return r && `${r.message}: ${inWords(shorten(events, decision))}`; };
+/** 'edit A, publish take base' as events. */
+const events = (text) => text.split(', ').map((part) => {
+  const [op, a, b] = part.split(' ');
+  return a === 'take' ? { op, take: b } : op === 'rewrite' ? { op, pick: Number(a) } : { op, node: a, pick: Number(b ?? 0) };
+});
+
+test('no sequence of events brings back what was reverted, or loses an edit or a decision without a conflict', () => {
+  for (const [count, length] of [[4000, 8], [8000, 14], [3000, 30], [600, 80]]) {
+    for (let seed = 1; seed <= count; seed += 1) assert.equal(told(sequence(seed, length)), null, `seed ${seed}, ${length} events`);
+  }
+});
+
+// Each of these broke a promise once, in a released state of the branch or while the decision was written.
+const FOUND = {
+  'a reverted node came back, because an old batch still held it': 'edit C, publish take base, publishLate, revert C 3, publishLate, publish',
+  'a discard was lost when somebody changed the merged node': 'remove B, publish, discard B, merge, foreign B, publish',
+  'the deletion in a batch that was never pushed settled an older batch': 'remove B, remove C, publish take live, discard C, foreignRemove B, noPush, publishFails take base, publishRace take live',
+  'the end of a deleted branch was forgotten, and the branch came back': 'edit B, publish, close, noPush take live, deleteBranch, publishFails, reopen, discard B, publishRace',
+  'a batch that was never pushed counted as arrived': 'edit C, publish, remove A, publishFails take live, discard A, foreignRemove A, close, deleteBranch, publishFails take base',
+  'a batch whose push failed counted as arrived, because a later one was pushed': 'remove C, publishFails, edit C, publish, discard C, foreignRemove C, publishLate take base',
+  'after a rewrite a merged batch counted as not yet arrived': 'edit B, publish take live, publishRace, rewrite 6, publish take base, cherryPick B, publish take base',
+  'after a rewrite an edit back to an older content was kept against a deletion': 'remove C, foreignRemove C, foreign A, publishFails take base, rewrite 4, editBack C 2, foreignRemove C, publish take live',
+  'a rewrite hid that the target branch had come back': 'foreign A, publishFails take base, rewrite 6, foreignRemove B, remove B, revert B 3, publish take base',
+  'a batch arrived a second time after a rewrite had removed it': 'edit C, publish take live, publishLate, foreignRemove C, remove C, publishFails, rewrite 4, merge, publishLate take live',
+  'a closed pull request was opened again after a discard': 'edit A, publish, close, discard A, publish, reopen, merge, publish',
+};
+for (const [name, text] of Object.entries(FOUND)) {
+  test(`found by the model: ${name}`, () => {
+    assert.equal(inWords(events(text)), text); // read as it is written
+    assert.equal(told(events(text)), null);
+  });
+}
+
+test('one pull request after the other: publish remembers no more than a few batches', () => {
+  let most = 0;
+  const cycle = 'edit A, remove B, publish, discard B, edit C, publish, merge, deleteBranch, edit A, noPush, publish, close, deleteBranch, discard A';
+  assert.equal(play(Array.from({ length: 50 }, () => events(cycle)).flat(), undefined, (_, { kept }) => { most = Math.max(most, kept); }), null);
+  assert.ok(most <= 5, `${most} batches`);
+});
+
+test('the model notices decisions that break a promise', () => {
+  const broken = {
+    'the live plan always wins': (sides) => ({ ...decide(sides), merged: sides.live, conflicts: [], takenIn: [] }),
+    'the target branch always wins': (sides) => ({ ...decide(sides), merged: sides.base, conflicts: [] }),
+    'every difference is a conflict': (sides) => { const all = [...new Set([...sides.live.keys(), ...sides.base.keys()])].filter((n) => sides.live.get(n) !== sides.base.get(n) && !sides.take?.has(n)); return { ...decide(sides), conflicts: all }; },
+    'nothing is known of our batches': (sides) => decide({ ...sides, batches: [] }),
+    'a content that has arrived may arrive again': (sides) => decide({ ...sides, batches: sides.batches.map((b) => ({ ...b, since: new Map() })) }),
+    'nothing is known of the way of the target branch': (sides) => decide({ ...sides, mainline: new Map() }),
+  };
+  for (const [name, decision] of Object.entries(broken)) assert.ok(Array.from({ length: 6000 }, (_, i) => i + 1).some((seed) => play(sequence(seed, seed > 3000 ? 40 : 14), decision)), name);
+});
+
+const hasCommit = (w, name) => { try { git(w.remote, 'rev-parse', '--verify', '--quiet', `${name}^{commit}`); return true; } catch { return false; } };
+/** One event, done for real. Contents are titles. */
+function doIt(w, { op, node, pick, take }, seen) {
+  const file = (dir) => path.join(dir, 'nodes', `${node.toLowerCase()}.json`);
+  const text = (title) => seen.template.replace('"id": "A"', `"id": "${node}"`).replace('"title": "A"', `"title": "${title}"`);
+  const upstream = (title) => w.upstream((dir) => (title === undefined ? fs.rmSync(file(dir), { force: true }) : fs.writeFileSync(file(dir), text(title))));
+  const publish = (more = {}, args = []) => {
+    const r = w.publish(args, more);
+    if (r.data?.code !== 'publish-conflict' || !take) return;
+    w.publish([...args, '--take', `${take}=${r.data.ids.join(',')}`], more);
+  };
+  const hook = path.join(w.remote, 'hooks', 'pre-receive');
+  const pull = () => w.gh().pulls.at(-1);
+  const setPull = (state) => w.setGh({ pulls: w.gh().pulls.map((p, i, all) => (i === all.length - 1 ? { ...p, state } : p)) });
+  const isIn = (to) => seen.live.has(node) === to;
+  const isChanged = (id) => seen.next.main.get(id) !== seen.main.get(id);
+  ({
+    edit: () => { const next = seen.next.live.get(node); if (isIn(true)) w.root('set', node, 'title', next, '--if-node', w.node(node).nodeRevision); else w.root('add', node, '--title', next); },
+    remove: () => { if (isIn(true)) w.root('move-to-issue', node, 'o/r#1'); },
+    discard: () => w.root('publish', '--discard', node, '--note', 'x'),
+    publish: () => publish(),
+    publishFails: () => { fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 }); publish(); fs.rmSync(hook); },
+    noPush: () => publish({}, ['--no-push']),
+    editBack: () => { const next = seen.next.live.get(node); if (next !== seen.live.get(node)) w.root('set', node, 'title', next, '--if-node', w.node(node).nodeRevision); },
+    fetch: () => git(w.repo, 'fetch', '-q', w.remote, '+main:refs/remotes/origin/main'),
+    merge: () => { if (pull()?.state === 'open' && NODES.some(isChanged)) w.squash({ keepBranch: true }); },
+    close: () => { if (pull()?.state === 'open') { seen.closed = git(w.remote, 'rev-parse', BRANCH); setPull('closed'); } },
+    reopen: () => { if (pull()?.state === 'closed') { git(w.remote, 'update-ref', `refs/heads/${BRANCH}`, seen.closed); setPull('open'); } },
+    deleteBranch: () => { if (pull() && pull().state !== 'open') git(w.remote, 'update-ref', '-d', `refs/heads/${BRANCH}`); },
+    foreign: () => upstream(seen.next.main.get(node)),
+    foreignRemove: () => { if (seen.main.has(node)) upstream(undefined); },
+    revert: () => { if (isChanged(node)) upstream(seen.next.main.get(node)); },
+    rewrite: () => {
+      const under = `main~${(pick % 3) + 1}`;
+      if (!hasCommit(w, under)) return;
+      const isOne = pick < 4 && git(w.remote, 'rev-parse', 'main^{tree}') !== git(w.remote, 'rev-parse', `${under}^{tree}`);
+      git(w.remote, 'update-ref', 'refs/heads/main', isOne ? git(w.remote, 'commit-tree', 'main^{tree}', '-p', under, '-m', 'rewritten') : under);
+    },
+    cherryPick: () => { if (isChanged(node)) upstream(seen.next.main.get(node)); },
+  })[op](pick);
+}
+
+test('the real command does what the model does, event by event', (t) => {
+  const w = makePublishWorld(t, NODES.map((id) => ({ id, title: `${id}0` })));
+  const template = git(w.remote, 'show', 'main:docs/roadmap/nodes/a.json').replace('"title": "A0"', '"title": "A"');
+  const titles = (names, read) => Object.fromEntries(NODES.filter((id) => names.includes(`${id.toLowerCase()}.json`)).map((id) => [id, JSON.parse(read(id.toLowerCase())).title]));
+  // The races need an exact moment, so they stay with the tests that name them.
+  // And a node that went to an issue cannot be added again under its ID, so a missing node is not edited.
+  const real = (seed, length) => sequence(seed, length).map((e) => (['publishRace', 'publishLate'].includes(e.op) ? { ...e, op: 'publish' } : e)).reduce((list, e) => {
+    let isThere = true;
+    play(list, undefined, (_, { live }) => { isThere = live.has(e.node); });
+    return ['edit', 'editBack'].includes(e.op) && !isThere ? list : [...list, e];
+  }, []);
+  const seeds = LONG ? Array.from({ length: 12 }, (_, i) => i + 1) : [9];
+  const lists = [...seeds.map((seed) => [`seed ${seed}`, real(seed, LONG ? 25 : 16)]), ['after a rewrite', events('edit B, publish, merge, publish, rewrite 6, publish, cherryPick B, publish, publish take base')]];
+  for (const [name, list] of lists) {
+    const world = list === lists[0][1] ? w : makePublishWorld(t, NODES.map((id) => ({ id, title: `${id}0` })));
+    const start = new Map(NODES.map((id) => [id, `${id}0`]));
+    let before = { live: start, main: start };
+    play(list, undefined, (event, after) => {
+      const seen = { ...before, next: after, template: `${template}\n`, closed: before.closed };
+      doIt(world, event, seen);
+      const where = `${name}, after ${inWords(list.slice(0, list.indexOf(event) + 1))}`;
+      assert.deepEqual(titles(fs.readdirSync(path.join(world.plan, 'nodes')), (id) => fs.readFileSync(path.join(world.plan, 'nodes', `${id}.json`), 'utf8')), Object.fromEntries([...after.live].sort()), `live plan, ${where}`);
+      const names = git(world.remote, 'ls-tree', '--name-only', 'main', 'docs/roadmap/nodes/').split('\n').map((n) => path.posix.basename(n));
+      assert.deepEqual(titles(names, (id) => git(world.remote, 'show', `main:docs/roadmap/nodes/${id}.json`)), Object.fromEntries([...after.main].sort()), `target branch, ${where}`);
+      before = { ...after, closed: seen.closed };
+    });
+  }
+});

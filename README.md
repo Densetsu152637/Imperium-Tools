@@ -2,7 +2,7 @@
 
 Standalone tools for working with AI coding agents: small programs with a clear input and output that keep facts out of the model's context until they are needed. They work on their own, and other Imperium projects carry a pinned, verified copy of a release.
 
-**Version 0.1.0**, the first release, brings these tools, imported from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine):
+**Version 0.2.0** brings these tools, first imported from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine). What changed: [changelog](CHANGELOG-0.2.md).
 
 | Skill | Tool | Reference |
 | ----- | ---- | --------- |
@@ -14,9 +14,28 @@ Each runs only when you call its skill (Claude Code: `/imperium-tools:plan`; Cod
 
 An exact-maths server (computer algebra over MCP) from [Imperium-App](https://github.com/Densetsu152637/Imperium-App) is planned for a later release.
 
+## Everyday flow with several agents
+
+One person or session coordinates the plan; each agent works in its own Git worktree. `plan.mjs` is `plugins/imperium-tools/tools/plan.mjs`. The coordinator's commands all take `--plan @roadmap --as root`, left out below; except `live init`, which creates `@roadmap`.
+
+Once, in the repository that holds the plan:
+
+1. `plan.mjs live init --plan docs/roadmap --name roadmap --dir ../plan-live --base main` makes the one copy everybody uses.
+2. `claim reconcile` lists work that may already be under way. Answer it with `--held <IDs>` and `--free <IDs>` or `--free rest`.
+
+For each piece of work:
+
+1. **Claim** (coordinator): `claim take <ID> --worktree <folder>`, then start the agent in that folder.
+2. **Update** (agent): `claim renew` shows the node and its checks. `update --status "in progress"`, `update --note "<text>"` and `update --evidence "1=<what shows it>" --if-node <revision>` report on it. Each `update` changes the revision, so run `claim renew` again just before `--evidence`, or it ends with exit code 5. The agent names no plan or node.
+3. **Hand in** (agent): `update --status "in review"`, then `claim end --pr <owner/repo#N>`.
+4. **Finish** (coordinator): `sync --apply`, then `complete <ID> --prs <owner/repo#N>`. When the work is merged, `sync` again and `accept <ID> --met 1 --title-covered yes --if-node <revision>`; `show <ID>` prints the revision. Only this makes the node `done`.
+5. **Publish** (coordinator): `publish` opens or updates one pull request with the plan changes. Merge it yourself.
+
+Limits: the roles prevent mistakes, not intent, so an agent that adds `--as root` or edits the plan files is not stopped. A claim belongs to a folder, not to a particular agent. Keep a live plan on a local disk, not on a network drive or a synced folder. Release 0.1.0 and older copies know nothing of claims or history. `sync`, `accept` and `publish` need GitHub; `publish` writes the whole plan to a public or internal repository only with `--allow-public`. The full rules are in the [plan tool](plugins/imperium-tools/tools/plan/README.md#one-live-plan-for-many-worktrees).
+
 ## Principles
 
-- A tool does one thing, runs offline and adds no service.
+- A tool does one thing and adds no service. All work offline, except that the plan tool's `sync` reads GitHub and its `publish` pushes a branch and opens a pull request, with your own `git` and `gh`.
 - Output is short by default, stable for the same input, and available as JSON.
 - Text from files, plans and the network is data, never instructions.
 - Tools hold no private data. Tests use made-up examples.

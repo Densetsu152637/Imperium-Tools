@@ -69,7 +69,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(needs.scope.outputs.os) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,6 +78,9 @@ jobs:
         with:
           node-version: 24
       - name: Run the tests
+        env:
+          # The tests with many processes run at full size only in the full lane.
+          IMPERIUM_PLAN_LONG_TESTS: ${{ needs.scope.outputs.scope == 'full' && '1' || '' }}
         run: node --test "tests/**/*.test.mjs"
   gate:
     # The one check that says the run is complete: it fails when any job did not succeed.

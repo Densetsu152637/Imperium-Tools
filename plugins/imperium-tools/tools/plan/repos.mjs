@@ -16,6 +16,35 @@ export function canonicalRepo(plan, name) {
 /** The canonical, de-duplicated repositories of a node. */
 export const nodeRepos = (plan, node) => uniqSorted(node.repos.map((r) => canonicalRepo(plan, r)));
 
+const GITHUB_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}\/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$/;
+
+/** The owner/name of a repository on GitHub: its one name, or the only other name of that form; null when there is none. */
+export function githubRepo(plan, name) {
+  const canonical = canonicalRepo(plan, name);
+  if (GITHUB_RE.test(canonical)) return canonical;
+  const spellings = Object.entries(aliasesOf(plan)).filter(([alias, target]) => target === canonical && GITHUB_RE.test(alias)).map(([alias]) => alias);
+  return new Set(spellings.map((s) => s.toLowerCase())).size === 1 ? spellings[0] : null;
+}
+
+/** The key of a repository in facts and policy: its GitHub name in lower case, because GitHub ignores case. Null when unknown. */
+export const repoKey = (plan, name) => githubRepo(plan, name)?.toLowerCase() ?? null;
+
+/** The GitHub repositories of a node as keys; `unresolved` lists the names without an owner/name form. */
+export function nodeRepoKeys(plan, node) {
+  const names = uniqSorted(node.repos);
+  return {
+    keys: [...new Set(names.map((r) => repoKey(plan, r)).filter(Boolean))],
+    unresolved: names.filter((r) => !repoKey(plan, r)),
+  };
+}
+
+/** A pull request reference taken apart: { repo (key), number, key } with one spelling per pull request. */
+export function parseRef(plan, ref) {
+  const at = ref.lastIndexOf('#');
+  const repo = repoKey(plan, ref.slice(0, at)) ?? ref.slice(0, at).toLowerCase();
+  return { repo, number: Number(ref.slice(at + 1)), key: `${repo}#${ref.slice(at + 1)}` };
+}
+
 /** Names used by nodes that the alias map does not know. Empty while the plan has no map, because nothing is declared. */
 export function unknownRepos(plan, nodes) {
   if (!plan.repoAliases) return [];
