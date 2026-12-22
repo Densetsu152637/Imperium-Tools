@@ -2,12 +2,12 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { gitEnv } from '../git.mjs';
 import { attempt, err, ok } from '../result.mjs';
 
 /** Run git in a folder, ignoring any repository that the caller's environment points at. Returns { status, stdout }. */
 function git(cwd, args) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
-  return spawnSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 2 ** 30, windowsHide: true, timeout: 10000 });
+  return spawnSync('git', args, { cwd, env: gitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 2 ** 30, windowsHide: true, timeout: 10000 });
 }
 
 const parents = (dir) => (path.dirname(dir) === dir ? [dir] : [dir, ...parents(path.dirname(dir))]);

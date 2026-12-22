@@ -70,3 +70,25 @@ export function makeWorld(t, nodes, { live = true, open = true } = {}) {
 /** Every file below a folder with its bytes, for before and after comparisons. */
 export const filesIn = (dir) => Object.fromEntries(fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile())
   .map((e) => path.join(e.parentPath, e.name)).filter((f) => !f.includes('.plan.lock')).sort().map((f) => [path.relative(dir, f), fs.readFileSync(f).toString('base64')]));
+
+/**
+ * Another repository, and an environment that points at it in every way Git knows, as a hook of that repository would.
+ * Returns { dir, env, look() }; look() is everything in it, for before and after.
+ */
+export function makeBystander(folder) {
+  const dir = path.join(folder, 'bystander');
+  fs.mkdirSync(path.join(dir, 'docs', 'roadmap'), { recursive: true });
+  git(dir, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(dir, 'docs', 'roadmap', 'plan.json'), '{}\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'theirs');
+  const gitDir = path.join(dir, '.git');
+  const env = {
+    GIT_DIR: gitDir, GIT_COMMON_DIR: gitDir, GIT_WORK_TREE: dir, GIT_IMPLICIT_WORK_TREE: '1', GIT_PREFIX: 'docs/', GIT_INDEX_FILE: path.join(gitDir, 'index'),
+    GIT_OBJECT_DIRECTORY: path.join(gitDir, 'objects'), GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(gitDir, 'objects'), GIT_NAMESPACE: 'theirs',
+    GIT_CONFIG: path.join(gitDir, 'config'), GIT_CONFIG_PARAMETERS: "'remote.origin.url'='https://github.com/acme/other.git'",
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'remote.origin.url', GIT_CONFIG_VALUE_0: 'https://github.com/acme/other.git',
+    GIT_SHALLOW_FILE: path.join(gitDir, 'shallow'), GIT_GRAFT_FILE: path.join(gitDir, 'grafts'), GIT_REPLACE_REF_BASE: 'refs/theirs/', GIT_NO_REPLACE_OBJECTS: '1', GIT_LITERAL_PATHSPECS: '1',
+  };
+  return { dir, env, look: () => filesIn(dir) };
+}

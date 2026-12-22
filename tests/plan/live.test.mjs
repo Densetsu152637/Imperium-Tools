@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { run, VALUE_FLAGS } from '../../plugins/imperium-tools/tools/plan.mjs';
+import { gitEnv } from '../../plugins/imperium-tools/tools/plan/git.mjs';
 import { isNetworkPath } from '../../plugins/imperium-tools/tools/plan/live.mjs';
 import { TABLE } from '../../plugins/imperium-tools/tools/plan/rights.mjs';
-import { at, filesIn, git, good, makeWorld, NOW } from './live-helpers.mjs';
+import { TOOLS } from './helpers.mjs';
+import { at, filesIn, git, good, makeBystander, makeWorld, NOW } from './live-helpers.mjs';
 import { items, LONG } from './shared-helpers.mjs';
 
 const AB = [{ id: 'A', acceptance: items('A', 2) }, { id: 'B' }, { id: 'C', depends: ['A'] }];
@@ -83,14 +85,55 @@ test('a registered live plan whose folder is gone is named, and nothing falls ba
   assert.match(w.any('show', 'A').error.error, /registry of live plans .* cannot be read/);
 });
 
+test('variables with which Git points a hook at its repository never reach a git or gh of this tool', () => {
+  const asked = Object.fromEntries([...git(TOOLS, 'rev-parse', '--local-env-vars').split(/\s+/), 'GIT_NAMESPACE', 'GIT_AUTHOR_DATE', 'git_dir', 'GIT_NOT_KNOWN_YET', 'GIT_TEST_ANYTHING'].map((k) => [k, 'x']));
+  assert.deepEqual(gitEnv(asked), {});
+  const kept = { PATH: 'p', GIT_SSH_COMMAND: 'ssh', GIT_ASKPASS: 'a', GIT_SSL_CAINFO: 'c', GIT_AUTHOR_NAME: 'n', GIT_CONFIG_GLOBAL: 'g' };
+  assert.deepEqual(gitEnv(kept), kept);
+  // Every place that starts one of them uses that environment.
+  const calls = fs.readdirSync(TOOLS, { recursive: true }).filter((f) => f.endsWith('.mjs')).map((f) => fs.readFileSync(path.join(TOOLS, f), 'utf8')).filter((s) => s.includes('node:child_process'))
+    .flatMap((s) => s.split(/(?:execFileSync|spawnSync|execFile|spawn)\((?=')/).slice(1));
+  assert.ok(calls.length >= 3);
+  for (const call of calls) assert.match(call.slice(0, 400), /^'(git|gh)', (args|\['-C', cwd, \.\.\.args\]), \{[^;]*\bgitEnv\(\)/);
+});
+
+test('run from a hook of another repository, every command works on the plan it names and leaves that repository alone', (t) => {
+  const plain = makeWorld(t, AB);
+  const w = makeWorld(t, AB, { live: false });
+  const other = makeBystander(w.path);
+  const before = other.look();
+  const run = (cwd, ...args) => good(w.run(cwd, args, other.env));
+  run(w.repo, 'live', 'init', '--plan', w.source, '--name', 'roadmap', '--dir', w.liveDir, '--base', 'main');
+  const keys = (x) => Object.keys(JSON.parse(fs.readFileSync(path.join(x.env.IMPERIUM_PLAN_STATE_DIR, 'live.json'), 'utf8')).plans);
+  assert.deepEqual(keys(w), keys(plain)); // the same origin and path, so the same key
+  const root = ['--plan', '@roadmap', '--as', 'root'];
+  run(w.code, 'claim', 'reconcile', '--free', 'rest', ...root);
+  const tree = w.tree('a');
+  run(w.code, 'claim', 'take', 'A', '--worktree', tree, ...root);
+  run(tree, 'update', '--note', 'from a hook');
+  run(tree, 'claim', 'renew');
+  run(w.code, 'set', 'B', '--note', 'x', ...root);
+  assert.equal(w.run(w.code, ['set', 'B', '--note', 'x', '--plan', w.source], other.env).error.code, 'not-the-live-plan');
+  run(w.code, 'view', '--out', path.join(w.path, 'page.html'), '--plan', '@roadmap');
+  run(tree, 'claim', 'end', '--pr', 'acme/api#1');
+  assert.match(JSON.parse(w.file('A')).notes, /from a hook$/);
+  assert.equal(git(w.liveDir, 'rev-parse', 'HEAD'), git(w.repo, 'rev-parse', 'main'));
+  assert.deepEqual(other.look(), before);
+});
+
 /** Two ways in which Git gives no answer although the folder is in a repository. */
-const NO_GIT = { 'git is not on PATH': { PATH: '', Path: '' }, 'git refuses the owner of the folder': { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' } };
-for (const [how, env] of Object.entries(NO_GIT)) {
+const NO_GIT = {
+  'git is not on PATH': { env: { PATH: '', Path: '' }, spoil: () => {} },
+  // Git ends with 128 here as it does for a foreign owner, but no safe.directory of the machine can switch this off.
+  'git refuses the repository': { env: {}, spoil: (repo) => git(repo, 'config', 'core.repositoryFormatVersion', '99') },
+};
+for (const [how, { env, spoil }] of Object.entries(NO_GIT)) {
   test(`when ${how}, a branch copy is not taken for an ordinary plan and gets no claim store of its own`, (t) => {
     const w = makeWorld(t, AB);
     const tree = w.claim('A');
     git(w.path, 'clone', '-q', w.repo, path.join(w.path, 'clone'));
     const clone = path.join(w.path, 'clone', 'docs', 'roadmap'); // no marker is near, so only Git could tell
+    for (const repo of [w.repo, path.join(w.path, 'clone')]) spoil(repo);
     const before = [filesIn(w.source), filesIn(w.plan), filesIn(w.env.IMPERIUM_PLAN_STATE_DIR)];
     for (const [plan, code] of [[w.source, 'not-the-live-plan'], [clone, 'plan-unknown']]) {
       for (const args of [['set', 'A', '--note', 'x'], ['claim', 'take', 'B', '--worktree', tree], ['claim', 'reconcile', '--free', 'rest'], ['sync', '--apply']]) {
@@ -107,6 +150,7 @@ for (const [how, env] of Object.entries(NO_GIT)) {
     // Without any live plan or claim, editing still needs no Git, but a claim does.
     const alone = { ...env, IMPERIUM_PLAN_STATE_DIR: path.join(w.path, 'other-state') };
     const plain = makeWorld(t, AB, { live: false });
+    spoil(plain.repo);
     assert.equal(plain.run(plain.code, ['set', 'A', '--note', 'x', '--plan', plain.source], alone).code, 0);
     assert.equal(plain.run(plain.code, ['claim', 'reconcile', '--free', 'rest', '--plan', plain.source], alone).code, 1);
     assert.equal(fs.existsSync(alone.IMPERIUM_PLAN_STATE_DIR), false);

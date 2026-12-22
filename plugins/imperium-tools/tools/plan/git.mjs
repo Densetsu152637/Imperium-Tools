@@ -5,13 +5,18 @@ import path from 'node:path';
 import { attempt, err, ok } from './result.mjs';
 import { clean } from './text.mjs';
 
-/** Settings of a surrounding Git command (a hook, a rebase) would point at another repository. */
-const env = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|PREFIX|OBJECT_DIRECTORY|NAMESPACE)$/i.test(k)));
+const KEPT_RE = /^GIT_(SSH|SSH_COMMAND|SSH_VARIANT|ASKPASS|SSL_.+|HTTP_.+|PROXY_.+|(AUTHOR|COMMITTER)_(NAME|EMAIL)|CONFIG_(GLOBAL|SYSTEM|NOSYSTEM)|EXEC_PATH|TRACE.*)$/i;
+/**
+ * The environment for every git and gh that this tool starts. Inside a hook, Git sets GIT_DIR, GIT_INDEX_FILE and others,
+ * and they would make our command work on that repository instead of the folder we name. So every GIT_ variable is left out
+ * except those that say who the user is and how to reach a server.
+ */
+export const gitEnv = (from = process.env) => Object.fromEntries(Object.entries(from).filter(([k]) => !/^GIT_/i.test(k) || KEPT_RE.test(k)));
 
 /** Run git in a folder. Returns its output without the last line break, or its message and exit status. */
 export function git(cwd, ...args) {
   try {
-    return ok(execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: env(), windowsHide: true, timeout: 60000, maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'pipe'] }).replace(/\r?\n$/, ''));
+    return ok(execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: gitEnv(), windowsHide: true, timeout: 60000, maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'pipe'] }).replace(/\r?\n$/, ''));
   } catch (e) {
     return { ...err(e.code === 'ENOENT' ? 'git is not installed or not on PATH' : clean(e.stderr || e.message, 300)), status: e.status ?? null };
   }
