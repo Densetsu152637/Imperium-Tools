@@ -37,7 +37,7 @@ export const listFiles = (root) => {
   });
   const files = [...new Set([...walk(root), ...tracked])].sort();
   const recorded = new Set(index.filter(({ mode }) => mode === '120000').map(({ path }) => path));
-  return { files, links: files.filter((path) => recorded.has(path) || statOf(root, path).isSymbolicLink()) };
+  return { files, links: files.filter((path) => recorded.has(path) || statOf(root, path).isSymbolicLink()), index };
 };
 
 export const readText = (root, path) => readFileSync(join(root, path), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');

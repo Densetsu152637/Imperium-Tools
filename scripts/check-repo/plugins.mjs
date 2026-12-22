@@ -37,6 +37,12 @@ export const linkProblems = (links) =>
     .filter((path) => path === 'plugins' || path.startsWith('plugins/'))
     .map((path) => `${path}: nothing automatic: a link under plugins/`);
 
+/** Submodules are read from the index alone: Git may leave one absent or as an empty folder on disk. */
+export const submoduleProblems = (index) =>
+  index
+    .filter(({ mode, path }) => mode === '160000' && (path === 'plugins' || path.startsWith('plugins/')))
+    .map(({ path }) => `${path}: nothing automatic: a submodule under plugins/`);
+
 /** The Codex catalogue may only offer a plugin; other policy values install it without being asked. */
 const policyProblems = (path, entries) =>
   entries

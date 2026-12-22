@@ -294,6 +294,27 @@ test('nothing automatic: a link recorded in the Git index under plugins/', () =>
   expectProblem({ [path]: '../../..' }, `${path}: nothing automatic: a link under plugins/`, undefined, prepare);
 });
 
+// A submodule is an index entry of mode 160000. Git may leave its path absent or an empty folder, so the index alone says it.
+const SUBMODULE_COMMIT = '1111111111111111111111111111111111111111';
+test('nothing automatic: a submodule recorded in the Git index under plugins/, path absent on disk', () => {
+  const path = `${PLUGIN}/skills/sub`;
+  const prepare = (root) => {
+    git(root, 'init', '-q');
+    git(root, 'update-index', '--add', '--cacheinfo', `160000,${SUBMODULE_COMMIT},${path}`);
+  };
+  expectProblem({}, `${path}: nothing automatic: a submodule under plugins/`, undefined, prepare);
+});
+
+test('nothing automatic: a submodule recorded in the Git index under plugins/, path an empty folder', () => {
+  const path = `${PLUGIN}/skills/sub`;
+  const prepare = (root) => {
+    git(root, 'init', '-q');
+    mkdirSync(join(root, path), { recursive: true });
+    git(root, 'update-index', '--add', '--cacheinfo', `160000,${SUBMODULE_COMMIT},${path}`);
+  };
+  expectProblem({}, `${path}: nothing automatic: a submodule under plugins/`, undefined, prepare);
+});
+
 test('private data: UTF-16 text is read', () => {
   const text = `first\nsee ${secrets()['e-mail address']} here\n`;
   const little = Buffer.from(`\uFEFF${text}`, 'utf16le');
