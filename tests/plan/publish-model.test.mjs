@@ -25,15 +25,25 @@ test('no sequence of events brings back what was reverted, or loses an edit or a
 
 // Each of these broke a promise once, in a released state of the branch or while the decision was written.
 const FOUND = {
-  'a reverted node came back, because an old batch still held it (seed 454)': 'edit C, publish take base, publishLate, revert C 3, publishLate, publish',
-  'a discard was lost when somebody changed the merged node (seed 1554)': 'remove B, publish, discard B, merge, foreign B, publish',
-  'the deletion in a batch that was never pushed settled an older batch (seed 27099)': 'remove B, remove C, publish take live, discard C, foreignRemove B, noPush, publishFails take base, publishRace take live',
-  'the end of a deleted branch was forgotten, and the branch came back (seed 54843)': 'edit B, publish, close, noPush take live, deleteBranch, publishFails, reopen, discard B, publishRace',
-  'a batch that was never pushed counted as arrived (seed 71624)': 'edit C, publish, remove A, publishFails take live, discard A, foreignRemove A, close, deleteBranch, publishFails take base',
-  'a batch whose push failed counted as arrived, because a later one was pushed (seed 4598)': 'remove C, publishFails, edit C, publish, discard C, foreignRemove C, publishLate take base',
+  'a reverted node came back, because an old batch still held it': 'edit C, publish take base, publishLate, revert C 3, publishLate, publish',
+  'a discard was lost when somebody changed the merged node': 'remove B, publish, discard B, merge, foreign B, publish',
+  'the deletion in a batch that was never pushed settled an older batch': 'remove B, remove C, publish take live, discard C, foreignRemove B, noPush, publishFails take base, publishRace take live',
+  'the end of a deleted branch was forgotten, and the branch came back': 'edit B, publish, close, noPush take live, deleteBranch, publishFails, reopen, discard B, publishRace',
+  'a batch that was never pushed counted as arrived': 'edit C, publish, remove A, publishFails take live, discard A, foreignRemove A, close, deleteBranch, publishFails take base',
+  'a batch whose push failed counted as arrived, because a later one was pushed': 'remove C, publishFails, edit C, publish, discard C, foreignRemove C, publishLate take base',
+  'after a rewrite a merged batch counted as not yet arrived': 'edit B, publish take live, publishRace, rewrite 6, publish take base, cherryPick B, publish take base',
+  'after a rewrite an edit back to an older content was kept against a deletion': 'remove C, foreignRemove C, foreign A, publishFails take base, rewrite 4, editBack C 2, foreignRemove C, publish take live',
+  'a rewrite hid that the target branch had come back': 'foreign A, publishFails take base, rewrite 6, foreignRemove B, remove B, revert B 3, publish take base',
   'a closed pull request was opened again after a discard': 'edit A, publish, close, discard A, publish, reopen, merge, publish',
 };
 for (const [name, text] of Object.entries(FOUND)) test(`found by the model: ${name}`, () => assert.equal(told(events(text)), null));
+
+test('one pull request after the other: publish remembers no more than a few batches', () => {
+  let most = 0;
+  const cycle = 'edit A, remove B, publish, discard B, edit C, publish, merge, deleteBranch, edit A, noPush, publish, close, deleteBranch, discard A';
+  assert.equal(play(Array.from({ length: 50 }, () => events(cycle)).flat(), undefined, (_, { kept }) => { most = Math.max(most, kept); }), null);
+  assert.ok(most <= 5, `${most} batches`);
+});
 
 test('the model notices decisions that break a promise', () => {
   const broken = {
@@ -44,9 +54,10 @@ test('the model notices decisions that break a promise', () => {
     'a content that has arrived may arrive again': (sides) => decide({ ...sides, batches: sides.batches.map((b) => ({ ...b, since: new Map() })) }),
     'nothing is known of the way of the target branch': (sides) => decide({ ...sides, mainline: new Map() }),
   };
-  for (const [name, decision] of Object.entries(broken)) assert.ok(Array.from({ length: 6000 }, (_, i) => i + 1).some((seed) => play(sequence(seed), decision)), name);
+  for (const [name, decision] of Object.entries(broken)) assert.ok(Array.from({ length: 6000 }, (_, i) => i + 1).some((seed) => play(sequence(seed, seed > 3000 ? 40 : 14), decision)), name);
 });
 
+const hasCommit = (w, name) => { try { git(w.remote, 'rev-parse', '--verify', '--quiet', `${name}^{commit}`); return true; } catch { return false; } };
 /** One event, done for real. Contents are titles. */
 function doIt(w, { op, node, pick, take }, seen) {
   const file = (dir) => path.join(dir, 'nodes', `${node.toLowerCase()}.json`);
@@ -78,6 +89,12 @@ function doIt(w, { op, node, pick, take }, seen) {
     foreign: () => upstream(seen.next.main.get(node)),
     foreignRemove: () => { if (seen.main.has(node)) upstream(undefined); },
     revert: () => { if (isChanged(node)) upstream(seen.next.main.get(node)); },
+    rewrite: () => {
+      const under = `main~${(pick % 3) + 1}`;
+      if (!hasCommit(w, under)) return;
+      const isOne = pick < 4 && git(w.remote, 'rev-parse', 'main^{tree}') !== git(w.remote, 'rev-parse', `${under}^{tree}`);
+      git(w.remote, 'update-ref', 'refs/heads/main', isOne ? git(w.remote, 'commit-tree', 'main^{tree}', '-p', under, '-m', 'rewritten') : under);
+    },
     cherryPick: () => { if (isChanged(node)) upstream(seen.next.main.get(node)); },
   })[op](pick);
 }

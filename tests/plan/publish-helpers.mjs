@@ -1,9 +1,10 @@
 // A live plan with a remote repository and an invented GitHub that other processes can share (not a test file).
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import childProcess, { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { run } from '../../plugins/imperium-tools/tools/plan.mjs';
 import { filesIn, git, good, makeWorld } from './live-helpers.mjs';
@@ -18,6 +19,13 @@ function blobId(file) {
   const text = Buffer.from(fs.readFileSync(file, 'utf8').replaceAll('\r\n', '\n'));
   return createHash('sha1').update(`blob ${text.length}\0`).update(text).digest('hex');
 }
+let gitStarts = 0;
+const { execFileSync } = childProcess;
+childProcess.execFileSync = (file, ...rest) => { if (file === 'git') gitStarts += 1; return execFileSync(file, ...rest); };
+syncBuiltinESMExports();
+/** How many Git processes this process has started, those of the tool included. */
+export const gitCount = () => gitStarts;
+
 export const refs = (w) => git(w.repo, 'for-each-ref', '--format=%(refname)', 'refs/plan/batches/').split('\n').filter(Boolean);
 export const tip = (w) => git(w.remote, 'rev-parse', BRANCH);
 export const note = (w, id, text) => good(w.root('set', id, '--note', text));

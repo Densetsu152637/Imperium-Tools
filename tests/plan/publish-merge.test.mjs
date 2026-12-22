@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { decide } from '../../plugins/imperium-tools/tools/plan/merge3.mjs';
+import { arrivable, decide, stillNeeded } from '../../plugins/imperium-tools/tools/plan/merge3.mjs';
 import { git, good } from './live-helpers.mjs';
-import { makePublishWorld, note, refs, state, tip } from './publish-helpers.mjs';
-import { items } from './shared-helpers.mjs';
+import { gitCount, makePublishWorld, note, refs, state, tip } from './publish-helpers.mjs';
+import { items, LONG } from './shared-helpers.mjs';
 
 const ABC = [{ id: 'A', acceptance: items('A', 2) }, { id: 'B' }, { id: 'C' }];
 
@@ -37,6 +37,7 @@ test('what the target branch went through decides whose content is the newer one
     ['0', '2', ['2', '1'], ['1', '2'], 'conflict'], ['0', '3', ['2', '1'], ['1', '2'], 'conflict'], // back to an earlier batch: not ours
     ['0', '1', ['1', null], ['1'], null], ['1', null, [null], [null], null], ['1', null, [null, '1'], [null], '1'], // deletions
     ['0', '1', ['5', '0'], [], 'conflict'], ['0', '0', ['5', '0'], [], '0'],
+    ['0', '1', ['1', '2', '1', '5'], ['2'], '5'], // the target branch came back to the content of the live plan and went on
     ['0', '1', ['1', '0', '2', '5'], ['2'], 'conflict'], ['0', '1', ['2', '1', '5'], ['2'], '5'], // ours came after the content of the live plan, or before it
     ['0', '0', ['1', '5'], ['1'], 'conflict'], // ours was discarded here, merged there, and changed there by somebody
   ];
@@ -112,6 +113,56 @@ test('S3.6 a foreign change is taken in; one to a node also changed here stops p
   w.editUp('A', { title: 'theirs again' });
   w.good(['--take', 'base=A']);
   assert.deepEqual([JSON.parse(w.file('A')).title, JSON.parse(w.file('A')).notes], ['theirs again', '']);
+});
+
+const f = (v) => new Map([['f', v]]);
+/** A batch that made the file `value`; before `old` the target branch gave it the contents `before`; null: nobody can tell. */
+const batch = (value, before = []) => ({ changed: f(value), since: before && (before.length ? f(before) : new Map()) });
+
+test('what has arrived before is no work of ours that comes back', () => {
+  const sides = (o, l, b) => ({ old: f(o), live: f(l), base: f(b), mainline: f([b]) });
+  const result = (r) => (r.conflicts.length ? 'conflict' : r.merged.get('f'));
+  // Batch 2 arrived, so batch 1 cannot any more: who puts 1 there now has decided that.
+  assert.equal(result(decide({ ...sides('2', '2', '1'), batches: [batch('1', ['2']), batch('2', ['2'])] })), '1');
+  assert.equal(result(decide({ ...sides('2', '3', '1'), batches: [batch('1', ['2']), batch('2', ['2'])] })), 'conflict');
+  // Batch 1 arrived, and batch 2 still can.
+  assert.equal(result(decide({ ...sides('1', '3', '2'), batches: [batch('1', ['1']), batch('2', ['1'])] })), '3');
+  // Nobody can tell whether it had arrived.
+  assert.equal(result(decide({ ...sides('0', '0', '1'), batches: [batch('1', null)] })), 'conflict');
+});
+
+test('after a rewrite of the target branch root decides wherever contents may have come and gone', () => {
+  const cases = [
+    // old, live, base, what the new line shows, batches -> merged
+    ['0', '1', '0', [], [], '1'], ['1', '1', '0', ['0'], [], '0'], ['0', '0', '0', [], ['1'], '0'], ['0', '1', '1', ['1'], ['1'], '1'],
+    ['0', '1', '0', [], ['1'], 'conflict'], ['0', '0', '1', ['1'], ['1'], 'conflict'], ['0', '0', '5', ['5'], ['1'], 'conflict'],
+    ['0', '1', '0', ['1', '0'], [], 'conflict'], ['0', '1', '5', ['5'], [], 'conflict'],
+  ];
+  for (const [o, l, b, line, ours, want] of cases) {
+    const r = decide({ old: f(o), live: f(l), base: f(b), mainline: line.length ? f(line) : new Map(), batches: ours.map((v) => batch(v)), isRewritten: true });
+    assert.equal(r.conflicts.length ? 'conflict' : r.merged.get('f'), want, JSON.stringify([o, l, b, line, ours]));
+  }
+  const r = { old: f('0'), live: f('1'), base: f('0'), batches: [batch('1')], isRewritten: true };
+  assert.deepEqual(['live', 'base'].map((side) => decide({ ...r, take: f(side) }).merged.get('f')), ['1', '0']);
+});
+
+test('only what was pushed up to the end of our branch may have arrived', () => {
+  const may = (tip, begun) => arrivable({ batches: ['a', 'b', 'c'], tip, isBegun: (b) => begun.includes(b) }).join('');
+  assert.deepEqual([may(null, 'abc'), may(null, 'ac'), may(null, ''), may('b', 'abc'), may('b', 'ac'), may('a', 'abc'), may('c', '')], ['abc', 'ac', '', 'ab', 'ab', 'a', 'c']);
+});
+
+test('a batch is forgotten only when nothing depends on it, and the last one never', () => {
+  const two = (a, b) => ({ changed: new Map([['f', a], ['g', b]]), since: new Map() });
+  const cases = [
+    [[], new Map(), []], [[batch('1')], f(['1']), [0]], [[batch('1'), batch('2')], new Map(), [0, 1]],
+    [[batch('1'), batch('2')], f(['1']), [1]], [[batch('1'), batch('2')], f(['2']), [1]], [[batch('1', ['1']), batch('2')], new Map(), [1]],
+    // Batch 0 still claims g, and only batch 1 shows that its f is settled.
+    [[two('1', '1'), batch('2'), batch('3')], f(['2']), [0, 1, 2]], [[two('1', '1'), batch('2'), batch('3')], f(['1', '2']), [0, 2]],
+    [[two('1', '1'), batch('2'), batch('3')], new Map([['f', ['2']], ['g', ['1']]]), [2]], [[batch('1', null), batch('2')], f(['1']), [0, 1]],
+  ];
+  for (const [i, [batches, mainline, want]] of cases.entries()) assert.deepEqual(stillNeeded({ batches, mainline }), want, `case ${i}`);
+  assert.deepEqual(stillNeeded({ batches: [batch('1'), batch('2'), batch('3')], isRewritten: true }), [2]);
+  assert.deepEqual(stillNeeded({ batches: [], isRewritten: true }), []);
 });
 
 /** Files of nodes as they are on the target branch now, to put them back later. */
@@ -223,4 +274,40 @@ test('a pull request merged between the comparison and the push still counts as 
   w.good([], { onStep: (name) => { if (name === 'plan released') w.squash(); } });
   assert.deepEqual(w.good().nodes.changed, ['A', 'B']);
   assert.equal(JSON.parse(w.file('A')).notes, '');
+});
+
+test('one publish for each pull request: batches and Git processes stay few, however often', (t) => {
+  const w = makePublishWorld(t, ABC);
+  const allRefs = () => git(w.repo, 'for-each-ref', '--format=%(refname)', 'refs/plan/').split('\n').filter(Boolean).length;
+  const seen = [];
+  for (let i = 0; i < (LONG ? 50 : 7); i += 1) {
+    note(w, 'ABC'[i % 3], `round ${i}`);
+    if (i % 5 === 1) good(w.root('publish', '--discard', 'ABC'[i % 3], '--note', 'not now'));
+    if (i % 5 === 1) note(w, 'ABC'[(i + 1) % 3], `instead ${i}`);
+    const before = gitCount();
+    w.good();
+    seen.push([gitCount() - before, allRefs()]);
+    w.squash(); // and GitHub deletes the branch
+  }
+  const [first, ...later] = [seen.slice(1, 4), seen.slice(4)].map((part) => part.reduce((max, x) => max.map((m, i) => Math.max(m, x[i])), [0, 0]));
+  assert.deepEqual(later[0].map((x, i) => x <= first[i]), [true, true], `most of rounds 2 to 4: ${first}, later: ${later[0]} (Git processes, refs)`);
+  assert.ok(first[0] <= 40 && first[1] <= 6, `${first}`);
+});
+
+test('a rewritten target branch: what our batches touched is for root to decide, the rest is taken in', (t) => {
+  const w = makePublishWorld(t, ABC);
+  note(w, 'A', 'ours');
+  w.good();
+  w.squash({ keepBranch: true });
+  w.editUp('B', { title: 'theirs' });
+  w.good();
+  note(w, 'A', 'more');
+  git(w.remote, 'update-ref', 'refs/heads/main', 'main~2'); // our merge and their change are gone
+  const stopped = w.publish();
+  assert.deepEqual([stopped.exit, stopped.data], [5, { code: 'publish-conflict', ids: ['A'] }]);
+  const r = w.good(['--take', 'base=A']);
+  assert.deepEqual([r.takenIn, r.commit, JSON.parse(w.file('A')).notes, JSON.parse(w.file('B')).title], [['A', 'B'], null, '', 'B']);
+  assert.equal(git(w.liveDir, 'rev-parse', 'HEAD'), git(w.remote, 'rev-parse', 'main'));
+  note(w, 'C', 'on');
+  assert.deepEqual(w.good().nodes.changed, ['C']);
 });
