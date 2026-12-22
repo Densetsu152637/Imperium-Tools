@@ -1,0 +1,36 @@
+{
+  "acceptance": [
+    {
+      "done": true,
+      "origin": "DB/1",
+      "text": "Reads and writes round-trip"
+    },
+    {
+      "done": true,
+      "origin": "DB/1",
+      "text": "Migration is idempotent"
+    }
+  ],
+  "aliases": [],
+  "blockedReason": "",
+  "depends": [],
+  "group": "Core",
+  "id": "DB/1",
+  "issues": [],
+  "kind": "pr",
+  "notes": "",
+  "paths": [
+    "src/db"
+  ],
+  "prs": [
+    "acme/app#7"
+  ],
+  "repos": [
+    "acme/app"
+  ],
+  "security": false,
+  "securityReason": "",
+  "size": "few-medium",
+  "status": "done",
+  "title": "Storage layer"
+}

@@ -2,11 +2,15 @@
 
 Standalone tools for working with AI coding agents: small programs with a clear input and output that keep facts out of the model's context until they are needed. They work on their own, and other Imperium projects carry a pinned, verified copy of a release.
 
-**Status:** nothing is released yet. The repository holds its skeleton and no tool. The first release is planned to bring these from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine):
+**Status:** nothing is released yet. The first release, 0.1.0, is planned with these tools, imported from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine):
 
-- the plan graph: a dependency graph of work, with checks, views and task selection
-- the usage report
-- the changelog assembler
+| Skill | Tool | Reference |
+| ----- | ---- | --------- |
+| `plan` | a dependency graph of work, with checks, views and task selection | [plan tool](plugins/imperium-tools/tools/plan/README.md) |
+| `usage` | token usage of a Claude Code session and its subagents | `usage-report.mjs --help` |
+| `changelog` | changelog fragments assembled into a release section | [assembler](plugins/imperium-tools/tools/changelog-assemble/README.md) |
+
+Each runs only when you call its skill (Claude Code: `/imperium-tools:plan`; Codex: `$` with the skill name) or run the script with Node 24 or later.
 
 An exact-maths server (computer algebra over MCP) from [Imperium-App](https://github.com/Densetsu152637/Imperium-App) is planned for a later release.
 
@@ -42,10 +46,10 @@ codex plugin add imperium-tools@imperium-tools
 | Path | Content |
 | ---- | ------- |
 | `.claude-plugin/`, `.agents/plugins/` | the plugin catalogues for Claude Code and Codex |
-| `plugins/imperium-tools/` | the plugin: one manifest per host; tools and skills will go here |
+| `plugins/imperium-tools/` | the plugin: one manifest per host, `tools/` and `skills/` |
 | `scripts/check-repo.mjs` | repository checks |
 | `tests/` | Node tests |
-| `docs/` | maintainer documents |
+| `docs/` | maintainer documents and user journeys |
 | `changelog.d/` | one changelog fragment per change |
 
 ## Checks

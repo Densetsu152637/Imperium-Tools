@@ -1,0 +1,5 @@
+null
+[1]
+"text"
+{"type":"assistant","timestamp":"2026-01-01T00:00:01.000Z","message":{"id":"o1","model":"model-a","content":[],"usage":{"input_tokens":"07","cache_read_input_tokens":100,"cache_creation_input_tokens":0,"output_tokens":2}}}
+{"type":"assistant","message":{"id":"o2","model":"model-a","content":[],"usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1}}}

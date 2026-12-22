@@ -1,0 +1,27 @@
+{
+  "acceptance": [
+    {
+      "done": false,
+      "origin": "SEC/1",
+      "text": "Keys never reach logs"
+    }
+  ],
+  "aliases": [],
+  "blockedReason": "",
+  "depends": [],
+  "group": "Security",
+  "id": "SEC/1",
+  "issues": [],
+  "kind": "pr",
+  "notes": "",
+  "paths": [
+    "src/auth"
+  ],
+  "prs": [],
+  "repos": [],
+  "security": true,
+  "securityReason": "handles signing keys",
+  "size": "large",
+  "status": "pending",
+  "title": "Token signing"
+}
