@@ -47,8 +47,10 @@ export const baseCommit = (live) => [`refs/remotes/origin/${live.base}`, `refs/h
 function lookAtRemote(ctx, f) {
   const { live } = ctx;
   const branch = branchOf(live);
-  const url = git(live.worktree, 'config', '--get', 'remote.origin.url');
-  const repo = url.ok ? /^github\.com\/([a-z0-9_.-]+\/[a-z0-9_.-]+)$/.exec(normalUrl(url.value))?.[1] : null;
+  // Git pushes to every pushurl, or without one to every url, so all of them must be the repository that is looked at here.
+  const urls = ['url', 'pushurl'].flatMap((key) => (git(live.worktree, 'config', '--get-all', `remote.origin.${key}`).value ?? '').split(/\r?\n/).filter(Boolean).map(normalUrl));
+  if (new Set(urls).size > 1) return err('origin pushes to another address than it is read from, or to several, so nothing was published; give origin one address');
+  const repo = /^github\.com\/([a-z0-9_.-]+\/[a-z0-9_.-]+)$/.exec(urls[0] ?? '')?.[1];
   if (!repo) return err('origin is not a repository on GitHub, so no pull request can be opened; publish --no-push makes the commit only');
   const gh = (...args) => (ctx.github ?? runGh)(args, { timeout: NETWORK_MS });
   const seen = gh('repo', 'view', repo, '--json', 'visibility,defaultBranchRef');
@@ -264,7 +266,8 @@ function runPublish(ctx, f) {
     const strangeText = strangers.length ? `not edited with this tool, look at them: ${strangers.map((s) => clean(s.id)).join(', ')}` : '';
     const say = (...lines) => [...lines, inText, strangeText].filter(Boolean).join('\n');
     if (!commit) {
-      forgetArrived(ctx, target, base, remote.value?.tip);
+      // Without the network nobody knows where the batch branch ends, and that batch must stay known.
+      if (remote.value) forgetArrived(ctx, target, base, remote.value.tip);
       step('cleaned');
       return ok({ text: say('nothing to publish'), data });
     }

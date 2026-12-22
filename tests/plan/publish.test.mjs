@@ -107,6 +107,8 @@ test('S3.5 after a squash merge nothing is unpublished and nothing conflicts, al
     note(w, 'A', 'one');
     w.good();
     w.squash({ keepBranch });
+    git(w.repo, 'fetch', '-q', 'origin');
+    assert.equal(w.good(['--no-push']).commit, null); // without the network it must not forget where the branch ends
     assert.deepEqual([w.good().commit, git(w.liveDir, 'status', '--porcelain')], [null, '']);
     assert.match(w.any('history').stderr, /0 plan file\(s\) are not in a published batch yet/);
 
@@ -243,6 +245,22 @@ test('no push of publish is ever forced or aimed at another branch', (t) => {
   git(w.repo, 'branch', 'private-work');
   w.good();
   assert.doesNotMatch(git(w.remote, 'for-each-ref'), /private-work/);
+});
+
+test('publish pushes only to the repository whose visibility it asked for', (t) => {
+  const w = makePublishWorld(t, ABC);
+  note(w, 'A', 'x');
+  const elsewhere = path.join(w.path, 'elsewhere.git');
+  git(w.path, 'init', '-q', '--bare', elsewhere);
+  const before = state(w);
+  for (const [key, value] of [['remote.origin.pushurl', elsewhere], ['remote.origin.pushurl', 'https://github.com/acme/open.git'], ['remote.origin.url', elsewhere]]) {
+    git(w.repo, 'config', '--add', key, value);
+    assert.match(w.publish().error, /origin pushes to another address.*nothing was published|registered under another key/i, `${key} ${value}`);
+    git(w.repo, 'config', '--unset', '--fixed-value', key, value);
+  }
+  assert.deepEqual([state(w), git(elsewhere, 'for-each-ref')], [before, '']);
+  git(w.repo, 'config', 'remote.origin.pushurl', 'https://github.com/Acme/Plans.git');
+  assert.equal(w.good().pushed, true);
 });
 
 test('publish and adopt run from a hook of another repository leave that repository alone', async (t) => {

@@ -267,7 +267,7 @@ A claim belongs to a folder, not to one agent. If you end a claim and give a nod
 plan.mjs publish --plan @roadmap --as root
 ```
 
-- **What others see.** The pull request holds only plan files. Its title and text give counts and node IDs. The commit message also names the changed fields and who changed them. The files themselves hold the whole plan, so a public repository is refused unless you add `--allow-public`.
+- **What others see.** The pull request holds only plan files. Its title and text give counts and node IDs. The commit message also names the changed fields and who changed them. The files themselves hold the whole plan, so a public repository is refused unless you add `--allow-public`. The same check needs `origin` to have one address for reading and pushing.
 - **What it never does.** It never forces a push, and it writes no branch except `plan/<name>-batch`. If that branch ends in a commit that this tool did not make here, it stops. It merges nothing: that is up to you, with a merge commit or squashed.
 - **Changes on the target branch** are taken into the live plan. If a node was changed there and in the live plan too, `publish` changes nothing and names the nodes (exit code 5). Decide with `--take live=<ID,...>` or `--take base=<ID,...>`; `plan.json` and `policy.json` work as IDs here. It also stops, without a change, when both sides together do not pass `check`.
 - **One at a time.** A second publisher stops and says which process is at work. After a publisher was killed, the next one can start about 30 seconds later and goes on from what is there.
