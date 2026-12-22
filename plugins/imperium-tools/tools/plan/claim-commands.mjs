@@ -116,6 +116,12 @@ function claimFor(ctx, id, f, before) {
 
 const take = (ctx, [, , id], f) => (id ? claimFor(ctx, id, f, () => ok(null)) : usageErr('usage: claim take <ID> [--worktree <folder>] [--branch <name>] [--holder <who>]'));
 
+/** Refuse to end the claim of somebody who worked in its folder a moment ago. */
+function checkQuiet(ctx, claim, f, whatForceDoes) {
+  const quiet = ctx.now.getTime() - lastChange(claim.worktree, claim.branch);
+  return quiet >= QUIET_MS || f.force ? ok(null) : { ...err(`somebody worked in ${claim.worktree} less than 15 minutes ago. Stop ${claim.holder} first; --force ${whatForceDoes} all the same`), data: { code: 'busy' } };
+}
+
 function takeover(ctx, [, , id], f) {
   const note = last(f, 'note')?.trim();
   if (!id || !note) return usageErr('usage: claim takeover <ID> --note <why> [--worktree <folder>] [--holder <who>]');
@@ -124,8 +130,8 @@ function takeover(ctx, [, , id], f) {
     if (!claim) return err(`${id} has no active claim; use claim take`);
     // The claim file of a folder serves whoever works there, so in the same folder the old agent would get the new token.
     if (claim.worktree === top) return { ...err(`${top} is the folder of the claim that you take over. An agent that still runs there would simply go on with the new claim. Name another worktree with --worktree; the earlier work is on branch ${claim.branch}`), data: { code: 'same-folder' } };
-    const quiet = ctx.now.getTime() - lastChange(claim.worktree, claim.branch);
-    if (quiet < QUIET_MS && !f.force) return { ...err(`somebody worked in ${claim.worktree} less than 15 minutes ago. Stop ${claim.holder} first; --force takes over all the same`), data: { code: 'busy' } };
+    const quiet = checkQuiet(ctx, claim, f, 'takes over');
+    if (!quiet.ok) return quiet;
     endClaim(db, claim, 'taken-over', ctx.now, note);
     return ok(claim);
   });
@@ -165,10 +171,12 @@ const release = (ctx, _pos, f) => withOwnClaim(ctx, f, (db, claim) => {
 /** End a claim without looking at its node, which may be finished, merged into another or gone. */
 function drop(ctx, [, , id], f) {
   const note = last(f, 'note')?.trim();
-  if (!id || !note) return usageErr('usage: claim drop <ID> --note <why>');
+  if (!id || !note) return usageErr('usage: claim drop <ID> --note <why> [--force]');
   const r = onClaims(ctx, (db) => {
     const claim = activeClaim(db, id);
     if (!claim) return err(`${id} has no active claim`);
+    const quiet = checkQuiet(ctx, claim, f, 'ends the claim');
+    if (!quiet.ok) return quiet;
     endClaim(db, claim, 'released', ctx.now, note);
     return ok({ text: `ended the claim of ${claim.holder} on ${id}; branch ${claim.branch} and ${claim.worktree} are as they were`, data: { id, state: 'released', holder: claim.holder, branch: claim.branch, worktree: claim.worktree } });
   });

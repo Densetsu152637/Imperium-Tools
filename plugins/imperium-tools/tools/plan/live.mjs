@@ -2,6 +2,7 @@
 //   registry    <state folder>/live.json: plan key -> { name, worktree, plan, base }
 //   marker      plan-live.json in the private Git folder of the live copy, so that a lost registry does not turn the live
 //               plan into an ordinary one without roles
+//   history     .plan.history.jsonl in the plan folder is there from the start, and marks it even when its .git leads nowhere
 //   claim file  plan-claim.json in the private Git folder of the claimed worktree, so it can never be committed
 // The live copy is a linked, locked Git worktree with a detached HEAD that holds only the plan folder.
 import fs from 'node:fs';
@@ -33,6 +34,7 @@ export function readRegistry(env) {
 }
 
 const samePath = (a, b) => attempt(() => realPath(a) === realPath(b)).value === true;
+const markerText = (fields) => `${JSON.stringify({ format: FORMAT, ...fields })}\n`;
 const readMarker = (gitDir) => {
   const file = path.join(gitDir, MARKER_FILE);
   if (!fs.existsSync(file)) return null;
@@ -40,12 +42,21 @@ const readMarker = (gitDir) => {
   return { file, ...(read.ok && read.value && typeof read.value === 'object' ? read.value : {}) };
 };
 
-/** A registered live plan that is there and is the one that was registered, or an error. */
+/**
+ * A registered live plan that is there: { plan, noWrites }. noWrites is the refusal for every write when nothing in the
+ * folder says that it is the plan that was registered.
+ */
 function present(plan) {
   if (!fs.existsSync(path.join(plan.plan, 'plan.json'))) return err(`the live plan "${plan.name}" is registered at ${plan.plan}, but no plan is there. Nothing was done; the coordinating session has to restore it`);
   const at = repositoryAround(plan.plan);
-  const marker = at && readMarker(at.gitDir);
-  return marker?.key === plan.key ? ok(plan) : err(`the registry names ${plan.plan} as the live plan "${plan.name}", but that folder is not marked as this plan. Nothing was done; the coordinating session has to look at live.json`);
+  if (at && readMarker(at.gitDir)?.key === plan.key) return ok({ plan, noWrites: null });
+  const file = at ? path.join(at.gitDir, MARKER_FILE) : `${MARKER_FILE} in the private Git folder of ${plan.worktree}`;
+  const { key, name, worktree, base } = plan;
+  const content = markerText({ key, inside: path.posix.relative(worktree, plan.plan), name, worktree, plan: plan.plan, base }).trim();
+  return ok({ plan, noWrites: {
+    ...err(`the live plan "${name}" can only be read now, because its marker ${file} is missing, cannot be reached or belongs to another plan. Nothing was changed. If the repository was moved, "git worktree repair" there restores the way to it; otherwise the coordinating session has to look at the folder and write the marker again: ${content}`),
+    exit: COPY_EXIT, data: { code: 'live-unmarked' },
+  } });
 }
 
 /** Before a write: does the plan still have the key it is registered under? Another origin would mean another claim store. */
@@ -58,19 +69,23 @@ export function checkKey(live) {
 /**
  * The marker of a live copy: of the folder itself (`isOwn`), or of one in the same repository for the same plan. Found
  * without Git. A marker that the registry does not know means that live.json is lost or that IMPERIUM_PLAN_STATE_DIR names
- * another folder.
+ * another folder. When only the history marks the folder, nothing but `isOwn` is known.
  */
 function markedLive(dir) {
+  // The history stands in the folder itself, so it is seen even when the .git of the folder leads nowhere, as in a container
+  // that holds only this folder. Git ignores it and nothing publishes it, so a checkout of the plan never has one.
+  const byHistory = hasHistory(dir) ? { isOwn: true } : null;
   const at = repositoryAround(dir);
-  if (!at) return null;
+  if (!at) return byHistory;
   const own = readMarker(at.gitDir);
   if (own) return { ...own, isOwn: true };
   const inside = path.relative(at.top, fs.realpathSync.native(dir)).split(path.sep).join('/');
   const others = attempt(() => fs.readdirSync(path.join(at.commonDir, 'worktrees'))).value ?? [];
-  return others.map((name) => readMarker(path.join(at.commonDir, 'worktrees', name))).find((m) => m && m.inside === inside) ?? null;
+  return others.map((name) => readMarker(path.join(at.commonDir, 'worktrees', name))).find((m) => m && m.inside === inside) ?? byHistory;
 }
+const hasHistory = (dir) => fs.existsSync(path.join(dir, HISTORY_FILE));
 const refuseUnregistered = (marker) => ({
-  ...err(`this plan has a live copy${marker.plan ? ` (${marker.plan})` : ''}, but the registry in use does not know it. Nothing was changed. Set IMPERIUM_PLAN_STATE_DIR to the folder where it was registered, or have the coordinating session put the entry back into live.json; ${marker.file} holds it`),
+  ...err(`this plan has a live copy${marker.plan ? ` (${marker.plan})` : ''}, but the registry in use does not know it. Nothing was changed. Set IMPERIUM_PLAN_STATE_DIR to the folder where it was registered, or have the coordinating session put the entry back into live.json${marker.file ? `; ${marker.file} holds it` : ''}`),
   exit: COPY_EXIT, data: { code: 'live-unregistered' },
 });
 
@@ -87,13 +102,13 @@ export function locatePlan(env, given) {
     const named = entries.find((p) => p.name === given.slice(1));
     if (!named) return err(`no live plan is called ${given}${entries.length ? ` (known: ${entries.map((p) => `@${p.name}`).join(', ')})` : ''}`);
     const there = present(named);
-    return there.ok ? ok({ dir: named.plan, live: named, copyOf: null }) : there;
+    return there.ok ? ok({ dir: named.plan, live: named, copyOf: null, noWrites: there.value.noWrites }) : there;
   }
   const dir = path.resolve(given);
   const live = entries.find((p) => samePath(p.plan, dir));
   if (live) {
     const there = present(live);
-    return there.ok ? ok({ dir, live, copyOf: null }) : there;
+    return there.ok ? ok({ dir, live, copyOf: null, noWrites: there.value.noWrites }) : there;
   }
   if (!fs.existsSync(dir)) return ok({ dir, live: null, copyOf: null });
   const key = entries.length ? planKey(dir) : ok(null);
@@ -111,6 +126,10 @@ export function isInLive(env, target) {
   let at = path.resolve(target);
   while (!fs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
   const real = attempt(() => realPath(at)).value;
+  for (let up = at; ; up = path.dirname(up)) {
+    if (hasHistory(up)) return true;
+    if (path.dirname(up) === up) break;
+  }
   const plans = readRegistry(env);
   const around = repositoryAround(at);
   return Boolean(around && readMarker(around.gitDir)) || !plans.ok || Object.values(plans.value).some((p) => real === p.worktree || real?.startsWith(`${p.worktree}/`));
@@ -144,9 +163,10 @@ export function planOfClaim(env, claim) {
     return lost ? refuseUnregistered(lost) : ok({ dir: claim.plan, live: null, copyOf: null });
   }
   const there = present({ key: claim.key, ...entry });
-  const same = there.ok ? checkKey(there.value) : there;
-  if (!same.ok) return same;
-  return there.ok ? ok({ dir: entry.plan, live: there.value, copyOf: null }) : there;
+  if (!there.ok) return there;
+  const { plan, noWrites } = there.value;
+  const same = noWrites ?? checkKey(plan);
+  return same.ok ? ok({ dir: entry.plan, live: plan, copyOf: null }) : same;
 }
 
 export function writeClaimFile(gitDir, claim) {
@@ -213,7 +233,8 @@ export function initLive(ctx, source, { name, dir, base }) {
         if (!own.ok) return own;
         const temp = `${registryFile(ctx.env)}.${process.pid}.tmp`;
         return attempt(() => {
-          fs.writeFileSync(path.join(own.value.gitDir, MARKER_FILE), `${JSON.stringify({ format: FORMAT, key: key.value, inside, ...plan }, null, 2)}\n`);
+          fs.writeFileSync(path.join(plan.plan, HISTORY_FILE), '', { flag: 'a' });
+          fs.writeFileSync(path.join(own.value.gitDir, MARKER_FILE), markerText({ key: key.value, inside, ...plan }));
           fs.writeFileSync(temp, `${JSON.stringify({ format: FORMAT, plans: { ...plans.value, [key.value]: plan } }, null, 2)}\n`);
           fs.renameSync(temp, registryFile(ctx.env));
           return plan;

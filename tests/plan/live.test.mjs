@@ -192,7 +192,54 @@ test('a registry entry counts only for the plan it was made for', (t) => {
   const doc = JSON.parse(fs.readFileSync(registry, 'utf8'));
   const [entry] = Object.values(doc.plans);
   fs.writeFileSync(registry, JSON.stringify({ ...doc, plans: { ['f'.repeat(32)]: entry } }));
-  assert.match(w.any('show', 'A').error.error, /not marked as this plan/);
+  const wrong = w.any('show', 'A'); // reading goes on, with a remark
+  assert.equal(wrong.data.id, 'A');
+  assert.match(wrong.stderr, /belongs to another plan/);
+  assert.equal(w.root('set', 'A', '--note', 'x').error.code, 'live-unmarked');
+});
+
+test('a live folder whose .git leads nowhere keeps its roles, with its registry and without', (t) => {
+  const w = makeWorld(t, AB);
+  const tree = w.claim('A');
+  assert.equal(git(w.liveDir, 'status', '--porcelain', '--untracked-files=all'), ''); // Git does not see the history
+  git(w.path, 'clone', '-q', w.repo, path.join(w.path, 'clone'));
+  const away = path.join(w.path, 'moved');
+  fs.renameSync(w.repo, away);
+  const elsewhere = { IMPERIUM_PLAN_STATE_DIR: path.join(w.path, 'state-2') };
+  const before = filesIn(w.plan);
+  const writes = (env, code) => {
+    for (const args of [['set', 'B', 'status', 'done'], ['set', 'B', '--note', 'x', '--as', 'root'], ['claim', 'reconcile', '--free', 'rest'], ['claim', 'take', 'B', '--worktree', tree]]) {
+      const r = w.run(w.code, [...args, '--plan', w.plan], env);
+      assert.deepEqual([r.code, r.error?.code], [6, code], `${args.join(' ')}: ${r.stderr}`);
+      assert.doesNotMatch(r.stderr, SECRET);
+    }
+    for (const args of [['update', '--note', 'x'], ['claim', 'end', '--pr', 'o/r#1']]) assert.deepEqual([w.run(tree, args, env).error?.code], [code], args.join(' '));
+    assert.equal(w.run(w.code, ['render', '--out', path.join(w.plan, 'out'), '--plan', w.plan], env).error?.code, 'not-allowed');
+    assert.deepEqual(filesIn(w.plan), before);
+    return w.run(w.code, ['show', 'B', '--plan', w.plan], env);
+  };
+  assert.equal(writes(elsewhere, 'live-unregistered').data.id, 'B');
+  assert.equal(fs.existsSync(elsewhere.IMPERIUM_PLAN_STATE_DIR), false);
+  const read = writes({}, 'live-unmarked');
+  assert.equal(read.data.id, 'B');
+  const text = read.stderr.replaceAll('\\\\', '/').replaceAll('\\', '/');
+  assert.match(text, /its marker \S*\/plans\/\.git\/worktrees\/live\/plan-live\.json is missing, cannot be reached/);
+  assert.doesNotMatch(text, /live\.json holds it|look at live\.json/);
+
+  // A checkout of the plan has no history, so elsewhere it is an ordinary plan.
+  const clone = path.join(w.path, 'clone', 'docs', 'roadmap');
+  assert.equal(w.run(w.code, ['set', 'B', '--note', 'x', '--plan', clone], elsewhere).code, 0);
+
+  // The content that the message gives brings a lost marker back.
+  fs.renameSync(away, w.repo);
+  const marker = path.join(git(w.liveDir, 'rev-parse', '--absolute-git-dir'), 'plan-live.json');
+  const content = JSON.parse(fs.readFileSync(marker, 'utf8'));
+  fs.rmSync(marker);
+  const message = w.root('set', 'B', '--note', 'x').error.error;
+  assert.deepEqual(JSON.parse(message.slice(message.indexOf('{'))), content);
+  fs.writeFileSync(marker, message.slice(message.indexOf('{')));
+  good(w.root('set', 'B', '--note', 'x'));
+  good(w.in(tree, 'update', '--note', 'x'));
 });
 
 test('live init says that it changes a setting of the repository, and only root writes pages into a live folder', (t) => {

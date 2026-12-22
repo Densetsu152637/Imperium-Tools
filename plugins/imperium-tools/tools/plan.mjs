@@ -21,7 +21,7 @@
 //   accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes|no [--reason <why>]   judge the merged work
 //   live init --plan <dir> --name <n> --dir <new folder> --base <branch> | live list    one live copy for everybody: @<n>
 //   claim take <ID> [--worktree <folder> --branch b --holder who] | claim takeover <ID> --note <why> | claim list [--all]
-//   claim drop <ID> --note <why>
+//   claim drop <ID> --note <why> [--force]
 //   claim reconcile [--held A,B] [--free C|rest] | claim reset --note <why>
 //   claim renew | claim end --pr <ref> | claim release    for the claim of the current folder
 //   update [--status s --reason r] [--note t] [--pr ref] [--evidence "2=<text>" --if-node <rev>]    about the claimed node

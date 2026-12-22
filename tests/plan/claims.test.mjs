@@ -204,7 +204,10 @@ test('claim drop ends a claim whose node is finished, merged away or unreadable;
   assert.equal(w.any('claim', 'drop', 'A', '--note', 'x').code, 7);
   assert.equal(w.root('claim', 'drop', 'A').code, 2);
   for (const id of ['A', 'B', 'D']) {
-    const r = good(w.root('claim', 'drop', id, '--note', 'over'));
+    const busy = w.root('claim', 'drop', id, '--note', 'over');
+    assert.deepEqual([busy.code, busy.error.code], [1, 'busy']);
+    assert.match(busy.error.error, /less than 15 minutes ago. Stop agent-/);
+    const r = good(w.root('claim', 'drop', id, '--note', 'over', '--force'));
     assert.deepEqual([r.state, r.worktree], ['released', trees[id].split(path.sep).join('/')]);
     assert.match(w.in(trees[id], 'claim', 'renew').error.error, /ended by the coordinating session/);
   }
