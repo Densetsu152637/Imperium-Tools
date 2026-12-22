@@ -62,13 +62,13 @@ export function decide({ old, live, base, mainline = new Map(), batches = [], ta
 }
 
 /**
- * The batches that may have arrived since the last comparison: `end`, which ended our branch on origin then, and those made
- * since, up to the last one that was pushed. isLast(batch) tells that one: it is the end of the branch now or, when the
- * branch is gone, the last commit that publish began to push. A batch that was never pushed cannot arrive.
+ * The batches that may have arrived since the last comparison: `end`, which ended our branch on origin then, and those of the
+ * batches made since that were pushed. tip is the end of the branch now, or null when it is gone; nothing after it was pushed.
+ * isBegun(batch) tells whether a push of it was begun and not clearly refused.
  */
-export function arrivable({ end, batches, isLast }) {
-  const all = [...(end ? [end] : []), ...batches];
-  return all.slice(0, all.findLastIndex(isLast) + 1);
+export function arrivable({ end, batches, tip, isBegun }) {
+  const all = [...(end ? [end] : []), ...batches.filter((b) => b === tip || isBegun(b))];
+  return tip === null ? all : all.slice(0, all.lastIndexOf(tip) + 1);
 }
 
 /** Names whose content differs between two sides. */

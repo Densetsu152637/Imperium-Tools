@@ -30,6 +30,7 @@ const FOUND = {
   'the deletion in a batch that was never pushed settled an older batch (seed 27099)': 'remove B, remove C, publish take live, discard C, foreignRemove B, noPush, publishFails take base, publishRace take live',
   'the end of a deleted branch was forgotten, and the branch came back (seed 54843)': 'edit B, publish, close, noPush take live, deleteBranch, publishFails, reopen, discard B, publishRace',
   'a batch that was never pushed counted as arrived (seed 71624)': 'edit C, publish, remove A, publishFails take live, discard A, foreignRemove A, close, deleteBranch, publishFails take base',
+  'a batch whose push failed counted as arrived, because a later one was pushed (seed 4598)': 'remove C, publishFails, edit C, publish, discard C, foreignRemove C, publishLate take base',
   'a closed pull request was opened again after a discard': 'edit A, publish, close, discard A, publish, reopen, merge, publish',
 };
 for (const [name, text] of Object.entries(FOUND)) test(`found by the model: ${name}`, () => assert.equal(told(events(text)), null));
@@ -68,6 +69,7 @@ function doIt(w, { op, node, pick, take }, seen) {
     publish: () => publish(),
     publishFails: () => { fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 }); publish(); fs.rmSync(hook); },
     noPush: () => publish({}, ['--no-push']),
+    editBack: () => { const next = seen.next.live.get(node); if (next !== seen.live.get(node)) w.root('set', node, 'title', next, '--if-node', w.node(node).nodeRevision); },
     fetch: () => git(w.repo, 'fetch', '-q', w.remote, '+main:refs/remotes/origin/main'),
     merge: () => { if (pull()?.state === 'open' && NODES.some(isChanged)) w.squash({ keepBranch: true }); },
     close: () => { if (pull()?.state === 'open') { seen.closed = git(w.remote, 'rev-parse', BRANCH); setPull('closed'); } },
@@ -89,7 +91,7 @@ test('the real command does what the model does, event by event', (t) => {
   const real = (seed, length) => sequence(seed, length).map((e) => (['publishRace', 'publishLate'].includes(e.op) ? { ...e, op: 'publish' } : e)).reduce((list, e) => {
     let isThere = true;
     play(list, undefined, (_, { live }) => { isThere = live.has(e.node); });
-    return e.op === 'edit' && !isThere ? list : [...list, e];
+    return ['edit', 'editBack'].includes(e.op) && !isThere ? list : [...list, e];
   }, []);
   const seeds = LONG ? Array.from({ length: 12 }, (_, i) => i + 1) : [9];
   for (const seed of seeds) {

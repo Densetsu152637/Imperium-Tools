@@ -37,6 +37,7 @@ test('what the target branch went through decides whose content is the newer one
     ['0', '2', ['2', '1'], ['1', '2'], 'conflict'], ['0', '3', ['2', '1'], ['1', '2'], 'conflict'], // back to an earlier batch: not ours
     ['0', '1', ['1', null], ['1'], null], ['1', null, [null], [null], null], ['1', null, [null, '1'], [null], '1'], // deletions
     ['0', '1', ['5', '0'], [], 'conflict'], ['0', '0', ['5', '0'], [], '0'],
+    ['0', '1', ['1', '0', '2', '5'], ['2'], 'conflict'], ['0', '1', ['2', '1', '5'], ['2'], '5'], // ours came after the content of the live plan, or before it
     ['0', '0', ['1', '5'], ['1'], 'conflict'], // ours was discarded here, merged there, and changed there by somebody
   ];
   for (const [o, l, values, ours, want] of cases) {

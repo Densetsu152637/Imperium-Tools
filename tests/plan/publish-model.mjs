@@ -7,7 +7,7 @@
 import { arrivable, decide, differing } from '../../plugins/imperium-tools/tools/plan/merge3.mjs';
 
 export const NODES = ['A', 'B', 'C'];
-const OPS = ['edit', 'edit', 'edit', 'remove', 'publish', 'publish', 'publish', 'publishFails', 'publishRace', 'publishLate', 'noPush', 'fetch', 'merge', 'merge', 'deleteBranch', 'close', 'reopen', 'foreign', 'foreign', 'revert', 'revert', 'foreignRemove', 'discard', 'discard', 'cherryPick'];
+const OPS = ['edit', 'edit', 'edit', 'remove', 'publish', 'publish', 'publish', 'publishFails', 'publishRace', 'publishLate', 'noPush', 'fetch', 'merge', 'merge', 'deleteBranch', 'close', 'reopen', 'foreign', 'foreign', 'revert', 'revert', 'foreignRemove', 'discard', 'discard', 'cherryPick', 'editBack'];
 
 /** A sequence of events from a seed. Each event is data, so a sequence can be shortened and written down. */
 export function sequence(seed, length = 14) {
@@ -25,8 +25,9 @@ export function play(events, decision = decide, watch = () => {}) {
   const main = [{ files: new Map(NODES.map((n) => [n, `${n}0`])), time: 0, isOurs: false }];
   let [head, pull, next] = [0, null, 1]; // pull: { state, tip: batch }
   // As publish keeps them: the batch that ends our branch on origin (null when the branch is gone), the last such batch that
-  // publish saw, the batches made since then, and the last one whose push was begun and did not clearly fail.
-  let [branch, end, batches, begun] = [null, null, [], null];
+  // publish saw, and the batches made since then.
+  let [branch, end, batches] = [null, null, []];
+  const pushed = []; // every batch that was on origin
   // Contents that the live plan had before root changed, removed or discarded them, or took the other side instead.
   const left = new Map(NODES.map((n) => [n, new Set()]));
   const leave = (n) => left.get(n).add(live.get(n).value);
@@ -44,7 +45,7 @@ export function play(events, decision = decide, watch = () => {}) {
     const isBack = news.some((n) => main.some((c) => c.files.get(n) === files.get(n)));
     // What our branch is about to bring, and has not brought yet, counts as ours whoever puts it there: a content does not say
     // who wrote it. This is the one case in which root's choice stands against somebody else's identical change.
-    const isFromBranch = isOurs || news.some((n) => mayArrive(branch).some((b) => b.changed.has(n) && b.changed.get(n) === files.get(n) && !main.slice(b.parent + 1).some((c) => c.files.get(n) === files.get(n))));
+    const isFromBranch = isOurs || news.some((n) => pushed.some((b) => b.changed.has(n) && b.changed.get(n) === files.get(n) && !main.slice(b.parent + 1).some((c) => c.files.get(n) === files.get(n))));
     if (news.length) main.push({ files, time, isOurs: isOurs && !isBack, isRestored, isFromBranch });
   };
   /** Merge the pull request as Git would: only if the target branch left alone what it changes. */
@@ -56,7 +57,7 @@ export function play(events, decision = decide, watch = () => {}) {
     commit((f) => { for (const n of changed.keys()) if (files.has(n)) f.set(n, files.get(n)); else f.delete(n); }, time, true, pull.isRestored);
     pull = { ...pull, state: 'merged' };
   };
-  const mayArrive = (tip) => arrivable({ end, batches, isLast: (b) => b === (tip ?? begun) });
+  const mayArrive = (tip) => arrivable({ end, batches, tip, isBegun: (b) => pushed.includes(b) });
   const contents = () => new Map([...live].filter(([, l]) => l.value !== undefined).map(([n, l]) => [n, l.value]));
 
   function publish({ take }, time, { isPushed = true, isLocal = false, mergesFirst = false, mergesLate = false }) {
@@ -94,7 +95,7 @@ export function play(events, decision = decide, watch = () => {}) {
         const wasOnMain = (mainline.get(n) ?? []).includes(l.value);
         const isUntouched = l.value === main[head].files.get(n);
         if (!wasOnMain && !isUntouched) return `${n}: the edit ${l.value} disappears without a conflict`;
-        if (l.by === 'discard' && isUntouched && since.some((c, i) => c.isOurs && c.time > l.time && main[head + i].files.get(n) !== c.files.get(n) && c.files.get(n) !== l.value)) return `${n}: a discard is undone without a conflict`;
+        if (l.by !== 'main' && since.some((c, i) => c.isOurs && c.time > l.time && !since.slice(i).some((x) => x.files.get(n) === l.value) && main[head + i].files.get(n) !== c.files.get(n) && c.files.get(n) !== l.value)) return `${n}: a decision against our own batch is undone without a conflict`;
         live.set(n, { value: m, by: 'main', time });
       }
     }
@@ -108,12 +109,14 @@ export function play(events, decision = decide, watch = () => {}) {
     if (changed.size === 0 && !isStale) return null;
     const batch = { changed, files, parent: target };
     batches.push(batch);
-    if (isPushed && !isLocal) { branch = batch; begun = batch; pull = { state: 'open', tip: batch }; }
+    if (isPushed && !isLocal) { branch = batch; pushed.push(batch); pull = { state: 'open', tip: batch }; }
     return null;
   }
 
   const doing = {
     edit: ({ node }, time) => { leave(node); live.set(node, { value: `${node}${next}`, by: 'edit', time }); next += 1; },
+    /** Edit a node back to a content that the live plan had before. */
+    editBack: ({ node, pick }, time) => { const all = [...left.get(node)].filter((v) => v !== undefined && v !== live.get(node).value); if (all.length) { leave(node); live.set(node, { value: all[pick % all.length], by: 'edit', time }); } },
     remove: ({ node }, time) => { if (live.get(node).value !== undefined) { leave(node); live.set(node, { value: undefined, by: 'edit', time }); } },
     discard: ({ node }, time) => { const value = main[head].files.get(node); if (live.get(node).value !== value) { leave(node); live.set(node, { value, by: 'discard', time }); } },
     publish: (e, time) => publish(e, time, {}),
@@ -155,4 +158,4 @@ export function shorten(events, decision = decide) {
   }
   return short;
 }
-export const inWords = (events) => events.map((e) => [e.op, ...(['publish', 'publishFails', 'publishRace', 'publishLate', 'noPush'].includes(e.op) ? (e.take ? [`take ${e.take}`] : []) : ['merge', 'close', 'reopen', 'fetch', 'deleteBranch'].includes(e.op) ? [] : [e.node, ...(e.op === 'revert' ? [e.pick] : [])])].join(' ')).join(', ');
+export const inWords = (events) => events.map((e) => [e.op, ...(['publish', 'publishFails', 'publishRace', 'publishLate', 'noPush'].includes(e.op) ? (e.take ? [`take ${e.take}`] : []) : ['merge', 'close', 'reopen', 'fetch', 'deleteBranch'].includes(e.op) ? [] : [e.node, ...(['revert', 'editBack'].includes(e.op) ? [e.pick] : [])])].join(' ')).join(', ');
