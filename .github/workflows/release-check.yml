@@ -1,0 +1,63 @@
+name: Release check
+# Manual only. It checks a release candidate and prepares notes and hashes. It publishes nothing: see
+# docs/releasing.md for what the maintainer does by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to check (x.y.z)
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Require a version and a release branch
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "The version must be x.y.z." >&2
+            exit 1
+          fi
+          if [[ "$REF" != "refs/heads/main" && "$REF" != "refs/heads/release/$VERSION" ]]; then
+            echo "Run this on main or on release/$VERSION." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Check the repository for this version
+        shell: bash
+        run: node scripts/check-repo.mjs --release "$VERSION"
+      - name: Run the tests
+        shell: bash
+        run: node --test "tests/**/*.test.mjs"
+      - name: Write hashes and release notes
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/release"
+          mkdir -p "$out"
+          git ls-files -z -- plugins | LC_ALL=C sort -z | xargs -0 sha256sum > "$out/SHA256SUMS"
+          node scripts/check-repo/release.mjs "$VERSION" > "$out/release-notes.md"
+          test -s "$out/release-notes.md" || { echo "The release notes are empty." >&2; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ inputs.version }}
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+      - name: Summarise
+        shell: bash
+        env:
+          COMMIT: ${{ github.sha }}
+        run: |
+          printf 'Checked %s at commit %s.\n\nNothing was published.\n' "$VERSION" "$COMMIT" >> "$GITHUB_STEP_SUMMARY"

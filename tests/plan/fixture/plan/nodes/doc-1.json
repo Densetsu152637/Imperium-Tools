@@ -1,0 +1,32 @@
+{
+  "acceptance": [
+    {
+      "done": false,
+      "origin": "DOC/1",
+      "text": "Guide covers install"
+    },
+    {
+      "done": false,
+      "origin": "DOC/2",
+      "text": "FAQ covers upgrades"
+    }
+  ],
+  "aliases": [
+    "DOC/2"
+  ],
+  "blockedReason": "",
+  "depends": [],
+  "group": "Docs",
+  "id": "DOC/1",
+  "issues": [],
+  "kind": "task",
+  "notes": "",
+  "paths": [],
+  "prs": [],
+  "repos": [],
+  "security": false,
+  "securityReason": "",
+  "size": "minor-set",
+  "status": "pending",
+  "title": "Operator guide"
+}

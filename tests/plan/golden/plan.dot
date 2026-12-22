@@ -1,0 +1,13 @@
+digraph plan {
+  rankdir=LR;
+  node [shape=box];
+  "API/1" [label="API/1\nin progress"];
+  "API/2" [label="API/2\npending"];
+  "DB/1" [label="DB/1\ndone"];
+  "DOC/1" [label="DOC/1\npending"];
+  "SEC/1" [label="SEC/1\npending"];
+  "UI/1" [label="UI/1\nblocked"];
+  "DB/1" -> "API/1";
+  "API/1" -> "API/2";
+  "API/1" -> "UI/1";
+}
