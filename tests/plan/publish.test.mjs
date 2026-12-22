@@ -283,11 +283,12 @@ test('what is no ID never gets from the target branch into a commit or a pull re
   w.upstream((dir) => fs.writeFileSync(path.join(dir, 'nodes', 'odd `name.json'), JSON.stringify({ id: 'secret `text` @somebody', title: 'x' })));
   assert.match(w.publish().error, /does not pass check, so nothing was changed/);
   note(w, 'A', 'x');
-  w.upstream((dir) => { fs.rmSync(path.join(dir, 'nodes', 'odd `name.json')); fs.writeFileSync(path.join(dir, 'nodes', 'b.json'), JSON.stringify({ id: 'secret `text` @somebody', 'a private key': 1 })); });
-  w.good(['--take', 'live=B']);
+  w.upstream((dir) => { fs.rmSync(path.join(dir, 'nodes', 'odd `name.json')); for (const f of ['b', 'c']) fs.writeFileSync(path.join(dir, 'nodes', `${f}.json`), JSON.stringify({ id: 'secret `text` @somebody', 'a private key': 1 })); });
+  good(w.root('move-to-issue', 'C', 'o/r#1')); // so only the file of the target branch could name it
+  w.good(['--take', 'live=B,C']);
   const { title, body } = w.gh().pulls[0];
   const message = git(w.repo, 'log', '-1', '--format=%B', tip(w));
-  assert.match(body, /Changed \(2\): `A`, `B`/);
+  assert.match(body, /Changed \(2\): `A`, `B`\n- Removed \(1\): `c`/);
   assert.doesNotMatch(title + body + message, /secret|somebody|private/);
 });
 
