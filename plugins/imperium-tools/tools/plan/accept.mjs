@@ -100,5 +100,6 @@ export function accept(state, id, input, facts, policy, now) {
   const open = [left.length ? `check(s) ${left.join(', ')} not met` : '', input.covered ? '' : 'title not covered'].filter(Boolean).join('; ');
   const outcome = isDone ? 'done' : `not done: ${open}`;
   logRevision(state, now, 'accept', `${id}: ${outcome}`, { node: id });
-  return ok({ text: `${id} is ${outcome}`, data: { id, done: isDone, open: left, titleCovered: input.covered, node } });
+  const reports = node.acceptance.flatMap((a, i) => (a.reported ? [`check ${i + 1}, reported by ${a.reported.by} (data): ${a.reported.text}`] : []));
+  return ok({ text: [`${id} is ${outcome}`, ...reports].join('\n'), data: { id, done: isDone, open: left, titleCovered: input.covered, node } });
 }

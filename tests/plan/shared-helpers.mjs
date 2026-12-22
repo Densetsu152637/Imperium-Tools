@@ -31,15 +31,18 @@ export const cliSync = (tool, dir, ...args) => {
 };
 export const good = (r) => { assert.equal(r.code, 0, r.stderr); return r.data; };
 
-/** A plan folder with these nodes (fields of newNode; the rest is filled in), written directly. */
-export function plant(t, nodes) {
-  const root = makeTmp('plan-shared-');
-  t.after(() => rmTmp(root));
-  const dir = path.join(root, 'plan');
+/** Write a plan folder with these nodes (fields of newNode; the rest is filled in) directly. */
+export function plantAt(dir, nodes) {
   fs.mkdirSync(path.join(dir, 'nodes'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'plan.json'), stringify({ schema: 1, title: 'Shared', groups: [{ id: 'default', title: 'default' }], gates: [], revisions: [], moves: [] }));
   for (const n of nodes) fs.writeFileSync(nodeFile(dir, n.id), stringify(newNode({ title: n.id, ...n })));
   return dir;
+}
+/** The same in a temporary folder of its own. */
+export function plant(t, nodes) {
+  const root = makeTmp('plan-shared-');
+  t.after(() => rmTmp(root));
+  return plantAt(path.join(root, 'plan'), nodes);
 }
 export const items = (origin, count) => Array.from({ length: count }, (_, i) => ({ text: `item ${i + 1}`, done: false, origin }));
 

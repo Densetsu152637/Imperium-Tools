@@ -31,4 +31,20 @@ A change to the lock would let two copies write at once. It needs its own plan a
 
 ## Claim store
 
-Reserved; no release creates it yet. It will be one SQLite file per plan, `~/.imperium-tools/plan-state/<key>.sqlite`, with `IMPERIUM_PLAN_STATE_DIR` to move the folder and `imperium-plan-next/1` as the protocol name. The change that adds it records its tables and `user_version` here, and they are then frozen like the lock.
+One SQLite file per plan, `<key>.sqlite` in `~/.imperium-tools/plan-state/`, or in the folder that `IMPERIUM_PLAN_STATE_DIR` names. Every host and every copy of the tool uses it. It is frozen like the lock, as version 1; `tests/plan/fixture/formats/` holds a stored file and stored keys.
+
+- **Key:** the first 32 hexadecimal digits of SHA-256 over three lines joined by LF: `imperium-plan-key/1`, the address, and the path of the plan in its repository with `/` (`.` for the repository itself). The address is `remote.origin.url` without scheme, user, trailing `/` and `.git`; the host, and on github.com the whole path, is in lower case. `git@host:path` is read like `ssh://git@host/path`. Without a remote it is the real path of the shared Git folder. Without Git it is the real path of the plan, and the third line is empty. "Without Git" means that no parent folder holds a `.git`; if one does and Git gives no answer, there is no key.
+- **File:** rollback journal, `application_id` 0x494D504E, `user_version` 1. Writes use `BEGIN IMMEDIATE` and wait at most 5 seconds. A tool that finds a newer `user_version` changes nothing and stops with exit code 4.
+- **Tables** (all `STRICT`; exact definitions in the stored file):
+  - `meta (name, value)`: `protocol` = `imperium-plan-next/1`; `state` = `closed` or `open`; `opened_at`; `reset_note`.
+  - `claims`: `seq`, `node`, `state` (`active`, `handed-in`, `released`, `taken-over`), `token_hash` (SHA-256 of the token), `holder`, `host`, `session`, `worktree`, `branch`, `taken_at`, `renewed_at`, `ended_at`, `end_note`, `announced_pr`, `updates`, `risk_level`, `risk_reasons`, `no_builds`, `extra` (JSON; keep keys you do not know). At most one active claim per node and one per worktree.
+  - `outcomes`: `seq`, `claim`, `node`, `repo`, `reason`, `conflict_round`, `recorded_at`; one row per claim and repository. No command writes it yet, nor the two `risk_` columns and `no_builds`.
+- **Order of locks:** the plan lock first, then the store. Never the other way round.
+- A claim that was not renewed for 90 minutes is shown as suspect. That is computed, not stored, and it frees nothing.
+
+## Live plans
+
+- **Registry:** `live.json` in the same folder: `{ "format": 1, "plans": { "<key>": { "name", "worktree", "plan", "base" } } }`. Written by rename under a lock file `.plan.lock` in that folder, which follows the rules of the plan lock.
+- **Marker:** `plan-live.json` in the private Git folder of the live worktree: `{ "format": 1, "key", "inside", "name", "worktree", "plan", "base" }`, where `inside` is the plan's path in the repository. A plan with a marker that the registry does not know refuses every write, and so do the copies of the same plan in other worktrees of that repository.
+- **Claim file:** `plan-claim.json` in the private Git folder of the claimed worktree: `{ "format": 1, "key", "plan", "node", "branch", "token" }`. It is the only place that holds the token.
+- **History:** `.plan.history.jsonl` in the live plan folder, one JSON object per line, written under the plan lock: `{ "v": 1, "at", "actor", "host", "session", "command", "nodes": [{ "id", "fields", "before", "after" }], "plan" }`. `before` and `after` are node revisions or `null`; `plan` lists changed keys of `plan.json`. A line that is no JSON was cut off by a killed process. `live init` makes the file, empty, because it also marks the folder: a plan folder that holds it and is not registered refuses every write, even when its `.git` leads nowhere. The repository's `info/exclude` names the file, so it is never committed, and a checkout of the plan does not have it.

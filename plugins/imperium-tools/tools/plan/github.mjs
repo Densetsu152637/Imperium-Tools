@@ -3,6 +3,7 @@
 // patterns, node IDs and every other text of a plan stay here: branches are listed whole and compared on this side.
 // Answers come back as plain data. Nothing here writes to GitHub.
 import { execFileSync } from 'node:child_process';
+import { gitEnv } from './git.mjs';
 import { attempt, err, ok } from './result.mjs';
 import { revertClaims } from './reverts.mjs';
 import { clean } from './text.mjs';
@@ -56,7 +57,7 @@ export function runGh(args, { timeout = REQUEST_MS } = {}) {
   try {
     return ok(execFileSync('gh', args, {
       encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', NO_COLOR: '1' },
+      env: { ...gitEnv(), GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', NO_COLOR: '1' },
     }));
   } catch (e) {
     return { ...err(e.code === 'ENOENT' ? 'gh: not installed' : e.code === 'ETIMEDOUT' ? 'gh: no answer in time' : String(e.stderr || e.message)), stdout: String(e.stdout ?? '') };

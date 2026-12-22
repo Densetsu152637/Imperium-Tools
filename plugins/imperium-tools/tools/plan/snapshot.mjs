@@ -1,7 +1,8 @@
 // Reading and editing a plan for the commands of plan.mjs, with many processes at work.
 // Readers take no lock: they prove that no writer was active while they read. Writers hold the lock, and check under it
 // that what the caller had read is still true.
-// ctx: { dir, expected (--if-revision), guards ({ nodes: Map<id, rev>, graph }), io, lockWaitMs, progress, onRepair }.
+// ctx: { dir, expected (--if-revision), guards ({ nodes: Map<id, rev>, graph }), io, lockWaitMs, progress, onRepair,
+// onSaved (gets what an edit changed, under the lock; the history of a live plan) }.
 import fs from 'node:fs';
 import path from 'node:path';
 import { attempt, err, ok } from './result.mjs';
@@ -99,12 +100,17 @@ export function checkGuards(ctx, graphOf) {
   return conflict(`${parts.join('; ')}; nothing was written. Look at the present state and decide again`, { ...(conflicts.length ? { conflicts } : {}), ...(isGraphStale ? { graph: present } : {}) });
 }
 
-/** Save, then add to the command's data what the written nodes are now, so the caller can go on without another read. */
-function saveAndReport(ctx, before, after, done) {
+/**
+ * Under the lock: save, then add to the command's data what the written nodes are now, so the caller can go on without
+ * another read. `before.revisions` gives the node revisions before the edit, as far as they are known.
+ */
+export function saveAndReport(ctx, before, after, done) {
   const saved = saveState(ctx.dir, before, after, ctx.io);
   if (!saved.ok) return saved;
   const revisionNow = (id) => attempt(() => nodeRevision(whenFree(() => fs.readFileSync(nodeFile(ctx.dir, id))))).value ?? null;
   const nodeRevisions = Object.fromEntries(saved.value.written.map((id) => [id, revisionNow(id)]));
+  const isChanged = saved.value.written.length > 0 || before.nodes.size !== after.nodes.size || JSON.stringify(before.plan) !== JSON.stringify(after.plan);
+  if (isChanged) ctx.onSaved?.({ before, after, written: saved.value.written, was: (id) => before.revisions?.get(id) ?? null, now: (id) => nodeRevisions[id] ?? null });
   const { data } = done.value;
   const main = [data?.id, data?.into, data?.from].find((id) => typeof id === 'string' && after.nodes.has(id));
   return ok({ ...done.value, nodeRevisions, ...(data ? { data: { ...data, ...(main ? { nodeRevision: nodeRevisions[main] ?? revisionNow(main) } : {}), nodeRevisions } } : {}) });
@@ -130,18 +136,19 @@ function editLocked(ctx, fn) {
  * The same for an edit that touches one node and at most plan.json: only these two files are read, so the lock is held
  * briefly and a fault in another node does not matter. The state given to fn holds only that node.
  */
-export function editingNode(ctx, id, fn) {
-  return withLock(ctx.dir, () => {
-    const isWhole = ctx.expected !== undefined || ctx.guards?.graph !== undefined;
-    const plan = isWhole ? null : readPlanDoc(ctx.dir);
-    const own = plan && readNodeFile(ctx.dir, id);
-    if (!own) return editLocked(ctx, fn);
-    sweepTemps(ctx.dir);
-    const guarded = checkGuards(ctx);
-    if (!guarded.ok) return guarded;
-    const before = { plan, nodes: new Map([[id, own.node]]) };
-    const after = cloneState(before);
-    const done = fn(after, before);
-    return done.ok ? saveAndReport(ctx, before, after, done) : done;
-  }, ctx);
+export const editingNode = (ctx, id, fn) => withLock(ctx.dir, () => editNodeLocked(ctx, id, fn), ctx);
+
+/** editingNode for a caller that holds the lock already. */
+export function editNodeLocked(ctx, id, fn) {
+  const isWhole = ctx.expected !== undefined || ctx.guards?.graph !== undefined;
+  const plan = isWhole ? null : readPlanDoc(ctx.dir);
+  const own = plan && readNodeFile(ctx.dir, id);
+  if (!own) return editLocked(ctx, fn);
+  sweepTemps(ctx.dir);
+  const guarded = checkGuards(ctx);
+  if (!guarded.ok) return guarded;
+  const before = { plan, nodes: new Map([[id, own.node]]), revisions: new Map([[id, own.revision]]) };
+  const after = cloneState(before);
+  const done = fn(after, before);
+  return done.ok ? saveAndReport(ctx, before, after, done) : done;
 }

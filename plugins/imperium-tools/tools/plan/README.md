@@ -5,9 +5,9 @@
 ## Running it
 
 - `node <plugin>/tools/plan.mjs <command> --plan <dir> [--json]`, where `<plugin>` is the installed `imperium-tools` plugin folder or `plugins/imperium-tools/` of a checkout. Node 24 or later.
-- Give the plan folder with `--plan <dir>` or the `IMPERIUM_PLAN_DIR` environment variable. Add `--json` for output an agent can parse; without it the output is for people.
+- Give the plan folder with `--plan <dir>`, a [live plan](#one-live-plan-for-many-worktrees) with `--plan @<name>`, or the `IMPERIUM_PLAN_DIR` environment variable. Add `--json` for output an agent can parse; without it the output is for people.
 - `--version` alone prints the release this copy comes from.
-- Exit codes: 0 success, 1 an error, a failed `check` or a `sync` that could not read every repository, 2 a usage error, 5 a conflict with somebody else's edit, 8 an interrupted change that needs a decision. Errors are one-line messages on stderr (a JSON object with `--json`).
+- Exit codes: 0 success, 1 an error, a failed `check` or a `sync` that could not read every repository, 2 a usage error, 4 the claim store cannot be used, 5 a conflict with somebody else's edit, 6 an edit of a branch's own copy of a live plan, 7 no right to a command, 8 an interrupted change that needs a decision. Errors are one-line messages on stderr (a JSON object with `--json`).
 - `IMPERIUM_PLAN_DIR`, `IMPERIUM_PLAN_NOW` (an ISO time) and `IMPERIUM_PLAN_LOCK_WAIT_MS` set the plan folder, the clock and the lock wait. The older `DOCTRINE_PLAN_*` names still work; the `IMPERIUM_PLAN_*` one wins when both are set.
 - `IMPERIUM_PLAN_CACHE_DIR` moves the stored GitHub facts from `~/.imperium-tools/plan-cache/`. You can delete that folder at any time.
 
@@ -52,6 +52,8 @@ Every command takes `--plan <dir>`. An edit either changes the plan or changes n
 | `ready [--repo r --holds]` | Pending nodes whose dependencies are all `done`, or merged and confirmed, and that no open gate holds. It uses the stored facts and asks GitHub nothing. Excludes `unrefined` nodes. Imported roadmaps also apply the scheduling rules below. |
 | `oversplit` | Chains of pending, non-security `pr` nodes in one group with overlapping paths, joined by direct dependencies, each with at most 2 acceptance items. Prints the `merge` command for each and changes nothing. A chain whose merge would be refused is left out. |
 | `check [--strict]` | Schema, unknown dependencies (an alias or a moved node is named), self edges, cycles (reported as a path), duplicate IDs, alias completeness (every ID a merge retired still resolves), unknown groups and gate targets, and size sanity (warnings: a `pr` node without a size, a large minor set, a done node with unchecked items). Warnings fail only with `--strict`. |
+| `live init`, `live list`, `history` | [One live plan](#one-live-plan-for-many-worktrees) and who changed what in it. |
+| `claim ...`, `update` | [Claims](#claims) and what an agent reports about its own node. |
 | `repair [--keep-current --note <why>]` | Show what an interrupted change left, or keep the files as they are and forget that change. See [interrupted changes](#interrupted-changes). |
 | `render [--out <dir>]` | Write `plan.md` (overview counts, a node table per group, the Mermaid graph, node bodies), `plan.mmd` and `plan.dot` to `<plan>/render` by default. Deterministic: no clock, sorted IDs, marked "generated, do not edit". |
 | `view --out <file.html> [--made-at <text> --made-from <revision> --force]` | Write one interactive page for people. See [the page](#the-page). |
@@ -195,6 +197,80 @@ It stops with exit code 8 and changes nothing if one of the files was edited aft
 1. `repair` shows each file: as before the change, as after it, or neither.
 2. Correct the files by hand if needed.
 3. `repair --keep-current --note <why>` keeps the files as they are, if the plan passes `check`, and adds a line to the revision log.
+
+## One live plan for many worktrees
+
+Every Git worktree has its own copy of a plan that is kept in Git, so agents in different worktrees do not see each other's edits. `live init` makes one copy that all of them use:
+
+```text
+plan.mjs live init --plan docs/roadmap --name roadmap --dir ../plan-live --base main
+plan.mjs list --plan @roadmap
+```
+
+- The live copy is a new linked Git worktree that holds only the plan folder. It has a detached HEAD and is locked, so that cleaning up worktrees leaves it alone. Never commit, check out or reset in that folder.
+- Because the live copy holds only a part of the files, Git turns on the setting `extensions.worktreeConfig` for the whole repository; `live init` says so. To give up a live plan, first take over what it holds. Then run `git worktree unlock <folder>` and `git worktree remove <folder>`, and remove its entry from `live.json`. If no other worktree has settings of its own (`config.worktree` in its private Git folder), `git config --unset extensions.worktreeConfig` undoes the setting.
+- `--plan @roadmap` works from every folder. `live list` shows the names. The registry is in `~/.imperium-tools/plan-state/` (`IMPERIUM_PLAN_STATE_DIR` moves it); sandboxed hosts must allow writing there and in the live folder.
+- An edit of another branch's copy of the plan is refused (exit code 6). Reading it works, with a remark. The same holds when it cannot be known what a copy is: Git gives no answer, or `live.json` is lost or in another state folder. The live folder itself then refuses edits too. A plain file copy of the live folder counts as the live plan, because it holds the history; to try something out, use a checkout of the plan.
+- **Older copies of this tool,** release 0.1.0 included, know nothing of live plans. They edit the live folder and branch copies without roles, claims or history. Do not use them on a plan that has a live copy.
+- `history [<ID>] [--actor <who>] [--since <time>]` shows who changed which fields, never the text. It is kept in the live folder and not in Git.
+- There is no command yet that brings the live plan back into a branch. Until then, use a live plan only for trials.
+
+### Claims
+
+A claim says that one worktree works on one node. Nobody else can claim the node meanwhile, and on a live plan the claim is what allows an agent to report.
+
+**For an agent.** Work in the worktree you were given. The tool finds the plan, your node and your claim from the current folder, so you name none of them:
+
+| When | Command |
+| ---- | ------- |
+| at the start, and after a long pause | `claim renew` shows your node, its checks and its revision |
+| to report | `update --status "in progress"`, `update --note "<text>"`, `update --pr <owner/repo#N>` |
+| a check is met | `update --evidence "2=<what shows it>" --if-node <revision>` |
+| you cannot go on | `update --status blocked --reason "<what is missing>"` |
+| to hand in | `update --status "in review"`, then `claim end --pr <owner/repo#N>` |
+| to give the node back | `claim release --note "<why>"` |
+
+- `update` changes your own node only. The status moves forward, up to `in review`. Evidence is shown beside the check, and the coordinating session decides whether the check is met. Everything else, such as dependencies or other nodes, belongs into a note.
+- **Exit code 7** means that you may not do this, or that your claim has ended. If it has ended, stop work on the node, push nothing more and report that.
+- With `--json`, errors have a `code`: `not-allowed`, `no-claim`, `other-node`, `claim-ended`, `claim-elsewhere`, `claim-invalid`, `too-many-updates`.
+- Limits: 40 updates for each claim, 2,000 characters for a note, 500 for evidence.
+- Shells often start in another folder. Then change to your worktree in the same command.
+
+**Rules of a claim**
+
+- A claim counts only in its own worktree, and one worktree holds one claim. Its token lies in the private Git folder of that worktree and is never committed.
+- Time never frees a node. After 90 minutes without a renewal or a commit, `claim list` shows the claim as `suspect`.
+- `claim end` records the pull request in the plan. From then on the pull request protects the node. `sync --apply` records no pull request by itself while the node is claimed.
+- If the claim store cannot be used, every claim command stops with exit code 4. It never uses another place.
+
+### For the coordinating session
+
+On a live plan, only the coordinating session changes the graph and decides what is finished. It says so with `--as root`. That is a statement, not a password: it prevents mistakes, not intent. Do not pass it on to agents.
+
+1. `claim reconcile` once, when the claim store is new. It lists every sign of work under way and changes nothing. Then answer with `--held <IDs>` and `--free <IDs>`, or `--free rest`.
+2. `claim take <ID> --worktree <folder> [--holder <name>] [--branch <name>]` gives a node to a worktree. It refuses a node that cannot start yet.
+3. `claim takeover <ID> --note <why> --worktree <folder>` replaces a holder that is gone. Stop that agent first. It refuses while somebody worked in the old folder during the last 15 minutes, unless you add `--force`. The new holder needs another folder, and the new branch name has a number, so two agents never push to one branch.
+4. `set <ID> --pr <ref>` also ends the claim of a holder that is gone.
+5. `claim drop <ID> --note <why>` ends a claim without a new holder. It does not look at the node, so it also works when the node is done, merged into another or gone. Like a takeover, it refuses while somebody worked in that folder during the last 15 minutes, unless you add `--force`.
+6. `claim reset --note <why>` puts a damaged store aside, without deleting it. Then run `claim reconcile` again.
+
+A claim belongs to a folder, not to one agent. If you end a claim and give a node to the same folder again, an agent that still runs there goes on with the new claim. The tool cannot tell the two apart, so stop the old agent first or use a new worktree.
+
+`--branch-copy` allows an edit of a branch's own copy, for example for a trial. On a live plan every replaced value needs `--if-node`.
+
+### What this really prevents
+
+| Case | Claude Code | Codex | Other hosts |
+| ---- | ----------- | ----- | ----------- |
+| An agent confuses node IDs | prevented | prevented | prevented |
+| An agent runs a command of the coordinating session without the statement above | prevented | prevented | prevented |
+| An agent adds that statement, by itself or because of text it read | **not prevented by this tool**; needs a hook on the host | **not prevented** | **not prevented** |
+| An agent uses the claim of another agent's folder | not prevented | not prevented | not prevented |
+| An agent edits the plan files directly | not prevented by this tool; needs a hook on the host | not prevented | not prevented |
+| Text in a note misleads the next agent | not prevented; the note carries its author | not prevented | not prevented |
+| A program that ignores all rules | not prevented | not prevented | not prevented |
+
+The first two rows are the promise of this tool: it stops mistakes. The history shows the edits that went through the tool, and names `root` wherever the statement was used.
 
 ## Migrating a plan
 

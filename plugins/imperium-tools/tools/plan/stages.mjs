@@ -14,14 +14,19 @@ export function whyForeign(plan, node, repo, pull) {
   return isTrusted(pull) ? '' : 'it comes from a fork or from someone who may not push to the repository';
 }
 
-/** The one place that decides whether sync may record a pull request on a node by itself. */
-export const mayRecord = (node) => Object.hasOwn(RANK, node.status);
+/**
+ * The one place that decides whether sync may record a pull request on a node by itself. Not while somebody holds the node:
+ * agents open drafts early, and a recorded pull request would end the protection that the claim gives.
+ */
+export const mayRecord = (node, claims) => Object.hasOwn(RANK, node.status) && !claims.has(node.id);
 
 /** Words of a title that could be node IDs: split at anything an ID cannot hold, without punctuation at the ends. */
 const titleWords = (title) => title.split(/[^A-Za-z0-9._/#-]+/).map((w) => w.replace(/^[._/#-]+|[._/#-]+$/g, '')).filter(Boolean);
 
 /** An unrecorded pull request against the nodes of its repository: null, or { kind: match|suggestion|conflict, ... }. */
-function judge(pull, candidates, bySlug) {
+function judge(pull, candidates, bySlug, holders) {
+  const holder = holders.get(pull.head);
+  if (holder && candidates.has(holder)) return { kind: 'match', nodes: [holder], why: '' };
   const named = uniqSorted(titleWords(pull.title).filter((w) => candidates.has(w)));
   const branch = pull.head.startsWith('node/') ? (bySlug.get(pull.head.slice(5)) ?? []) : [];
   const all = uniqSorted([...named, ...branch]);
@@ -38,8 +43,10 @@ function judge(pull, candidates, bySlug) {
 /**
  * Match all known pull requests to nodes. Returns { byNode: Map<id, { recorded, matched, foreign, missing }>, findings }.
  * `recorded` and `matched` hold [{ ref, key, repo, pull }]; only `recorded` ones can ever help to unlock work.
+ * claims: Map<id, claim>; the exact branch of an active claim matches its node too.
  */
-export function matchPulls({ plan, nodes }, facts) {
+export function matchPulls({ plan, nodes }, facts, claims = new Map()) {
+  const holders = new Map([...claims.values()].map((c) => [c.branch, c.node]));
   const byNode = new Map([...nodes.keys()].map((id) => [id, { recorded: [], matched: [], foreign: [], missing: [] }]));
   const taken = new Set();
   for (const node of nodes.values()) {
@@ -62,7 +69,7 @@ export function matchPulls({ plan, nodes }, facts) {
     for (const pull of Object.values(pulls)) {
       const key = `${repo}#${pull.number}`;
       if (pull.state === 'CLOSED' || taken.has(key) || !isTrusted(pull)) continue;
-      const verdict = judge(pull, candidates, bySlug);
+      const verdict = judge(pull, candidates, bySlug, holders);
       if (!verdict) continue;
       const ref = `${name}#${pull.number}`;
       if (verdict.kind === 'match') byNode.get(verdict.nodes[0]).matched.push({ ref, key, repo, pull });
@@ -73,8 +80,8 @@ export function matchPulls({ plan, nodes }, facts) {
 }
 
 /** Facts with the owner of each known pull request, and the unrecorded matches of each node, written on them. */
-export function annotate({ plan, nodes }, facts) {
-  const matches = matchPulls({ plan, nodes }, facts);
+export function annotate({ plan, nodes }, facts, claims) {
+  const matches = matchPulls({ plan, nodes }, facts, claims);
   const owners = {};
   const unrecorded = {};
   for (const [id, m] of matches.byNode) {
