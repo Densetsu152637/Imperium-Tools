@@ -311,7 +311,9 @@ test('evidence is kept beside the check without ticking it, and accept shows it'
   const r = good(w.in(tree, 'update', '--evidence', '2=test "x" = green', '--if-node', node.nodeRevision, '--status', 'in review'));
   assert.equal(r.nodeRevision, w.node('A').nodeRevision);
   assert.deepEqual(w.node('A').acceptance[1], { text: 'item 2', done: false, origin: 'A', reported: { text: 'test "x" = green', by: 'agent-a', at: NOW } });
-  assert.equal(w.in(tree, 'update', '--evidence', '2=again', '--if-node', node.nodeRevision).code, 5);
+  const late = w.in(tree, 'update', '--evidence', '2=again', '--if-node', node.nodeRevision);
+  assert.equal(late.code, 5);
+  assert.match(late.stderr, /run claim renew again just before --evidence/);
   assert.match(run(['show', 'A', '--plan', w.plan], { env: w.env }).value, /\[ \] item 2 \(reported by agent-a: test "x" = green\)/);
 });
 
