@@ -181,6 +181,8 @@ test('a merge older than any that mattered before makes the next sync read furth
   const api = p.github.repo('acme/api').open(1).merge(1).open(2, { title: 'Undo', body: 'Reverts acme/api#1' }).merge(2);
   api.commits.get(api.mergeCommit(2)).message = 'Undo';
   for (let n = 3; n < 700; n += 1) api.open(n).edit(n, { state: 'CLOSED' });
+  must(p.go('set', 'API-7', '--pr', 'acme/api#700')); // only this newer merge matters at first
+  api.open(700).merge(700);
   must(p.go('sync'));
   must(p.go('set', 'DB-3', '--pr', 'acme/api#1'));
   confirm(p, 'acme/api#1');
