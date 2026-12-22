@@ -12,6 +12,9 @@ import { normalizeNode, renameNodeRepos, renamePlanRepos, validateNode, validate
 
 const LOCK_STALE_MS = 30000;
 const LOCK_WAIT_MS = 5000;
+const RENAME_WAIT_MS = 2000;
+// Windows refuses to replace a file while another process has it open (a reader, a virus scanner).
+const RENAME_BUSY = new Set(['EPERM', 'EACCES', 'EBUSY']);
 
 export const planPaths = (dir) => ({
   dir,
@@ -183,6 +186,20 @@ const REAL_IO = {
   mkdirSync: fs.mkdirSync,
 };
 
+/** Rename, repeating a refusal that another process's open handle causes, for at most RENAME_WAIT_MS. Then it throws. */
+function renameWhenFree(io, from, to) {
+  const deadline = Date.now() + RENAME_WAIT_MS;
+  for (;;) {
+    try {
+      io.renameSync(from, to);
+      return;
+    } catch (e) {
+      if (!RENAME_BUSY.has(e.code) || Date.now() >= deadline) throw e;
+      sleep(5 + Math.floor(Math.random() * 20));
+    }
+  }
+}
+
 /**
  * Apply file changes all or nothing. changes: [{ file, content }] where content is the new text, or null to delete.
  * Every new file is first written to a temp file next to it; only when all temps exist are they renamed into place
@@ -230,7 +247,7 @@ export function commitChanges(changes, io = REAL_IO) {
     });
     writes.forEach((c, i) => {
       const prev = before(c.file);
-      io.renameSync(temps[i], c.file);
+      renameWhenFree(io, temps[i], c.file);
       undo.push({ file: c.file, before: prev });
     });
     for (const c of deletes) {

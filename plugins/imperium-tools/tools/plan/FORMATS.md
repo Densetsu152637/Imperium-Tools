@@ -6,7 +6,7 @@ Two copies of the plan tool may work on one plan folder at the same time, for ex
 
 A change to the lock would let two copies write at once. It needs its own plan and an owner decision; a schema version bump does not cover it.
 
-- **Name:** `.plan.lock` in the plan folder. Every command that reads or writes a plan, `render` and `view` included, holds it.
+- **Name:** `.plan.lock` in the plan folder. Every command that **writes** a plan holds it. A command that only reads may hold it, or may read without it if it proves that no plan file changed and no lock existed from start to end.
 - **Creation:** exclusive (`wx`). An existing lock means busy.
 - **Content:** one line, `<process id>-<random lower-case letters and digits>`, ended by LF. Only the holder whose line is still there removes it.
 - **Recovery:** a lock is removed only when its modification time is more than 30 seconds old **and** its process no longer runs. A lock with no readable owner is removed once it is that old. A live owner keeps it for any length of time.
