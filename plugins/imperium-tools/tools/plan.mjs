@@ -12,7 +12,7 @@
 //   merge <A> <B>... --as <A>                 union the nodes into one (pending nodes only; refuses cycles and security mixes)
 //   split <ID> --part <NEW>=<n,n> [--part-title <NEW>=<title>]...
 //   move-to-issue <ID> <owner/repo#N>         the node becomes an issue; dependents get a note
-//   sync [--repo r] [--apply]       compare the plan with GitHub; writes only with --apply
+//   sync [--repo r] [--apply] [--overlaps]   compare the plan with GitHub; writes only with --apply
 //   sync --accept-history <owner/repo> <branch>          accept a gap in the history of a base
 //   complete <ID> --prs <ref,...> | --revert-cleared <ref or sha> --note <why>   confirm the node's pull requests
 //   accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes|no [--reason <why>]   judge the merged work
@@ -47,12 +47,12 @@ import { checkTarget } from './plan/view/target.mjs';
 import { VERSION } from './plan/version.mjs';
 
 const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|sync|complete|accept|gate|repo|revision|show|list|ready|oversplit|check|render|view|import-md --plan <dir> [--json] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
-const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply']);
+const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps']);
 const VALUE_FLAGS = new Set(['if-revision', 'plan', 'title', 'group', 'kind', 'size', 'status', 'repo', 'path', 'depends', 'accept', 'notes', 'note', 'reason', 'pr', 'issue', 'check', 'uncheck', 'as', 'part', 'part-title', 'out', 'node', 'source-ref', 'alias-map', 'made-at', 'made-from', 'accept-history', 'prs', 'revert-cleared', 'met', 'unmet', 'title-covered']);
 
 /** Flags that only some commands know; anywhere else they are a usage error, so a slip is not silently ignored. */
 const FLAG_COMMANDS = {
-  holds: ['list', 'ready'], force: ['view', 'set'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync'], 'accept-history': ['sync'],
+  holds: ['list', 'ready'], force: ['view', 'set'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync'], overlaps: ['sync'], 'accept-history': ['sync'],
   prs: ['complete'], 'revert-cleared': ['complete'], met: ['accept'], unmet: ['accept'], 'title-covered': ['accept'],
 };
 

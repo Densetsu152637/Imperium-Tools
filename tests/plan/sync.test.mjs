@@ -295,9 +295,44 @@ test('openPullFiles gives files, node and security for each open pull request ex
   p.github.repo('acme/api').branch('release/1').open(1, { title: 'SEC-1', head: 'node/sec-1', files: ['a', 'both'] }).open(2, { files: ['b'] })
     .open(3, { title: 'DB-3', head: 'node/db-3', files: ['both'], changedFiles: 4000 }).open(4, { head: 'release/1', title: 'train' });
   const out = p.json('sync');
-  assert.deepEqual(out.attention.map((a) => [a.kind, a.nodes, a.files]), [['escaped', ['SEC-1', 'DB-3'], ['both']]]);
+  assert.deepEqual([out.attention, out.overlaps.groups], [[], [{ repo: 'acme/api', group: 'both', pairs: 1 }]]);
   const facts = { repos: { 'acme/api': JSON.parse(fs.readFileSync(path.join(p.env.IMPERIUM_PLAN_CACHE_DIR, 'acme--api.json'), 'utf8')) }, owners: { 'acme/api#1': { nodes: ['SEC-1'], security: true } } };
   assert.deepEqual(openPullFiles(facts, 'acme/api').map((x) => [x.number, x.files, x.wholeRepo, x.node, x.security]), [[1, ['a', 'both'], false, 'SEC-1', true], [2, ['b'], false, null, false], [3, ['both'], true, null, false]]);
+});
+
+test('overlaps are counted per top folder, without hot paths; the pairs are listed only with --overlaps', (t) => {
+  const policy = { schema: 1, bases: { 'acme/api': ['main'] }, hot: [{ repo: 'acme/api', path: 'docs' }] };
+  const p = makePlan(t, ['A-1', 'A-2', 'A-3'].map((id) => add(id)), { policy });
+  const api = p.github.repo('acme/api');
+  [['src/x', 'src/y', 'lib/z', 'docs/a'], ['src/x', 'src/y', 'docs/a'], ['src/x', 'lib/z', 'docs/a']].forEach((files, i) => api.open(i + 1, { title: `A-${i + 1}`, head: `node/a-${i + 1}`, files }));
+  const short = must(p.go('sync'));
+  assert.match(short, /OVERLAP +3 pair\(s\) .* under src of acme\/api\nOVERLAP +1 pair\(s\) .* under lib of acme\/api/);
+  assert.doesNotMatch(short, /PAIR|docs/);
+  assert.equal(p.json('sync').overlaps.pairs, undefined);
+  assert.equal(must(p.go('sync', '--overlaps')).match(/^PAIR /gm).length, 3);
+  assert.deepEqual(p.json('sync', '--overlaps').overlaps.pairs[0], { repo: 'acme/api', refs: ['acme/api#1', 'acme/api#2'], nodes: ['A-1', 'A-2'], files: ['src/x', 'src/y'] });
+});
+
+test('sync, complete and accept refuse while .plan.txn.json exists, and change nothing', (t) => {
+  const p = threeStages(t);
+  must(p.go('sync', '--apply'));
+  const file = path.join(p.dir, '.plan.txn.json');
+  fs.writeFileSync(file, '{}');
+  const before = snapshot(p.tmp);
+  p.github.calls.length = 0;
+  for (const args of [['sync'], ['sync', '--apply'], ['sync', '--accept-history', 'acme/api', 'main'], ['complete', 'DB-5', '--prs', 'acme/api#5'], ['accept', 'DB-5', '--title-covered', 'yes']]) {
+    refused(p.go(...args), /\.plan\.txn\.json/);
+  }
+  assert.deepEqual([snapshot(p.tmp), p.github.calls], [before, []]);
+});
+
+test('sync --apply writes nothing when .plan.txn.json appears while GitHub answers', (t) => {
+  const p = threeStages(t);
+  const file = path.join(p.dir, '.plan.txn.json');
+  const before = snapshot(p.dir);
+  refused(p.goWith(meanwhile(p, () => fs.writeFileSync(file, '{}')), 'sync', '--apply'), /\.plan\.txn\.json/);
+  fs.unlinkSync(file);
+  assert.deepEqual(snapshot(p.dir), before);
 });
 
 test('a damaged cache file is read as missing', (t) => {

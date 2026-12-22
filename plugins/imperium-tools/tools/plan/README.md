@@ -36,7 +36,7 @@ Every command takes `--plan <dir>`. An edit either changes the plan or changes n
 | `init --title <t>` | Start a plan in the folder. |
 | `add <ID> --title <t> [--group g --kind k --size s --status s --depends A,B --repo r --path p --accept text --security --reason r --notes n]` | Add a node. `--repo`, `--path` and `--accept` repeat. A new group is created on first use. |
 | `set <ID> <field> <value>... [--pr o/r#N --issue o/r#N --accept text --check n --uncheck n --note text]` | Set `title`, `group`, `kind`, `status`, `size`, `security`, `security-reason`, `blocked-reason`, `notes`, `repos` or `paths`; link a PR or issue; add, tick or untick acceptance items (numbered from 1); append a note. `in-progress` and `in progress` both work. A node with unticked checks becomes `done` only with `--force --note <why>`; the normal way is `accept`. |
-| `sync [--repo r]` | Compare the plan with GitHub and print what would change. See [following work on GitHub](#following-work-on-github). |
+| `sync [--repo r] [--overlaps]` | Compare the plan with GitHub and print what would change. See [following work on GitHub](#following-work-on-github). |
 | `sync --apply [--if-revision <revision>]` | The same, then write the printed `RECORD` and `MOVE` lines. |
 | `sync --accept-history <owner/repo> <branch>` | Accept a gap in a branch's history after you have looked for reverts. |
 | `complete <ID> --prs <owner/repo#N,...>` | Confirm that these are all pull requests of the node. |
@@ -76,7 +76,8 @@ GitHub shows what was merged. Only you decide what that means for the plan. So f
 | `MERGED` | Merged work that dependents cannot use yet, with the reason. |
 | `ACCEPT` | Merged and confirmed work that waits for `accept`. |
 | `SUGGEST`, `CONFLICT` | A pull request that may belong to a node. Only you can record it, with `set <ID> --pr`. |
-| `ATTENTION` | Suspected reverts, recorded pull requests that cannot count, gaps in a branch's history, and open pull requests of two nodes that change the same file. |
+| `ATTENTION` | Suspected reverts, recorded pull requests that cannot count, and gaps in a branch's history. |
+| `OVERLAP` | For each top folder, how many pairs of open pull requests of different nodes change the same file. `--overlaps` lists the pairs as `PAIR` lines. |
 
 **When a pull request matches a node.** Its repository is one of the node's repositories, it does not come from a fork, its author is an owner, member or collaborator, and both its title and its branch `node/<id-slug>` name that one node. A title or a branch alone is only a suggestion.
 

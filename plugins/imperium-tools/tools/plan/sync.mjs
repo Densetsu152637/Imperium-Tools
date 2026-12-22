@@ -14,6 +14,8 @@ import { nodeFile, planPaths, planRevision, stringify } from './store.mjs';
 import { age, clean } from './text.mjs';
 import { deliveryOf, openReverts, setProblem, startable, usable } from './usable.mjs';
 
+/** The group of a pair whose shared files are unknown, because one side changes more files than GitHub lists. */
+const UNLISTED = '(more files than GitHub lists)';
 const last = (f, k) => f[k]?.at(-1);
 const csv = (list = []) => list.flatMap((v) => v.split(',')).map((x) => x.trim()).filter(Boolean);
 
@@ -70,19 +72,32 @@ function refreshAll(ctx, state, { policy, facts, repos }, only) {
   });
 }
 
-/** Pairs of open pull requests of different nodes that change the same file outside the hot paths. */
-function escapes(facts, policy, repo) {
+/** Pairs of open pull requests of different nodes that change the same file outside the hot paths: [{ repo, refs, nodes, files }]. */
+function overlapsIn(facts, policy, repo) {
   const isHot = (file) => policy.hot.some((h) => h.repo === repo && (file === h.path || file.startsWith(`${h.path.replace(/\/+$/, '')}/`)));
   const pulls = openPullFiles(facts, repo).filter((p) => p.node).map((p) => ({ ...p, files: new Set(p.files.filter((f) => !isHot(f))) }));
   return pulls.flatMap((a, i) => pulls.slice(i + 1).flatMap((b) => {
     const files = [...a.files].filter((f) => b.files.has(f)).sort();
     if (a.nodes.some((id) => b.nodes.includes(id)) || (!files.length && !a.wholeRepo && !b.wholeRepo)) return [];
-    return [{ kind: 'escaped', nodes: [a.node, b.node], text: `${a.ref} and ${b.ref} both change ${files.length ? `${files.slice(0, 3).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''}` : 'more files than GitHub lists'}`, files }];
+    return [{ repo: facts.repos[repo].name, refs: [a.ref, b.ref], nodes: [a.node, b.node], files }];
   }));
 }
 
+/** How many of those pairs meet in each top folder (or file) of a repository, most first. A pair counts once per group. */
+function overlapGroups(pairs) {
+  const counts = new Map();
+  for (const { repo, files } of pairs) {
+    for (const group of new Set(files.length ? files.map((f) => f.split('/')[0]) : [UNLISTED])) {
+      const key = JSON.stringify([repo, group]);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  return [...counts].map(([key, n]) => ({ repo: JSON.parse(key)[0], group: JSON.parse(key)[1], pairs: n }))
+    .sort((a, b) => b.pairs - a.pairs || idCompare(a.repo, b.repo) || idCompare(a.group, b.group));
+}
+
 /** Everything root should look at that changes nothing by itself: [{ kind, nodes, text }]. */
-function attentionFor({ plan, nodes }, facts, policy, matches) {
+function attentionFor({ plan, nodes }, facts, matches) {
   const perNode = [...nodes.values()].flatMap((n) => {
     const m = matches.byNode.get(n.id);
     const late = n.status === 'done' && deliveryOf(plan, n.id).prs ? setProblem(plan, n, facts) : '';
@@ -93,10 +108,7 @@ function attentionFor({ plan, nodes }, facts, policy, matches) {
       ...(n.status === 'done' && m.matched.length ? [{ kind: 'late-pr', nodes: [n.id], text: `${m.matched.map((x) => x.ref).join(', ')} matches this finished node but is not recorded` }] : late ? [{ kind: 'late-pr', nodes: [n.id], text: late }] : []),
     ];
   });
-  const perRepo = Object.entries(facts.repos).flatMap(([key, repo]) => [
-    ...Object.entries(repo.bases).filter(([, b]) => !b.complete).map(([branch, b]) => ({ kind: 'history-incomplete', nodes: [], text: `${branch} of ${repo.name}: ${b.reason}; look for reverts, then run sync --accept-history ${repo.name} ${branch}` })),
-    ...escapes(facts, policy, key),
-  ]);
+  const perRepo = Object.values(facts.repos).flatMap((repo) => Object.entries(repo.bases).filter(([, b]) => !b.complete).map(([branch, b]) => ({ kind: 'history-incomplete', nodes: [], text: `${branch} of ${repo.name}: ${b.reason}; look for reverts, then run sync --accept-history ${repo.name} ${branch}` })));
   return [...perNode, ...perRepo];
 }
 
@@ -115,7 +127,7 @@ function compare(state, { facts, policy, matches }, fresh) {
       merged: m.recorded.length > 0 && m.recorded.every((x) => x.pull.state !== 'OPEN') && m.recorded.some((x) => x.pull.state === 'MERGED'),
     };
   });
-  return { stages, findings: matches.findings, attention: attentionFor(state, facts, policy, matches) };
+  return { stages, findings: matches.findings, attention: attentionFor(state, facts, matches), overlaps: Object.keys(facts.repos).flatMap((repo) => overlapsIn(facts, policy, repo)) };
 }
 
 const hasProposal = (s) => s.next !== null || s.record.length > 0;
@@ -155,9 +167,10 @@ function applyProposals(ctx, read, proposals, fresh) {
 
 const line = (label, id, text) => `${label.padEnd(9)} ${id ? `${id}  ` : ''}${clean(text, 400)}`;
 
-function report(ctx, { repos, unresolved, stages, findings, attention, applied, skipped, files, revision }) {
+function report(ctx, { repos, unresolved, stages, findings, attention, overlaps, listOverlaps, applied, skipped, files, revision }) {
   const left = new Set(skipped.map((s) => s.id));
   const proposals = stages.filter((s) => hasProposal(s) && !left.has(s.id));
+  const groups = overlapGroups(overlaps);
   const waiting = stages.filter((s) => s.merged && s.status !== 'done' && s.code);
   const lines = [
     ...repos.map((r) => line(r.ok ? 'READ' : 'FAILED', '', r.ok ? r.name : `${r.name}: ${r.error}; ${r.fetchedAt ? `keeping facts from ${age(r.fetchedAt, ctx.now)}` : 'nothing is known about it'}`)),
@@ -171,6 +184,9 @@ function report(ctx, { repos, unresolved, stages, findings, attention, applied, 
     ...stages.filter((s) => s.stage === 'merged').map((s) => line('ACCEPT', s.id, `${s.prs.join(', ')} merged and confirmed; judge its checks with accept`)),
     ...findings.map((f) => line(f.kind === 'conflict' ? 'CONFLICT' : 'SUGGEST', f.nodes.join(', '), `${f.ref}: ${f.why}; title (data): "${clean(f.title)}"`)),
     ...attention.map((a) => line('ATTENTION', a.nodes.join(', '), `${a.kind}: ${a.text}`)),
+    ...groups.map((g) => line('OVERLAP', '', `${g.pairs} pair(s) of open pull requests change the same files under ${g.group} of ${g.repo}`)),
+    ...(listOverlaps ? overlaps.map((o) => line('PAIR', o.nodes.join(', '), `${o.refs.join(' and ')}: ${o.files.slice(0, 3).join(', ') || UNLISTED}${o.files.length > 3 ? ` and ${o.files.length - 3} more` : ''}`))
+      : groups.length ? ['          sync --overlaps lists the pairs'] : []),
   ];
   const nothing = applied ? 'nothing to write; no plan file was changed' : 'nothing to write';
   const end = proposals.length === 0 ? nothing
@@ -178,7 +194,7 @@ function report(ctx, { repos, unresolved, stages, findings, attention, applied, 
       : `dry run: no plan file was changed. To write these ${proposals.length} node(s): sync --apply (to insist on exactly this plan, add --if-revision ${revision})`;
   return {
     text: [...lines, end].join('\n'), code: repos.every((r) => r.ok) ? 0 : 1,
-    data: { applied: applied && proposals.length > 0, revision, files, skipped, repositories: repos.map(({ key: _key, ...r }) => r), unresolved, stages: stages.filter((s) => s.stage !== 'open' || s.prs.length).map(({ merged: _merged, ...s }) => s), findings: findings.map((f) => ({ ...f, title: clean(f.title) })), attention },
+    data: { applied: applied && proposals.length > 0, revision, files, skipped, repositories: repos.map(({ key: _key, ...r }) => r), unresolved, stages: stages.filter((s) => s.stage !== 'open' || s.prs.length).map(({ merged: _merged, ...s }) => s), findings: findings.map((f) => ({ ...f, title: clean(f.title) })), attention, overlaps: { groups, ...(listOverlaps ? { pairs: overlaps } : {}) } },
   };
 }
 
@@ -213,7 +229,7 @@ export function syncCommand(ctx, pos, f) {
   const fresh = new Set(repos.filter((r) => r.ok).map((r) => r.key));
   const result = compare(state, now.value, fresh);
   const proposals = result.stages.filter(hasProposal);
-  const base = { ...result, repos, unresolved: now.value.repos.unresolved, applied: f.apply === true, skipped: [], files: [], revision: planRevision(state) };
+  const base = { ...result, repos, unresolved: now.value.repos.unresolved, listOverlaps: f.overlaps === true, applied: f.apply === true, skipped: [], files: [], revision: planRevision(state) };
   if (!f.apply || proposals.length === 0) return ok(report(ctx, base));
   const saved = applyProposals(ctx, state, proposals, fresh);
   if (!saved.ok) return saved;
