@@ -9,6 +9,7 @@ import { logRevision } from './ops.mjs';
 import { isListed, readPolicy } from './policy.mjs';
 import { canonicalRepo, githubRepo, nodeRepoKeys, parseRef, repoKey } from './repos.mjs';
 import { err, idCompare, ok, uniqSorted, usageErr } from './result.mjs';
+import { needsNode } from './revision.mjs';
 import { editing, reading } from './snapshot.mjs';
 import { annotate, mayRecord, nextStatus, stageOf } from './stages.mjs';
 import { nodeFile, planPaths, planRevision, stringify } from './store.mjs';
@@ -220,7 +221,7 @@ function applyProposals(ctx, read, proposals, fresh) {
 
 const line = (label, id, text) => `${label.padEnd(9)} ${id ? `${id}  ` : ''}${clean(text, 400)}`;
 
-function report(ctx, { repos, unresolved, stages, findings, attention, overlaps, uncounted, listOverlaps, applied, skipped, files, revision }) {
+function report(ctx, { repos, unresolved, stages, findings, attention, overlaps, uncounted, listOverlaps, applied, skipped, files, nodeRevisions = {}, revision }) {
   const left = new Set(skipped.map((s) => s.id));
   const proposals = stages.filter((s) => hasProposal(s) && !left.has(s.id));
   const groups = overlapGroups(overlaps);
@@ -247,7 +248,7 @@ function report(ctx, { repos, unresolved, stages, findings, attention, overlaps,
       : `dry run: no plan file was changed. To write these ${proposals.length} node(s): sync --apply (to insist on exactly this plan, add --if-revision ${revision})`;
   return {
     text: [...lines, end, ...uncountedLines(uncounted)].join('\n'), code: repos.every((r) => r.ok) ? 0 : 1,
-    data: { applied: applied && proposals.length > 0, revision, files, skipped, repositories: repos.map(({ key: _key, ...r }) => r), unresolved, uncounted, stages: stages.filter((s) => s.stage !== 'open' || s.prs.length).map(({ merged: _merged, ...s }) => s), findings: findings.map((f) => ({ ...f, title: clean(f.title) })), attention, overlaps: { groups, ...(listOverlaps ? { pairs: overlaps } : {}) } },
+    data: { applied: applied && proposals.length > 0, revision, files, nodeRevisions, skipped, repositories: repos.map(({ key: _key, ...r }) => r), unresolved, uncounted, stages: stages.filter((s) => s.stage !== 'open' || s.prs.length).map(({ merged: _merged, ...s }) => s), findings: findings.map((f) => ({ ...f, title: clean(f.title) })), attention, overlaps: { groups, ...(listOverlaps ? { pairs: overlaps } : {}) } },
   };
 }
 
@@ -289,7 +290,7 @@ export function syncCommand(ctx, pos, f) {
   const saved = applyProposals(ctx, state, proposals, fresh);
   if (!saved.ok) return saved;
   const after = reading({ ...ctx, expected: undefined }, (s) => ok(planRevision(s)));
-  return ok(report(ctx, { ...base, skipped: saved.value.skipped, files: saved.value.files, revision: after.ok ? after.value : 'unknown (run revision)' }));
+  return ok(report(ctx, { ...base, skipped: saved.value.skipped, files: saved.value.files, nodeRevisions: saved.value.nodeRevisions, revision: after.ok ? after.value : 'unknown (run revision)' }));
 }
 
 /** An edit that is judged with cached facts, and says how old they are. */
@@ -317,6 +318,10 @@ export function acceptCommand(ctx, pos, f) {
   const covered = last(f, 'title-covered');
   if (!['yes', 'no'].includes(covered)) return usageErr('accept needs --title-covered yes|no');
   const input = { met: csv(f.met), unmet: f.unmet ?? [], covered: covered === 'yes', reason: last(f, 'reason') };
+  if (f.met || f.unmet) {
+    const allowed = needsNode(ctx.guards, pos[1], 'judging a check by its number');
+    if (!allowed.ok) return allowed;
+  }
   return judged(ctx, pos[1], (s, k) => accept(s, pos[1], input, k.facts, k.policy, ctx.now));
 }
 

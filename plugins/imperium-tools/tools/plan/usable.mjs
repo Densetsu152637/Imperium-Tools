@@ -2,7 +2,7 @@
 // in the plan (`delivery` in plan.json, or the status `done`) and what GitHub shows. A title, a branch name or a merge
 // alone never makes work usable.
 import { byPreference, isListed } from './policy.mjs';
-import { nodeRepoKeys, parseRef } from './repos.mjs';
+import { nodeRepoKeys, parseRef, repoKey } from './repos.mjs';
 import { idCompare } from './result.mjs';
 import { revertsOf } from './reverts.mjs';
 import { isContained } from './facts.mjs';
@@ -25,7 +25,7 @@ export const livePulls = (plan, node, facts) => recordedPulls(plan, node, facts)
 export function openReverts(plan, node, facts) {
   const cleared = new Set((deliveryOf(plan, node.id).reverts ?? []).map((r) => r.by.toLowerCase()));
   return recordedPulls(plan, node, facts).filter((p) => p.pull)
-    .flatMap(({ ref, repo, pull }) => revertsOf(facts.repos[repo], pull).map((r) => ({ ref, ...r })))
+    .flatMap(({ ref, repo, pull }) => revertsOf(facts.repos[repo], pull, (name) => repoKey(plan, name) === repo).map((r) => ({ ref, ...r })))
     .filter((r) => !cleared.has(r.by.toLowerCase()) && !cleared.has(r.sha));
 }
 

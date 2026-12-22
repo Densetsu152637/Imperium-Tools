@@ -33,6 +33,8 @@ export function makePlan(t, steps, { policy = { schema: 1, bases: { 'acme/api': 
     options: {},
     dir, env, github, go, goWith, json, tmp,
     node: (id) => json('show', id),
+    /** The present revision of a node, for --if-node. */
+    rev: (id) => json('show', id).nodeRevision,
     doc: () => JSON.parse(fs.readFileSync(path.join(dir, 'plan.json'), 'utf8')),
     writeDoc: (doc) => fs.writeFileSync(path.join(dir, 'plan.json'), JSON.stringify(doc)),
     /** Write a node file directly, for plans too large to build with commands. */

@@ -59,7 +59,8 @@ test('each reads the plan the other wrote, after the other edited it too', (t) =
     const dir = seed(t, writer);
     call(editor, dir, 'set', 'A', 'status', 'done');
     for (const args of [['ready', '--json'], ['list', '--json'], ['show', 'B', '--json'], ['check', '--json'], ['revision']]) {
-      assert.equal(call(OLD, dir, ...args), call(NEW, dir, ...args), args.join(' '));
+      // The present tool adds the revision of each node; the rest is the same, byte for byte.
+      assert.equal(call(OLD, dir, ...args), call(NEW, dir, ...args).replace(/"nodeRevision":"[0-9a-f]{16}",/g, ''), args.join(' '));
     }
   }
 });

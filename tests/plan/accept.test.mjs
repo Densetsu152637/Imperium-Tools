@@ -21,7 +21,7 @@ test('1.16 accept fails for a set that is not confirmed or not merged, and chang
   for (const [options, message] of [[{ confirm: false }, /pr-set/], [{ merge: false }, /dep-open/]]) {
     const p = merged(t, options);
     const before = snapshot(p.dir);
-    refused(p.go('accept', 'DB-3', '--met', '1,2', '--title-covered', 'yes'), message);
+    refused(p.go('accept', 'DB-3', '--if-node', p.rev('DB-3'), '--met', '1,2', '--title-covered', 'yes'), message);
     assert.deepEqual(snapshot(p.dir), before);
   }
   const unsynced = makePlan(t, [add('DB-3'), ['set', 'DB-3', '--pr', 'acme/api#1'], ['complete', 'DB-3', '--prs', 'acme/api#1']]);
@@ -31,10 +31,10 @@ test('1.16 accept fails for a set that is not confirmed or not merged, and chang
 test('1.16 accept sets done only with every check met and the title covered', (t) => {
   const p = merged(t);
   const evidence = `acme/api#1@${p.api.mergeCommit(1)}`;
-  must(p.go('accept', 'DB-3', '--met', '1', '--title-covered', 'yes'));
+  must(p.go('accept', 'DB-3', '--if-node', p.rev('DB-3'), '--met', '1', '--title-covered', 'yes'));
   assert.deepEqual(checks(p), [[true, evidence, null], [false, null, null]]);
   assert.notEqual(p.node('DB-3').status, 'done');
-  must(p.go('accept', 'DB-3', '--met', '2', '--title-covered', 'no', '--reason', 'views are missing'));
+  must(p.go('accept', 'DB-3', '--if-node', p.rev('DB-3'), '--met', '2', '--title-covered', 'no', '--reason', 'views are missing'));
   assert.notEqual(p.node('DB-3').status, 'done');
   assert.equal(p.doc().delivery['DB-3'].titleUncovered, 'views are missing');
   assert.deepEqual(p.ready(), []);
@@ -48,19 +48,19 @@ test('1.16 accept sets done only with every check met and the title covered', (t
 test('an unmet check blocks the dependents and is shown with its reason until it is met', (t) => {
   const p = merged(t);
   assert.deepEqual(p.ready(), ['API-7']);
-  must(p.go('accept', 'DB-3', '--met', '1', '--unmet', '2=no index, on "lookup" = slow', '--title-covered', 'yes'));
+  must(p.go('accept', 'DB-3', '--if-node', p.rev('DB-3'), '--met', '1', '--unmet', '2=no index, on "lookup" = slow', '--title-covered', 'yes'));
   assert.deepEqual(checks(p)[1], [false, null, 'no index, on "lookup" = slow']);
   assert.deepEqual(p.ready(), []);
   assert.match(must(p.go('sync')), /check 2 is recorded as unmet \[dep-unmet\]/);
   assert.match(must(p.go('show', 'DB-3')), /unmet: no index/);
-  must(p.go('accept', 'DB-3', '--met', '2', '--title-covered', 'yes'));
+  must(p.go('accept', 'DB-3', '--if-node', p.rev('DB-3'), '--met', '2', '--title-covered', 'yes'));
   assert.equal(p.node('DB-3').status, 'done');
 });
 
 test('accept refuses an unclear verdict', (t) => {
   const p = merged(t);
   const before = snapshot(p.dir);
-  const says = (...args) => p.go('accept', 'DB-3', ...args);
+  const says = (...args) => p.go('accept', 'DB-3', '--if-node', p.rev('DB-3'), ...args);
   refused(says('--met', '1,2'), /--title-covered yes\|no/);
   refused(says('--met', '1,2', '--title-covered', 'maybe'), /--title-covered yes\|no/);
   refused(says('--title-covered', 'no'), /needs --reason/);
@@ -76,13 +76,13 @@ test('accept refuses work with a suspected revert', (t) => {
   const p = merged(t);
   p.api.push('main', `This reverts commit ${p.api.mergeCommit(1)}.`);
   must(p.go('sync'));
-  refused(p.go('accept', 'DB-3', '--met', '1,2', '--title-covered', 'yes'), /revert-suspected/);
+  refused(p.go('accept', 'DB-3', '--if-node', p.rev('DB-3'), '--met', '1,2', '--title-covered', 'yes'), /revert-suspected/);
 });
 
 test('1.17 set status done with an unticked check needs --force and a note', (t) => {
   const p = makePlan(t, [add('DB-3', '--accept', 'tables', '--accept', 'index'), add('DB-4')]);
   const before = snapshot(p.dir);
-  for (const extra of [[], ['--force'], ['--note', 'why'], ['--force', '--note', ' '], ['--check', '1']]) refused(p.go('set', 'DB-3', 'status', 'done', ...extra), /unticked checks/);
+  for (const extra of [[], ['--force'], ['--note', 'why'], ['--force', '--note', ' '], ['--check', '1', '--if-node', p.rev('DB-3')]]) refused(p.go('set', 'DB-3', 'status', 'done', ...extra), /unticked checks/);
   assert.deepEqual(snapshot(p.dir), before);
   must(p.go('set', 'DB-3', 'status', 'done', '--force', '--note', 'the owner dropped both'));
   assert.equal(p.node('DB-3').status, 'done');
@@ -91,7 +91,7 @@ test('1.17 set status done with an unticked check needs --force and a note', (t)
 
 test('1.18 the previous release accepts the new keys and keeps them through its own edit', (t) => {
   const p = merged(t);
-  must(p.go('accept', 'DB-3', '--met', '1', '--unmet', '2=slow', '--title-covered', 'no', '--reason', 'views'));
+  must(p.go('accept', 'DB-3', '--if-node', p.rev('DB-3'), '--met', '1', '--unmet', '2=slow', '--title-covered', 'no', '--reason', 'views'));
   const old = (...args) => {
     const r = spawnSync(process.execPath, [path.join(REPO_ROOT, 'tests', 'compat', 'previous', 'plan.mjs'), ...args, '--plan', p.dir], { encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
@@ -108,8 +108,8 @@ test('1.18 the previous release accepts the new keys and keeps them through its 
 
 test('a tick by hand lifts an unmet mark, and an untick drops the evidence', (t) => {
   const p = merged(t);
-  must(p.go('accept', 'DB-3', '--met', '1', '--unmet', '2=slow', '--title-covered', 'yes'));
-  must(p.go('set', 'DB-3', '--check', '2', '--uncheck', '1'));
+  must(p.go('accept', 'DB-3', '--if-node', p.rev('DB-3'), '--met', '1', '--unmet', '2=slow', '--title-covered', 'yes'));
+  must(p.go('set', 'DB-3', '--if-node', p.rev('DB-3'), '--check', '2', '--uncheck', '1'));
   assert.deepEqual(checks(p), [[false, null, null], [true, null, null]]);
 });
 

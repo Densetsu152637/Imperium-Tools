@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "files": [
+    {
+      "path": "nodes/a.json",
+      "temp": "nodes/a.json.4711.0.tmp",
+      "before": "c8518d7e574626e44644fb5dd1348aec70ed95b22336992a981336f5a0c69be3",
+      "after": "77981ea7ac834d42c8597b6879cf9e934679a54e817b2cd2ef461160026d7714"
+    },
+    {
+      "path": "plan.json",
+      "temp": "plan.json.4711.1.tmp",
+      "before": null,
+      "after": "7c2282645b269d84bbec08dea8e3f6141306707bfa654bc6f14c91ba011b17e5"
+    },
+    {
+      "path": "nodes/b.json",
+      "temp": null,
+      "before": "4a817ab691a5a179b5becbaa44b5f7046ab58a8d6e2daba2737392c767591d80",
+      "after": null
+    }
+  ]
+}

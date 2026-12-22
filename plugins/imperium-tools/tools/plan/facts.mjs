@@ -8,7 +8,7 @@ import { attempt, err, ok } from './result.mjs';
 import { revertClaims } from './reverts.mjs';
 import { commitChanges } from './store.mjs';
 
-const FORMAT = 2;
+const FORMAT = 3;
 /** How far back a base's history is read, in commits. */
 export const MAX_HISTORY = 2000;
 /** Pull requests read the first time, even when no merge asks for them, and the most that are ever read back. */

@@ -84,12 +84,12 @@ describe('init, add, set, show and list', () => {
 
   test('set changes fields, links, acceptance and notes; bad input changes nothing', () => {
     const dir = seed([add('A', '--accept', 'one', '--accept', 'two')]);
-    must(go(dir, 'set', 'A', 'status', 'in-progress', 'size', 'few-medium', '--pr', 'o/r#4', '--issue', 'o/r#9', '--check', '2', '--note', 'n1'));
+    must(go(dir, 'set', 'A', 'status', 'in-progress', 'size', 'few-medium', '--pr', 'o/r#4', '--issue', 'o/r#9', '--check', '2', '--if-node', node(dir, 'A').nodeRevision, '--note', 'n1'));
     must(go(dir, 'set', 'A', 'status', 'blocked', 'blocked-reason', 'waiting', '--note', 'n2'));
     let n = node(dir, 'A');
     assert.deepEqual([n.status, n.size, n.prs, n.issues, n.blockedReason, n.notes], ['blocked', 'few-medium', ['o/r#4'], ['o/r#9'], 'waiting', 'n1\nn2']);
     assert.deepEqual(n.acceptance.map((a) => a.done), [false, true]);
-    must(go(dir, 'set', 'A', 'status', 'done', '--uncheck', '2', '--force', '--note', 'n3'));
+    must(go(dir, 'set', 'A', 'status', 'done', '--uncheck', '2', '--if-node', node(dir, 'A').nodeRevision, '--force', '--note', 'n3'));
     n = node(dir, 'A');
     assert.equal(n.blockedReason, '');
     assert.deepEqual(n.acceptance.map((a) => a.done), [false, false]);
@@ -98,7 +98,7 @@ describe('init, add, set, show and list', () => {
     refused(go(dir, 'set', 'A', 'colour', 'red'), /cannot set colour/);
     refused(go(dir, 'set', 'A', 'security', 'true'), /securityReason/);
     refused(go(dir, 'set', 'A', '--pr', 'not-a-ref'), /pull request reference/);
-    refused(go(dir, 'set', 'A', '--check', '9'), /no acceptance item/);
+    refused(go(dir, 'set', 'A', '--check', '9', '--if-node', node(dir, 'A').nodeRevision), /no acceptance item/);
     refused(go(dir, 'set', 'NOPE', 'status', 'done'), /no node/);
     assert.deepEqual(snapshot(dir), before);
   });
