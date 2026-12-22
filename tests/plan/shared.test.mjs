@@ -7,6 +7,7 @@ import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { run } from '../../plugins/imperium-tools/tools/plan.mjs';
+import { loadSnapshot, reading } from '../../plugins/imperium-tools/tools/plan/snapshot.mjs';
 import { cli, cliSync, deadLock, good, items, LONG, NEW, OLD, plant } from './shared-helpers.mjs';
 import { add, makePlan, must } from './sync-helpers.mjs';
 
@@ -143,6 +144,36 @@ step(0);`);
 }
 test('S1.5 a reader never sees half of a change, with this version as the writer', (t) => readBesideSplits(t, NEW));
 test('S1.5 a reader never sees half of a change, with the previous release as the writer', (t) => readBesideSplits(t, OLD));
+
+/** Read through `reading` with a load that lets something happen in the middle of its first call. Returns the loads. */
+function readWhile(dir, during, options = {}) {
+  let loads = 0;
+  const r = reading({ dir, lockWaitMs: 0, ...options }, (state) => ({ ok: true, value: [...state.nodes.values()].map((n) => n.title).join() }), (ctx, o) => {
+    loads += 1;
+    const state = loadSnapshot(ctx, o);
+    during(loads);
+    return state;
+  });
+  return { loads, r };
+}
+test('S1.5 a whole edit in the middle of a read makes it read again', (t) => {
+  const dir = plant(t, [{ id: 'A' }, { id: 'B' }]);
+  const seen = readWhile(dir, (n) => { if (n === 1) assert.ok(run(['set', 'A', 'title', 'new', '--plan', dir]).ok); });
+  assert.deepEqual([seen.loads, seen.r.value], [2, 'new,B']);
+  const added = readWhile(dir, (n) => { if (n === 1) assert.ok(run(['add', 'C', '--title', 'C', '--plan', dir]).ok); });
+  assert.deepEqual([added.loads, added.r.value], [2, 'new,B,C']);
+});
+
+test('S1.5 a lock at the first or the last look makes a read start again, though no file changed', (t) => {
+  const dir = plant(t, [{ id: 'A' }]);
+  const lock = path.join(dir, '.plan.lock');
+  const last = readWhile(dir, (n) => { if (n === 1) fs.writeFileSync(lock, `${process.pid}-x\n`); else fs.rmSync(lock, { force: true }); });
+  // While the lock is there nothing is loaded, so the read under the lock is refused.
+  assert.deepEqual([last.loads, last.r.ok], [1, false]);
+  assert.match(last.r.error, /another writer holds/);
+  const first = readWhile(dir, () => { fs.rmSync(lock, { force: true }); });
+  assert.deepEqual([first.loads, first.r.ok], [0, false]);
+});
 
 test('S1.9 a node split since the read refuses a tick by number; numbers and notes always need the revision', (t) => {
   const dir = plant(t, [{ id: 'A', acceptance: items('A', 4) }]);

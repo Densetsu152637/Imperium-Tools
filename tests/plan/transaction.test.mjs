@@ -126,7 +126,8 @@ test('S1.8 a transaction this version cannot trust stops every command and chang
   const entry = { path: 'nodes/a.json', temp: 'nodes/a.json.1.0.tmp', before: hash('x'), after: hash('y') };
   const outside = path.join('..', 'x');
   for (const text of ['{ "format": 1,', '[]', 'null', JSON.stringify({ format: 2, files: [entry] }), JSON.stringify({ format: 1, files: [] }),
-    ...[{ path: '../x' }, { path: 'nodes/../../x' }, { path: 'C:/x' }, { path: 'nodes\\a.json' }, { path: 'nodes/a.json:s' }, { temp: '../x.1.0.tmp' }, { temp: 'nodes/b.json' }, { temp: null }, { after: null }, { before: 'x' }]
+    ...[...['../x', 'nodes/../../x', 'C:/x', 'nodes\\a.json', 'nodes/a.json:s', '.plan.lock'].map((bad) => ({ path: bad, temp: `${bad}.1.0.tmp`, before: hash('kept') })),
+    ...[{ path: '../x' }, { temp: '../x.1.0.tmp' }, { temp: 'nodes/b.json' }, { temp: null }, { after: null }, { before: 'x' }]]
       .map((bad) => JSON.stringify({ format: 1, files: [{ ...entry, ...bad }] }))]) {
     const dir = seed(t);
     fs.writeFileSync(path.join(dir, outside), 'kept');
