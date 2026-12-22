@@ -1,6 +1,6 @@
 # Plan tool
 
-`plan.mjs` keeps a plan or roadmap as data, so a long-running session (or several pull requests at once) updates a node with one command instead of hand-editing a large Markdown table. It is plain Node with no dependencies and works on any host. Only `sync` uses the network, through the GitHub command line tool `gh`.
+`plan.mjs` keeps a plan or roadmap as data, so a long-running session (or several pull requests at once) updates a node with one command instead of hand-editing a large Markdown table. It is plain Node with no dependencies and works on any host. Only `sync` and `publish` use the network, with `git` and the GitHub command line tool `gh`.
 
 ## Running it
 
