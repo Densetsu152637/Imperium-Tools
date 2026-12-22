@@ -227,7 +227,7 @@ test('1.7 requests hold repository names, numbers and GitHub\'s own commits, dat
   p.go('sync');
   api.push('main', 'later');
   p.go('sync');
-  const fixed = /^(query|owner|name|n\d+|number|after|commit|since)=/;
+  const fixed = /^(query|owner|name|n\d+|number|after|c\d+|a\d+|since)=/;
   const words = p.github.calls.flat();
   for (const word of secret) assert.ok(!words.some((w) => w.includes(word)), `${word} went into a request`);
   for (const args of p.github.paid()) {
@@ -281,6 +281,124 @@ test('recorded pull requests outside the window are fetched by number; one that 
   const out = p.json('sync');
   assert.equal(out.stages.find((s) => s.id === 'DB-3').stage, 'built');
   assert.deepEqual(out.attention.map((a) => [a.kind, a.text.includes('#999')]), [['unknown-pr', true]]);
+});
+
+test('recorded pull requests that cannot count are totalled at the end, in text and JSON', (t) => {
+  const p = makePlan(t, [['add', 'A', '--title', 'x', '--repo', 'api'], ['set', 'A', '--pr', 'acme/api#1', '--pr', 'acme/api#2'], add('B'), ['set', 'B', '--pr', 'acme/api#3', '--pr', 'acme/api#9']]);
+  p.github.repo('acme/api').open(1).open(2).open(3, { authorAssociation: 'NONE' });
+  assert.deepEqual(p.json('sync').uncounted, { total: 4, repository: 2, author: 1, missing: 1, undeclared: ['api'] });
+  const end = must(p.go('sync')).split('\n').slice(-2);
+  assert.match(end[0], /^WARNING: 4 recorded pull request\(s\) cannot count.*2 in a repository.*1 from a fork.*1 unknown/);
+  assert.match(end[1], /repo alias/);
+  must(p.go('repo', 'alias', 'acme/api', 'api'));
+  assert.equal(p.json('sync').uncounted.repository, 0);
+  const clean = threeStages(t);
+  assert.doesNotMatch(must(clean.go('sync')), /WARNING/);
+});
+
+/** Repositories with merged, recorded pull requests: `sizes` gives how many each has; three listed bases each. */
+function bigPlan(t, sizes, nodes) {
+  const names = sizes.map((_, i) => `acme/r${i}`);
+  const p = makePlan(t, [], { policy: { schema: 1, bases: Object.fromEntries(names.map((n) => [n, ['main', 'release/*']])) } });
+  let left = nodes;
+  sizes.forEach((size, i) => {
+    const repo = p.github.repo(names[i]);
+    for (let n = 1; n <= size * 2; n += 1) {
+      repo.open(n).merge(n);
+      if (n === size || n === size + 5) repo.branch(`release/${n}`);
+      if (n % 2) continue;
+      const id = `N${left}`;
+      left -= 1;
+      p.addNode({ id, repos: [names[i]], prs: [`${names[i]}#${n}`], status: n % 4 ? 'done' : 'in review' });
+    }
+  });
+  for (; left > 0; left -= 1) p.addNode({ id: `N${left}`, repos: [names[left % names.length]] });
+  return p;
+}
+
+test('a plan of 585 nodes, 300 recorded pull requests and ten repositories needs few requests', (t) => {
+  const p = bigPlan(t, [150, 50, 30, 20, 15, 10, 10, 5, 5, 5], 585);
+  assert.equal(p.json('list').length, 585);
+  const count = () => { p.github.calls.length = 0; assert.equal(p.go('sync').code, 0); return p.github.paid().length; };
+  const [first, later] = [count(), count()];
+  t.diagnostic(`first run ${first} requests, later run ${later}`);
+  assert.ok(first <= 70, `first run: ${first}`);
+  assert.equal(later, 30); // for each repository: open pull requests, changed ones, branches
+});
+
+test('progress goes out while sync runs: each repository with its counts, and long ones every few seconds', (t) => {
+  const p = makePlan(t, [add('DB-3'), ['set', 'DB-3', '--pr', 'acme/api#1'], ['add', 'L', '--title', 'x', '--repo', 'acme/lib']], { github: fakeGitHub({ pageSize: 1 }) });
+  p.github.repo('acme/api').open(1).open(2).open(3).open(4);
+  p.github.repo('acme/lib');
+  const lines = [];
+  let time = 0;
+  p.options = { progress: (l) => lines.push(l), clock: () => (time += 1000) };
+  must(p.go('sync', '--max-seconds', '9999'));
+  assert.match(lines[0], /^\[1\/2\] acme\/api: reading/);
+  assert.ok(lines.some((l) => /still reading, \d+ requests so far/.test(l)));
+  assert.ok(lines.some((l) => /^\[1\/2\] acme\/api: 4 pull requests known, 1 recorded in the plan, \d+ requests \(\d+ s\)$/.test(l)));
+  assert.match(lines.at(-1), /^\[2\/2\] acme\/lib: 0 pull requests known/);
+});
+
+test('every request and the whole run have a time limit; what was read is kept and the next run goes on', (t) => {
+  const p = makePlan(t, [add('DB-3'), ['set', 'DB-3', '--pr', 'acme/api#1'], ['add', 'L', '--title', 'x', '--repo', 'acme/lib']], { github: fakeGitHub({ pageSize: 2 }) });
+  const api = p.github.repo('acme/api').open(1).merge(1);
+  for (let n = 2; n <= 20; n += 1) api.open(n, { title: n === 20 ? 'DB-3' : 'x' });
+  p.github.repo('acme/lib');
+  let time = 0;
+  const timeouts = [];
+  p.options = { clock: () => time };
+  const slow = (args, { timeout }) => { timeouts.push(timeout); time += 1000; return p.github.run(args); };
+  const cut = p.goWith(slow, 'sync', '--max-seconds', '8');
+  assert.equal(cut.code, 1);
+  assert.match(cut.value, /FAILED +acme\/api: the run reached its limit of 8 seconds; run sync again to go on/);
+  assert.match(cut.value, /FAILED +acme\/lib: the run reached its limit/);
+  assert.ok(timeouts.every((x) => x <= 8000) && timeouts.at(-1) === 1000);
+  const asked = new Set(p.github.paid().map(String));
+  assert.equal(asked.size, 7);
+  api.edit(19, { title: 'changed between the runs' }).open(21, { title: 'DB-3 too' });
+  p.github.calls.length = 0;
+  p.options = {};
+  const out = p.json('sync');
+  const facts = JSON.parse(fs.readFileSync(path.join(p.env.IMPERIUM_PLAN_CACHE_DIR, 'acme--api.json'), 'utf8'));
+  assert.equal(facts.pulls[19].title, 'changed between the runs');
+  assert.equal(Object.keys(facts.pulls).length, 21);
+  assert.deepEqual(out.findings.map((f) => f.ref), ['acme/api#20', 'acme/api#21']);
+  // The first page is asked again once, to see what changed; the pages after it are not read twice for the old state.
+  assert.deepEqual(fs.readdirSync(p.env.IMPERIUM_PLAN_CACHE_DIR).sort(), ['acme--api.json', 'acme--lib.json']);
+});
+
+test('a killed run leaves a journal that the next run uses, damaged end included; an old one is dropped', (t) => {
+  const setup = () => {
+    const p = makePlan(t, [add('DB-3')], { github: fakeGitHub({ pageSize: 2 }) });
+    for (let n = 1; n <= 20; n += 1) p.github.repo('acme/api').open(n).edit(n, { state: 'CLOSED' });
+    let asked = 0;
+    // A throw stands for the end of the process: nothing after it runs.
+    assert.throws(() => p.goWith((args) => { asked += 1; if (asked > 9) throw new Error('killed'); return p.github.run(args); }, 'sync'), /killed/);
+    p.github.calls.length = 0;
+    return { p, file: path.join(p.env.IMPERIUM_PLAN_CACHE_DIR, 'acme--api.reading.jsonl') };
+  };
+  const recent = (p) => p.github.paid().filter((c) => c.some((a) => a.includes('UPDATED_AT'))).length;
+  const { p, file } = setup();
+  fs.appendFileSync(file, '{"key":"cut in ha');
+  p.json('sync');
+  assert.equal(recent(p), 10 - 7 + 1);
+  assert.equal(fs.existsSync(file), false);
+  const { p: q, file: old } = setup();
+  fs.writeFileSync(old, fs.readFileSync(old, 'utf8').replace('2026-12-01', '2026-11-20'));
+  q.json('sync');
+  assert.equal(recent(q), 10);
+});
+
+test('a request that GitHub fails with a 502 is sent once more; one that gets no answer is reported', (t) => {
+  const p = threeStages(t);
+  p.github.repo('acme/lib');
+  let failures = 1;
+  const flaky = (args) => (args[1] === 'graphql' && failures-- > 0 ? { ok: false, error: 'gh: HTTP 502', stdout: '' } : p.github.run(args));
+  assert.equal(p.goWith(flaky, 'sync').code, 0);
+  const q = threeStages(t);
+  q.github.world.broken['acme/api'] = 'gh: no answer in time';
+  assert.match(q.go('sync').value, /did not answer a request within 60 seconds/);
 });
 
 test('names without an owner are never asked for and are listed', (t) => {

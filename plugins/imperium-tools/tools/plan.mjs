@@ -12,7 +12,7 @@
 //   merge <A> <B>... --as <A>                 union the nodes into one (pending nodes only; refuses cycles and security mixes)
 //   split <ID> --part <NEW>=<n,n> [--part-title <NEW>=<title>]...
 //   move-to-issue <ID> <owner/repo#N>         the node becomes an issue; dependents get a note
-//   sync [--repo r] [--apply] [--overlaps]   compare the plan with GitHub; writes only with --apply
+//   sync [--repo r] [--apply] [--overlaps] [--max-seconds n]   compare the plan with GitHub; writes only with --apply
 //   sync --accept-history <owner/repo> <branch>          accept a gap in the history of a base
 //   complete <ID> --prs <ref,...> | --revert-cleared <ref or sha> --note <why>   confirm the node's pull requests
 //   accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes|no [--reason <why>]   judge the merged work
@@ -48,11 +48,11 @@ import { VERSION } from './plan/version.mjs';
 
 const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|sync|complete|accept|gate|repo|revision|show|list|ready|oversplit|check|render|view|import-md --plan <dir> [--json] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
 const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps']);
-const VALUE_FLAGS = new Set(['if-revision', 'plan', 'title', 'group', 'kind', 'size', 'status', 'repo', 'path', 'depends', 'accept', 'notes', 'note', 'reason', 'pr', 'issue', 'check', 'uncheck', 'as', 'part', 'part-title', 'out', 'node', 'source-ref', 'alias-map', 'made-at', 'made-from', 'accept-history', 'prs', 'revert-cleared', 'met', 'unmet', 'title-covered']);
+const VALUE_FLAGS = new Set(['if-revision', 'plan', 'title', 'group', 'kind', 'size', 'status', 'repo', 'path', 'depends', 'accept', 'notes', 'note', 'reason', 'pr', 'issue', 'check', 'uncheck', 'as', 'part', 'part-title', 'out', 'node', 'source-ref', 'alias-map', 'made-at', 'made-from', 'accept-history', 'prs', 'revert-cleared', 'met', 'unmet', 'title-covered', 'max-seconds']);
 
 /** Flags that only some commands know; anywhere else they are a usage error, so a slip is not silently ignored. */
 const FLAG_COMMANDS = {
-  holds: ['list', 'ready'], force: ['view', 'set'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync'], overlaps: ['sync'], 'accept-history': ['sync'],
+  holds: ['list', 'ready'], force: ['view', 'set'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync'], overlaps: ['sync'], 'max-seconds': ['sync'], 'accept-history': ['sync'],
   prs: ['complete'], 'revert-cleared': ['complete'], met: ['accept'], unmet: ['accept'], 'title-covered': ['accept'],
 };
 
@@ -289,7 +289,8 @@ const COMMANDS = {
 /**
  * Run one command. Returns a Result of the output text (`code` is a non-zero exit code for a failed check; `notes` are
  * remarks that main prints on stderr, so --json output keeps its shape).
- * opts: { env, now (a Date), io (fs functions for tests), lockWaitMs, github (runs gh with an argument list) }. The environment variables IMPERIUM_PLAN_DIR,
+ * opts: { env, now (a Date), io (fs functions for tests), lockWaitMs, github (runs gh with an argument list),
+ * progress (gets lines about a running sync), clock (ms) }. The environment variables IMPERIUM_PLAN_DIR,
  * IMPERIUM_PLAN_NOW (an ISO time) and IMPERIUM_PLAN_LOCK_WAIT_MS set the plan directory, the clock and the lock wait.
  * The older DOCTRINE_PLAN_* names still work; the IMPERIUM_PLAN_* one wins when both are set.
  */
@@ -314,7 +315,7 @@ export function run(argv, opts = {}) {
   if (expected !== undefined && ['init', 'revision', 'check'].includes(cmd)) {
     return usageErr(`--if-revision is not supported by ${cmd}`);
   }
-  const ctx = { expected, env, github: opts.github, dir: path.resolve(dir), now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (setting(env, 'LOCK_WAIT_MS') ? Number(setting(env, 'LOCK_WAIT_MS')) : undefined) };
+  const ctx = { expected, env, github: opts.github, progress: opts.progress, clock: opts.clock, dir: path.resolve(dir), now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (setting(env, 'LOCK_WAIT_MS') ? Number(setting(env, 'LOCK_WAIT_MS')) : undefined) };
   if (['add', 'set', 'show', 'move-to-issue', 'split', 'dep', 'complete', 'accept'].includes(cmd) && !pos[1]) return usageErr(`${cmd} needs a node ID`);
   if (['complete', 'accept'].includes(cmd) && pos.length > 2) return usageErr(`${cmd} takes one node ID`);
   const r = COMMANDS[cmd](ctx, pos, flags);
@@ -323,11 +324,14 @@ export function run(argv, opts = {}) {
   return { ok: true, value: flags.json ? JSON.stringify(sortKeys(data ?? { ok: true })) : text, code: code ?? 0, notes: notes ?? [] };
 }
 
+/** Write at once: sync blocks the event loop, so process.stderr would show its lines only at the end. */
+const writeProgress = (text) => { attempt(() => fs.writeSync(2, `plan: ${text}\n`)); };
+
 /** CLI entry: prints the output or the message and returns the exit code. */
 export function main(argv, opts = {}) {
   let result;
   try {
-    result = run(argv, opts);
+    result = run(argv, { progress: writeProgress, ...opts });
   } catch (e) {
     result = err(e instanceof Error ? e.message : String(e));
   }

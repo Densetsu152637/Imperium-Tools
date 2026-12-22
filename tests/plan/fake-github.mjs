@@ -74,7 +74,7 @@ export function fakeGitHub(options = {}) {
   const pull = (p, asked) => ({
     ...p, changedFiles: p.changedFiles ?? p.files.length,
     files: asked.includes('files(') ? page(p.files.map((path) => ({ path })), null, world.pageSize) : undefined,
-    commits: page(p.commits.map((oid) => ({ commit: { oid } })), null, world.pageSize),
+    commits: asked.includes('commits(') ? page(p.commits.map((oid) => ({ commit: { oid } })), null, world.pageSize) : undefined,
     last: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
     closingIssuesReferences: { nodes: p.closes.map((r) => ({ number: Number(r.split('#')[1]), repository: { nameWithOwner: r.split('#')[0] } })) },
   });
@@ -96,8 +96,10 @@ export function fakeGitHub(options = {}) {
     if (query.includes('refs(')) return { value: { refs: page(Object.entries(repo.branches).map(([name, oid]) => ({ name, target: { oid } })), v.after, size) } };
     if (query.includes('releases(')) return { value: { releases: { nodes: repo.releases } } };
     if (query.includes('history(')) {
-      const list = [...repo.ancestry(v.commit)].map((id) => repo.commits.get(id)).filter((c) => c.date >= v.since).sort((a, b) => (a.date < b.date ? 1 : -1));
-      return { value: { object: { history: page(list.map((c) => ({ oid: c.sha, message: c.message })), v.after, size) } } };
+      return { value: Object.fromEntries(Object.keys(v).filter((k) => /^c\d+$/.test(k)).map((k) => {
+        const list = [...repo.ancestry(v[k])].map((id) => repo.commits.get(id)).filter((c) => c.date >= v.since).sort((a, b) => (a.date < b.date ? 1 : -1));
+        return [`h${k.slice(1)}`, { history: page(list.map((c) => ({ oid: c.sha, message: c.message })), v[`a${k.slice(1)}`], size) }];
+      })) };
     }
     throw new Error(`the fake does not know this query: ${query}`);
   }

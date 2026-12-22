@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { run } from '../../plugins/imperium-tools/tools/plan.mjs';
+import { newNode } from '../../plugins/imperium-tools/tools/plan/schema.mjs';
+import { nodeFile, stringify } from '../../plugins/imperium-tools/tools/plan/store.mjs';
 import { fakeGitHub } from './fake-github.mjs';
 import { makeTmp, rmTmp } from './helpers.mjs';
 
@@ -20,17 +22,21 @@ export function makePlan(t, steps, { policy = { schema: 1, bases: { 'acme/api': 
   t.after(() => rmTmp(tmp));
   const dir = path.join(tmp, 'plan');
   const env = { IMPERIUM_PLAN_CACHE_DIR: path.join(tmp, 'cache'), IMPERIUM_PLAN_STATE_DIR: path.join(tmp, 'state') };
-  const goWith = (runner, ...args) => run([...args, '--plan', dir], { now: NOW, env, lockWaitMs: 200, github: runner });
+  let plan = null;
+  const goWith = (runner, ...args) => run([...args, '--plan', dir], { now: NOW, env, lockWaitMs: 200, github: runner, ...plan?.options });
   const go = (...args) => goWith(github.run, ...args);
   const json = (...args) => JSON.parse(must(go(...args, '--json')));
   must(go('init', '--title', 'Invented plan'));
   for (const s of steps) must(go(...s));
   if (policy) fs.writeFileSync(path.join(dir, 'policy.json'), JSON.stringify(policy));
-  const plan = {
+  plan = {
+    options: {},
     dir, env, github, go, goWith, json, tmp,
     node: (id) => json('show', id),
     doc: () => JSON.parse(fs.readFileSync(path.join(dir, 'plan.json'), 'utf8')),
     writeDoc: (doc) => fs.writeFileSync(path.join(dir, 'plan.json'), JSON.stringify(doc)),
+    /** Write a node file directly, for plans too large to build with commands. */
+    addNode: (fields) => fs.writeFileSync(nodeFile(dir, fields.id), stringify(newNode({ title: 'x', ...fields }))),
     revision: () => must(go('revision')),
     apply: () => go('sync', '--apply'),
     /** What a dry run says about one node. */

@@ -17,36 +17,49 @@ const SHA_RE = /^[0-9a-f]{40}$/;
 const LIMIT = 'rateLimit { remaining resetAt }';
 const PAGE = 'pageInfo { hasNextPage endCursor }';
 const FILES = `files(first: 100) { nodes { path } ${PAGE} }`;
-const PULL = `number title body state isDraft headRefName headRefOid baseRefName isCrossRepository authorAssociation mergedAt updatedAt changedFiles
-  mergeCommit { oid } commits(first: 100) { nodes { commit { oid } } ${PAGE} }
+// LIGHT is enough to match a pull request and to see what it reverts. Commits, checks and issues cost GitHub far more time,
+// so they are read only for open, recorded and reverting pull requests.
+const LIGHT = 'number title body state isDraft headRefName headRefOid baseRefName isCrossRepository authorAssociation mergedAt updatedAt changedFiles mergeCommit { oid }';
+const PULL = `${LIGHT} commits(first: 100) { nodes { commit { oid } } ${PAGE} }
   last: commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
   closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } }`;
 const inRepo = (variables, body) => `query($owner: String!, $name: String!${variables}) { ${LIMIT} repository(owner: $owner, name: $name) { ${body} } }`.replace(/\s+/g, ' ');
 
 const QUERIES = {
   open: inRepo(', $after: String', `pullRequests(states: [OPEN], first: 25, after: $after, orderBy: { field: CREATED_AT, direction: ASC }) { nodes { ${PULL} ${FILES} } ${PAGE} }`),
-  recent: inRepo(', $after: String', `pullRequests(first: 50, after: $after, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${PULL} } ${PAGE} }`),
+  recent: inRepo(', $after: String', `pullRequests(first: 100, after: $after, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${LIGHT} } ${PAGE} }`),
   files: inRepo(', $number: Int!, $after: String', `pullRequest(number: $number) { files(first: 100, after: $after) { nodes { path } ${PAGE} } }`),
   commits: inRepo(', $number: Int!, $after: String', `pullRequest(number: $number) { commits(first: 100, after: $after) { nodes { commit { oid } } ${PAGE} } }`),
   branches: inRepo(', $after: String', `refs(refPrefix: "refs/heads/", first: 100, after: $after) { nodes { name target { oid } } ${PAGE} }`),
   releases: inRepo('', 'releases(first: 50, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { tagName isDraft publishedAt tagCommit { oid } } }'),
-  history: inRepo(', $commit: GitObjectID!, $since: GitTimestamp!, $after: String', `object(oid: $commit) { ... on Commit { history(first: 100, since: $since, after: $after) { nodes { oid message } ${PAGE} } } }`),
 };
-const NUMBER_BATCH = 20;
-const byNumbers = (count) => {
+/** How many pull requests, and how many branch histories, one request asks for. */
+const NUMBER_BATCH = 50;
+const FILES_BATCH = 20;
+const HISTORY_BATCH = 5;
+const byNumbers = (count, withFiles) => {
   const each = Array.from({ length: count }, (_, i) => i);
-  return inRepo(each.map((i) => `, $n${i}: Int!`).join(''), each.map((i) => `p${i}: pullRequest(number: $n${i}) { ${PULL} ${FILES} }`).join(' '));
+  return inRepo(each.map((i) => `, $n${i}: Int!`).join(''), each.map((i) => `p${i}: pullRequest(number: $n${i}) { ${PULL}${withFiles ? ` ${FILES}` : ''} }`).join(' '));
+};
+const histories = (count) => {
+  const each = Array.from({ length: count }, (_, i) => i);
+  return inRepo(`, $since: GitTimestamp!${each.map((i) => `, $c${i}: GitObjectID!, $a${i}: String`).join('')}`,
+    each.map((i) => `h${i}: object(oid: $c${i}) { ... on Commit { history(first: 100, since: $since, after: $a${i}) { nodes { oid message } ${PAGE} } } }`).join(' '));
 };
 
-/** Run `gh` with an argument list, without a shell. Returns its output, or the failure with whatever it printed. */
-export function runGh(args) {
+/** The longest that one request, and by default a whole run, may take. */
+const REQUEST_MS = 60000;
+export const RUN_SECONDS = 300;
+
+/** Run `gh` with an argument list, without a shell, for at most `timeout` ms. Returns its output, or the failure with whatever it printed. */
+export function runGh(args, { timeout = REQUEST_MS } = {}) {
   try {
     return ok(execFileSync('gh', args, {
-      encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 120000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', NO_COLOR: '1' },
     }));
   } catch (e) {
-    return { ...err(e.code === 'ENOENT' ? 'gh: not installed' : e.code === 'ETIMEDOUT' ? 'timeout' : String(e.stderr || e.message)), stdout: String(e.stdout ?? '') };
+    return { ...err(e.code === 'ENOENT' ? 'gh: not installed' : e.code === 'ETIMEDOUT' ? 'gh: no answer in time' : String(e.stderr || e.message)), stdout: String(e.stdout ?? '') };
   }
 }
 
@@ -54,6 +67,7 @@ const failure = (kind, error) => ({ ...err(error), kind });
 /** Turn what gh printed into one of a few causes, each with a sentence a person can act on. */
 function explain(text) {
   if (/^gh: not installed/.test(text)) return failure('no-gh', 'the GitHub command line tool gh is not installed or not on PATH');
+  if (/^gh: no answer in time/.test(text)) return failure('slow', `GitHub did not answer a request within ${REQUEST_MS / 1000} seconds`);
   if (/rate limit/i.test(text)) return failure('rate-limit', 'GitHub refused the request because of its rate limit; try again later');
   if (/could not resolve to a|HTTP 404|NOT_FOUND/i.test(text)) return failure('not-found', 'GitHub does not show this repository to the signed-in account');
   if (/gh auth login|HTTP 401|bad credentials/i.test(text)) return failure('sign-in', 'gh is not signed in to GitHub; run gh auth login');
@@ -61,12 +75,12 @@ function explain(text) {
   return failure('failed', `GitHub gave an error: ${clean(text)}`);
 }
 /** Causes that would stop the next repository too, so asking again is pointless. */
-export const stopsEverything = (kind) => ['no-gh', 'sign-in', 'offline', 'rate-limit'].includes(kind);
+export const stopsEverything = (kind) => ['no-gh', 'sign-in', 'offline', 'rate-limit', 'time'].includes(kind);
 
 const sha = (v) => (typeof v === 'string' && SHA_RE.test(v) ? v : null);
 const nodesOf = (connection) => (connection?.nodes ?? []).filter(Boolean);
 
-/** One pull request as plain data. `files` is null when they were not asked for; `more` holds the cursors of unread pages. */
+/** One pull request as plain data. `files` and `commits` are null when they were not asked for; `more` holds the cursors of unread pages. */
 function readPull(raw, repo) {
   const more = (c) => (c?.pageInfo?.hasNextPage ? c.pageInfo.endCursor : null);
   return {
@@ -75,7 +89,7 @@ function readPull(raw, repo) {
     fork: raw.isCrossRepository !== false, association: raw.authorAssociation ?? 'NONE',
     mergeCommit: raw.state === 'MERGED' ? sha(raw.mergeCommit?.oid) : null, mergedAt: raw.mergedAt ?? null, updatedAt: raw.updatedAt,
     checks: nodesOf(raw.last)[0]?.commit?.statusCheckRollup?.state ?? null,
-    commits: nodesOf(raw.commits).map((n) => sha(n.commit?.oid)).filter(Boolean),
+    commits: raw.commits ? nodesOf(raw.commits).map((n) => sha(n.commit?.oid)).filter(Boolean) : null,
     files: raw.files ? nodesOf(raw.files).map((f) => f.path) : null, wholeRepo: raw.changedFiles > MAX_FILES,
     closes: nodesOf(raw.closingIssuesReferences).map((i) => `${i.repository?.nameWithOwner}#${i.number}`),
     reverts: revertClaims(repo.toLowerCase(), String(raw.title ?? ''), String(raw.body ?? '')),
@@ -83,31 +97,61 @@ function readPull(raw, repo) {
   };
 }
 
-/** The two ways to ask, each stopping before the hour's points run low. Reads the remaining points first, free of charge. */
-function transport(run) {
+/**
+ * The two ways to ask, each stopping before the hour's points or the time of the run run out. Reads the remaining points
+ * first, free of charge. options: { seconds, clock (ms), onRequest(count) }
+ */
+function transport(run, { seconds = RUN_SECONDS, clock = Date.now, onRequest = () => {} }) {
   const left = {};
+  const end = clock() + seconds * 1000;
+  let journal = null;
+  let count = 0;
+  /** Send one request, again once when GitHub itself failed. The answer goes into the journal when `isGood`. */
+  function send(args, isGood) {
+    for (let tries = 1; ; tries += 1) {
+      const rest = end - clock();
+      if (rest <= 0) return failure('time', `the run reached its limit of ${seconds} seconds; run sync again to go on from here (or give --max-seconds)`);
+      count += 1;
+      const answer = run(args, { timeout: Math.max(1000, Math.min(REQUEST_MS, rest)) });
+      onRequest(count);
+      if (tries === 1 && !answer.ok && /HTTP 50[234]/.test(answer.error)) continue;
+      if (isGood(answer)) journal?.put(args.join('\n'), answer.ok ? answer.value : answer.stdout);
+      return answer;
+    }
+  }
+  const replay = (args) => journal?.get(args.join('\n'));
   const spend = (pool) => (left[pool].remaining >= MIN_POINTS ? null
     : failure('rate-limit', `only ${left[pool].remaining} of this hour's GitHub requests are left (the tool keeps ${MIN_POINTS}); they return at ${left[pool].resetAt}`));
 
   function graphql(query, variables, { allowMissing = false } = {}) {
-    const stop = spend('graphql');
-    if (stop) return stop;
     const fields = Object.entries(variables).filter(([, v]) => v !== null && v !== undefined)
       .flatMap(([k, v]) => [typeof v === 'number' ? '-F' : '-f', `${k}=${v}`]);
-    const answer = run(['api', 'graphql', '-f', `query=${query}`, ...fields]);
-    const body = attempt(() => JSON.parse(answer.ok ? answer.value : answer.stdout));
-    const errors = body.ok ? body.value?.errors ?? [] : [];
-    const usable = body.ok && body.value?.data?.repository && (errors.length === 0 || (allowMissing && errors.every((e) => e.type === 'NOT_FOUND')));
-    if (!usable) return explain(errors.length ? errors.map((e) => `${e.type ?? ''} ${e.message ?? ''}`).join('; ') : answer.ok ? 'an answer that cannot be read' : answer.error);
+    const args = ['api', 'graphql', '-f', `query=${query}`, ...fields];
+    const errorsOf = (body) => (body.ok ? body.value?.errors ?? [] : []);
+    const isUsable = (body) => body.ok && body.value?.data?.repository && (errorsOf(body).length === 0 || (allowMissing && errorsOf(body).every((e) => e.type === 'NOT_FOUND')));
+    const parse = (text) => attempt(() => JSON.parse(text));
+    const old = replay(args);
+    if (old !== undefined && isUsable(parse(old))) return ok(parse(old).value.data.repository);
+    const stop = spend('graphql');
+    if (stop) return stop;
+    const answer = send(args, (a) => isUsable(parse(a.ok ? a.value : a.stdout)));
+    if (answer.kind) return answer;
+    const body = parse(answer.ok ? answer.value : answer.stdout);
+    const errors = errorsOf(body);
+    if (!isUsable(body)) return explain(errors.length ? errors.map((e) => `${e.type ?? ''} ${e.message ?? ''}`).join('; ') : answer.ok ? 'an answer that cannot be read' : answer.error);
     const limit = body.value.data.rateLimit;
     left.graphql = limit ? { remaining: limit.remaining, resetAt: limit.resetAt } : { ...left.graphql, remaining: left.graphql.remaining - 1 };
     return ok(body.value.data.repository);
   }
   function rest(route, jq) {
+    const args = ['api', route, '--jq', jq];
+    const old = replay(args);
+    if (old !== undefined) return attempt(() => JSON.parse(old));
     const stop = spend('core');
     if (stop) return stop;
     left.core.remaining -= 1;
-    const answer = run(['api', route, '--jq', jq]);
+    const answer = send(args, (a) => a.ok);
+    if (answer.kind) return answer;
     if (!answer.ok) return explain(answer.error);
     const body = attempt(() => JSON.parse(answer.value));
     return body.ok ? body : explain('an answer that cannot be read');
@@ -127,7 +171,8 @@ function transport(run) {
     }
   }
 
-  const limit = run(['api', 'rate_limit']);
+  const limit = send(['api', 'rate_limit'], () => false);
+  if (limit.kind) return limit;
   if (!limit.ok) return explain(limit.error);
   const resources = attempt(() => JSON.parse(limit.value).resources);
   for (const pool of ['graphql', 'core']) {
@@ -136,7 +181,7 @@ function transport(run) {
     left[pool] = { remaining: found.remaining, resetAt: new Date(found.reset * 1000).toISOString() };
   }
 
-  return ok({ graphql, rest, pages });
+  return ok({ graphql, rest, pages, requests: () => count, keepIn: (next) => { journal = next; } });
 }
 
 const names = (repo) => ({ owner: repo.split('/')[0], name: repo.split('/')[1] });
@@ -144,32 +189,35 @@ const pullsFrom = (repo) => (nodes) => nodes.map((n) => readPull(n, repo));
 
 /**
  * Connect to GitHub. `run` takes an argument list for `gh` and returns a Result of its output. Every call of the client
- * returns a Result; a failed one has a `kind`.
+ * returns a Result; a failed one has a `kind`. `keepIn(journal)` replays and keeps answers there; `requests()` counts.
  */
-export function connect(run) {
-  const opened = transport(run);
+export function connect(run, options = {}) {
+  const opened = transport(run, options);
   if (!opened.ok) return opened;
-  const { graphql, rest, pages } = opened.value;
+  const { graphql, rest, pages, requests, keepIn } = opened.value;
   return ok({
+    requests,
+    keepIn,
     /** Every open pull request, with the first page of its files. */
     openPulls(repo) {
       const read = pages(QUERIES.open, names(repo), (r) => r.pullRequests);
       return read.ok ? ok(pullsFrom(repo)(read.value.nodes)) : read;
     },
-    /** Pull requests updated at or after `since`, newest first, at most about `max`: { pulls, complete }. */
-    recentPulls(repo, since, max) {
-      const passed = (nodes) => since !== null && nodes.at(-1).updatedAt < since;
-      const read = pages(QUERIES.recent, names(repo), (r) => r.pullRequests, { done: (nodes) => nodes.length >= max || passed(nodes) });
+    /** Pull requests updated at or after `since` (null: any), newest first, about `min` to `max` of them: { pulls, complete }. */
+    recentPulls(repo, since, { min, max }) {
+      const passed = (nodes) => since === null || nodes.at(-1).updatedAt < since;
+      const read = pages(QUERIES.recent, names(repo), (r) => r.pullRequests, { done: (nodes) => nodes.length >= max || (nodes.length >= min && passed(nodes)) });
       if (!read.ok) return read;
       const { nodes, ended } = read.value;
       return ok({ pulls: pullsFrom(repo)(nodes), complete: ended || passed(nodes) });
     },
     /** Pull requests by number. A number GitHub does not know as a pull request is left out. */
-    pullsByNumber(repo, numbers) {
+    pullsByNumber(repo, numbers, { files = false } = {}) {
       const pulls = [];
-      for (let i = 0; i < numbers.length; i += NUMBER_BATCH) {
-        const batch = numbers.slice(i, i + NUMBER_BATCH);
-        const answer = graphql(byNumbers(batch.length), { ...names(repo), ...Object.fromEntries(batch.map((n, j) => [`n${j}`, n])) }, { allowMissing: true });
+      const size = files ? FILES_BATCH : NUMBER_BATCH;
+      for (let i = 0; i < numbers.length; i += size) {
+        const batch = numbers.slice(i, i + size);
+        const answer = graphql(byNumbers(batch.length, files), { ...names(repo), ...Object.fromEntries(batch.map((n, j) => [`n${j}`, n])) }, { allowMissing: true });
         if (!answer.ok) return answer;
         pulls.push(...pullsFrom(repo)(batch.map((_, j) => answer.value[`p${j}`]).filter(Boolean)));
       }
@@ -198,10 +246,23 @@ export function connect(run) {
       const published = nodesOf(answer.value.releases).filter((r) => !r.isDraft && r.publishedAt && sha(r.tagCommit?.oid));
       return ok(published.map((r) => ({ tag: r.tagName, sha: r.tagCommit.oid, at: r.publishedAt })).sort((a, b) => (a.at < b.at ? -1 : 1)));
     },
-    /** Commits of a branch from its newest one back to a date: { commits: [{ sha, message }], complete }. */
-    history(repo, tip, since, max) {
-      const read = pages(QUERIES.history, { ...names(repo), commit: tip, since }, (r) => r.object?.history, { done: (nodes) => nodes.length >= max });
-      return read.ok ? ok({ commits: read.value.nodes.map((n) => ({ sha: n.oid, message: String(n.message) })), complete: read.value.ended }) : read;
+    /** Commits from each tip back to a date, several branches per request: [{ commits: [{ sha, message }], complete }]. */
+    histories(repo, tips, since, max) {
+      const read = tips.map((tip) => ({ tip, commits: [], after: null, isOpen: true, complete: false }));
+      for (let open = read; open.length; open = read.filter((h) => h.isOpen)) {
+        const batch = open.slice(0, HISTORY_BATCH);
+        const answer = graphql(histories(batch.length), { ...names(repo), since, ...Object.fromEntries(batch.flatMap((h, i) => [[`c${i}`, h.tip], [`a${i}`, h.after]])) });
+        if (!answer.ok) return answer;
+        for (const [i, h] of batch.entries()) {
+          const page = answer.value[`h${i}`]?.history;
+          if (!page) return failure('failed', 'GitHub no longer has a commit that it listed a moment ago; run sync again');
+          h.commits.push(...nodesOf(page).map((n) => ({ sha: n.oid, message: String(n.message) })));
+          h.complete = !page.pageInfo.hasNextPage;
+          h.isOpen = !h.complete && h.commits.length < max;
+          h.after = page.pageInfo.endCursor;
+        }
+      }
+      return ok(read.map(({ commits, complete }) => ({ commits, complete })));
     },
     /** What `to` has beyond `from`: { forward, commits, complete }. `forward` is false when `from` is no ancestor of `to`. */
     advance(repo, from, to, max) {

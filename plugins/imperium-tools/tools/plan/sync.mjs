@@ -1,9 +1,10 @@
 // The commands that connect the plan with GitHub: sync, complete, accept, and the facts that `ready` uses.
 // GitHub is asked before the plan lock is taken. Without --apply no plan file changes; the facts cache always may.
 import { complete, accept } from './accept.mjs';
-import { acceptHistory, cacheDir, openPullFiles, readFacts, refreshRepo, writeRepoFacts } from './facts.mjs';
-import { connect, runGh, stopsEverything } from './github.mjs';
+import { acceptHistory, cacheDir, journalFile, openPullFiles, readFacts, refreshRepo, writeRepoFacts } from './facts.mjs';
+import { connect, RUN_SECONDS, runGh, stopsEverything } from './github.mjs';
 import { readyNodes } from './graph.mjs';
+import { openJournal } from './journal.mjs';
 import { logRevision } from './ops.mjs';
 import { isListed, readPolicy } from './policy.mjs';
 import { canonicalRepo, githubRepo, nodeRepoKeys, parseRef, repoKey } from './repos.mjs';
@@ -52,23 +53,56 @@ function needOf({ plan, nodes }, policy, key, name) {
   };
 }
 
+/** Lines about a running sync: one when a repository starts and ends, and one every few seconds in between. */
+function progressOf(ctx, total) {
+  const say = ctx.progress ?? (() => {});
+  const clock = ctx.clock ?? Date.now;
+  const start = clock();
+  let current = '';
+  let spoke = start;
+  const tell = (text) => { spoke = clock(); say(`${text} (${Math.round((clock() - start) / 1000)} s)`); };
+  return {
+    begin(name, i) { current = `[${i + 1}/${total}] ${name}`; tell(`${current}: reading`); },
+    onRequest(count) { if (current && clock() - spoke >= 5000) tell(`${current}: still reading, ${count} requests so far`); },
+    end(text) { tell(`${current}: ${text}`); },
+  };
+}
+
+/** Read one repository. An earlier run that was cut off is finished first; then what changed since is read as usual. */
+function readRepo(ctx, client, key, before, need) {
+  const file = journalFile(cacheDir(ctx.env), key);
+  const journal = openJournal(file, ctx.now);
+  client.keepIn(journal);
+  const read = refreshRepo(client, before, need, new Date(journal.startedAt));
+  client.keepIn(null);
+  if (!read.ok) return read;
+  const facts = journal.replayed() ? refreshRepo(client, read.value, need, ctx.now) : ok({ ...read.value, fetchedAt: ctx.now.toISOString() });
+  // Even when only the second read failed, the first is whole; it keeps the time at which it began.
+  const saved = writeRepoFacts(cacheDir(ctx.env), key, facts.ok ? facts.value : read.value);
+  if (!saved.ok) return { ...err(`the facts cache: ${saved.error}`), kind: 'cache' };
+  journal.close();
+  return facts;
+}
+
 /** Refresh each repository; one that fails keeps its old facts. Returns [{ key, name, ok, kind, error, fetchedAt }]. */
-function refreshAll(ctx, state, { policy, facts, repos }, only) {
+function refreshAll(ctx, state, { policy, facts, repos }, only, seconds) {
   const wanted = [...repos.found].filter(([key]) => !only || only.includes(key));
   if (wanted.length === 0) return [];
-  const client = connect(ctx.github ?? runGh);
+  const progress = progressOf(ctx, wanted.length);
+  const client = connect(ctx.github ?? runGh, { seconds, clock: ctx.clock, onRequest: progress.onRequest });
   let stopped = client.ok ? null : client;
-  return wanted.map(([key, name]) => {
+  return wanted.map(([key, name], i) => {
     const before = facts.repos[key];
     const entry = { key, name, fetchedAt: before?.fetchedAt ?? null };
     if (stopped) return { ...entry, ok: false, kind: stopped.kind, error: stopped.error };
-    const read = refreshRepo(client.value, before, needOf(state, policy, key, name), ctx.now);
-    if (!read.ok) {
-      if (stopsEverything(read.kind)) stopped = read;
-      return { ...entry, ok: false, kind: read.kind, error: read.error };
-    }
-    const saved = writeRepoFacts(cacheDir(ctx.env), key, read.value);
-    return saved.ok ? { ...entry, ok: true, fetchedAt: read.value.fetchedAt } : { ...entry, ok: false, kind: 'cache', error: `the facts cache: ${saved.error}` };
+    const asked = client.value.requests();
+    progress.begin(name, i);
+    const need = needOf(state, policy, key, name);
+    const read = readRepo(ctx, client.value, key, before, need);
+    const requests = client.value.requests() - asked;
+    progress.end(read.ok ? `${Object.keys(read.value.pulls).length} pull requests known, ${need.recorded.length} recorded in the plan, ${requests} requests` : read.error);
+    if (!read.ok && stopsEverything(read.kind)) stopped = read;
+    return read.ok ? { ...entry, ok: true, requests, fetchedAt: read.value.fetchedAt } : { ...entry, ok: false, requests, kind: read.kind, error: read.error };
   });
 }
 
@@ -110,6 +144,25 @@ function attentionFor({ plan, nodes }, facts, matches) {
   });
   const perRepo = Object.values(facts.repos).flatMap((repo) => Object.entries(repo.bases).filter(([, b]) => !b.complete).map(([branch, b]) => ({ kind: 'history-incomplete', nodes: [], text: `${branch} of ${repo.name}: ${b.reason}; look for reverts, then run sync --accept-history ${repo.name} ${branch}` })));
   return [...perNode, ...perRepo];
+}
+
+/** Recorded pull requests that cannot count for their node, by cause, and the names that an alias would explain. */
+function uncountedIn(matches, unresolved) {
+  const all = [...matches.byNode.values()];
+  const foreign = (cause) => new Set(all.flatMap((m) => m.foreign.filter((f) => f.cause === cause).map((f) => f.ref))).size;
+  const [repository, author, missing] = [foreign('repository'), foreign('author'), new Set(all.flatMap((m) => m.missing)).size];
+  return { total: repository + author + missing, repository, author, missing, undeclared: unresolved };
+}
+
+/** The last lines of a report when recorded pull requests cannot count: how many, why, and what to do. */
+function uncountedLines({ total, repository, author, missing, undeclared }) {
+  if (total === 0) return [];
+  const causes = [
+    repository ? `${repository} in a repository that their node does not name` : '',
+    author ? `${author} from a fork or someone who may not push` : '', missing ? `${missing} unknown to GitHub` : '',
+  ].filter(Boolean).join(', ');
+  const advice = undeclared.length ? `Declare what these names mean: ${undeclared.map((n) => clean(n)).join(', ')}. Use repo alias <owner/repo> <name>.` : 'Set the repos of those nodes.';
+  return [`WARNING: ${total} recorded pull request(s) cannot count, so sync says too little about their nodes: ${causes}.`, ...(repository ? [advice] : [])];
 }
 
 /** Compare plan and facts: stages, and the records and moves that `--apply` would write. Nodes of unread repositories stay as they are. */
@@ -167,7 +220,7 @@ function applyProposals(ctx, read, proposals, fresh) {
 
 const line = (label, id, text) => `${label.padEnd(9)} ${id ? `${id}  ` : ''}${clean(text, 400)}`;
 
-function report(ctx, { repos, unresolved, stages, findings, attention, overlaps, listOverlaps, applied, skipped, files, revision }) {
+function report(ctx, { repos, unresolved, stages, findings, attention, overlaps, uncounted, listOverlaps, applied, skipped, files, revision }) {
   const left = new Set(skipped.map((s) => s.id));
   const proposals = stages.filter((s) => hasProposal(s) && !left.has(s.id));
   const groups = overlapGroups(overlaps);
@@ -193,8 +246,8 @@ function report(ctx, { repos, unresolved, stages, findings, attention, overlaps,
     : applied ? `changed ${files.join(', ')}\nnew revision ${revision}`
       : `dry run: no plan file was changed. To write these ${proposals.length} node(s): sync --apply (to insist on exactly this plan, add --if-revision ${revision})`;
   return {
-    text: [...lines, end].join('\n'), code: repos.every((r) => r.ok) ? 0 : 1,
-    data: { applied: applied && proposals.length > 0, revision, files, skipped, repositories: repos.map(({ key: _key, ...r }) => r), unresolved, stages: stages.filter((s) => s.stage !== 'open' || s.prs.length).map(({ merged: _merged, ...s }) => s), findings: findings.map((f) => ({ ...f, title: clean(f.title) })), attention, overlaps: { groups, ...(listOverlaps ? { pairs: overlaps } : {}) } },
+    text: [...lines, end, ...uncountedLines(uncounted)].join('\n'), code: repos.every((r) => r.ok) ? 0 : 1,
+    data: { applied: applied && proposals.length > 0, revision, files, skipped, repositories: repos.map(({ key: _key, ...r }) => r), unresolved, uncounted, stages: stages.filter((s) => s.stage !== 'open' || s.prs.length).map(({ merged: _merged, ...s }) => s), findings: findings.map((f) => ({ ...f, title: clean(f.title) })), attention, overlaps: { groups, ...(listOverlaps ? { pairs: overlaps } : {}) } },
   };
 }
 
@@ -223,13 +276,15 @@ export function syncCommand(ctx, pos, f) {
   const only = f.repo?.map((r) => repoKey(state.plan, r) ?? r);
   const stranger = only?.find((key) => !before.value.repos.found.has(key));
   if (stranger) return err(`the plan uses no repository ${stranger}`);
-  const repos = refreshAll(ctx, state, before.value, only);
+  const seconds = f['max-seconds'] ? Number(last(f, 'max-seconds')) : RUN_SECONDS;
+  if (!(seconds > 0)) return usageErr('--max-seconds needs a number above 0');
+  const repos = refreshAll(ctx, state, before.value, only, seconds);
   const now = known(ctx, state);
   if (!now.ok) return now;
   const fresh = new Set(repos.filter((r) => r.ok).map((r) => r.key));
   const result = compare(state, now.value, fresh);
   const proposals = result.stages.filter(hasProposal);
-  const base = { ...result, repos, unresolved: now.value.repos.unresolved, listOverlaps: f.overlaps === true, applied: f.apply === true, skipped: [], files: [], revision: planRevision(state) };
+  const base = { ...result, repos, unresolved: now.value.repos.unresolved, uncounted: uncountedIn(now.value.matches, now.value.repos.unresolved), listOverlaps: f.overlaps === true, applied: f.apply === true, skipped: [], files: [], revision: planRevision(state) };
   if (!f.apply || proposals.length === 0) return ok(report(ctx, base));
   const saved = applyProposals(ctx, state, proposals, fresh);
   if (!saved.ok) return saved;

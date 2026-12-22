@@ -49,7 +49,7 @@ export function matchPulls({ plan, nodes }, facts) {
       const pull = facts.repos[repo]?.pulls[number];
       if (!pull) { if (facts.repos[repo]) byNode.get(node.id).missing.push(ref); continue; }
       const why = whyForeign(plan, node, repo, pull);
-      if (why) byNode.get(node.id).foreign.push({ ref, why });
+      if (why) byNode.get(node.id).foreign.push({ ref, why, cause: nodeRepoKeys(plan, node).keys.includes(repo) ? 'author' : 'repository' });
       else byNode.get(node.id).recorded.push({ ref, key, repo, pull });
     }
   }

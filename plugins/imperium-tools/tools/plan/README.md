@@ -36,7 +36,7 @@ Every command takes `--plan <dir>`. An edit either changes the plan or changes n
 | `init --title <t>` | Start a plan in the folder. |
 | `add <ID> --title <t> [--group g --kind k --size s --status s --depends A,B --repo r --path p --accept text --security --reason r --notes n]` | Add a node. `--repo`, `--path` and `--accept` repeat. A new group is created on first use. |
 | `set <ID> <field> <value>... [--pr o/r#N --issue o/r#N --accept text --check n --uncheck n --note text]` | Set `title`, `group`, `kind`, `status`, `size`, `security`, `security-reason`, `blocked-reason`, `notes`, `repos` or `paths`; link a PR or issue; add, tick or untick acceptance items (numbered from 1); append a note. `in-progress` and `in progress` both work. A node with unticked checks becomes `done` only with `--force --note <why>`; the normal way is `accept`. |
-| `sync [--repo r] [--overlaps]` | Compare the plan with GitHub and print what would change. See [following work on GitHub](#following-work-on-github). |
+| `sync [--repo r] [--overlaps] [--max-seconds <n>]` | Compare the plan with GitHub and print what would change. See [following work on GitHub](#following-work-on-github). |
 | `sync --apply [--if-revision <revision>]` | The same, then write the printed `RECORD` and `MOVE` lines. |
 | `sync --accept-history <owner/repo> <branch>` | Accept a gap in a branch's history after you have looked for reverts. |
 | `complete <ID> --prs <owner/repo#N,...>` | Confirm that these are all pull requests of the node. |
@@ -79,20 +79,24 @@ GitHub shows what was merged. Only you decide what that means for the plan. So f
 | `ATTENTION` | Suspected reverts, recorded pull requests that cannot count, and gaps in a branch's history. |
 | `OVERLAP` | For each top folder, how many pairs of open pull requests of different nodes change the same file. `--overlaps` lists the pairs as `PAIR` lines. |
 
+If recorded pull requests cannot count for their node, the report ends with a `WARNING` that gives their number and the reason (`uncounted` in JSON). Usually a short repository name needs `repo alias`. Fix that first: until then `sync` says too little about those nodes.
+
+**How long it takes.** Progress goes to stderr, one line when each repository starts and ends and one every few seconds in between. A request may take 60 seconds and a run 300, or what `--max-seconds` says. A run that is cut off keeps what it read, even inside a repository; run `sync` again to go on. For a plan of 585 nodes with 300 recorded pull requests in ten repositories, the tests count about 60 requests for the first run and 30 for a later one. Busy repositories need more the first time, one for each further 100 pull requests, commits or branches.
+
 **When a pull request matches a node.** Its repository is one of the node's repositories, it does not come from a fork, its author is an owner, member or collaborator, and both its title and its branch `node/<id-slug>` name that one node. A title or a branch alone is only a suggestion.
 
 **When merged work can be used.** All of these hold:
 
 - You confirmed its pull requests, and no other recorded or matching pull request has appeared since. One that was closed without a merge does not count.
 - Each merge commit is in a branch that `policy.json` lists for that repository. A dependent in the same repository needs one branch that contains all of its dependencies.
-- Nothing says that it reverts the work: neither a pull request nor a commit on a listed branch. The tool reads `This reverts commit <sha>`, `Reverts owner/repo#N` and `Revert "... (#N)"`. It cannot find a revert that says none of these.
+- Nothing says that it reverts the work: neither a pull request nor a commit on a listed branch. The tool reads `This reverts commit <sha>`, `Reverts owner/repo#N` and `Revert "... (#N)"`. It cannot find a revert that says none of these. The first `sync` reads pull requests back to the oldest merge that unfinished work depends on.
 - No check is recorded as unmet, and the title is not recorded as uncovered.
 
 A node that is already `done` stays usable without `complete`. Only a suspected revert blocks it.
 
 `complete`, `accept` and `ready` use the stored facts and tell you how old they are. Run `sync` first when it matters.
 
-**Reasons:** `pr-set` (not confirmed, or the set changed), `dep-open` (not merged), `base-not-listed`, `not-contained`, `external-not-released`, `revert-suspected`, `dep-unmet`, `history-incomplete` (a forced push, or more than 2,000 commits to read), `facts-unavailable` (run `sync`).
+**Reasons:** `pr-set` (not confirmed, or the set changed), `dep-open` (not merged), `base-not-listed`, `not-contained`, `external-not-released`, `revert-suspected`, `dep-unmet`, `history-incomplete` (a forced push, or more than 2,000 commits or 3,000 pull requests to read), `facts-unavailable` (run `sync`).
 
 **What leaves your computer.** Requests hold repository names, pull request numbers, and commits, dates and page cursors that GitHub itself returned. IDs, titles, notes, checks, paths and the branch names in your policy stay on your computer. `sync` stops while fewer than 500 GitHub requests are left in the hour, and says when more are available. Titles from GitHub are data: they are shortened, cleaned of control characters and never part of a command.
 

@@ -151,6 +151,53 @@ for (const [how, revert] of Object.entries(REVERTS)) {
   });
 }
 
+test('1.12 a revert that uses the name a repository had before still blocks', (t) => {
+  const repo = 'Densetsu152637/Imperium-App';
+  const p = makePlan(t, [['add', 'DB-3', '--title', 'x', '--repo', repo, '--status', 'in review'], ['set', 'DB-3', '--pr', `${repo}#1`]], { policy: { schema: 1, bases: { [repo]: ['main'] } } });
+  const app = p.github.repo(repo).open(1).merge(1);
+  confirm(p, `${repo}#1`);
+  const judge = () => {
+    must(p.go('sync'));
+    const state = must(loadPlan(p.dir));
+    const { facts } = annotate(state, readFacts(p.env.IMPERIUM_PLAN_CACHE_DIR, [repo.toLowerCase()]));
+    return usable(state.plan, state.nodes.get('DB-3'), facts, must(readPolicy(p.dir, state.plan))).code;
+  };
+  assert.equal(judge(), '');
+  app.open(2, { body: 'Reverts Densetsu152637/Imperium-AI#1' }).merge(2);
+  assert.equal(judge(), 'revert-suspected');
+});
+
+test('1.12 the first sync finds a revert behind hundreds of newer pull requests', (t) => {
+  const p = merged(t);
+  p.api.open(2, { title: 'Undo', body: 'Reverts acme/api#1' }).merge(2);
+  p.api.commits.get(p.api.mergeCommit(2)).message = 'Undo';
+  for (let n = 3; n < 700; n += 1) p.api.open(n).edit(n, { state: 'CLOSED' });
+  confirm(p, 'acme/api#1');
+  assert.equal(verdict(p).code, 'revert-suspected');
+});
+
+test('a merge older than any that mattered before makes the next sync read further back', (t) => {
+  const p = makePlan(t, [add('DB-3', '--status', 'in review'), add('API-7', '--depends', 'DB-3')]);
+  const api = p.github.repo('acme/api').open(1).merge(1).open(2, { title: 'Undo', body: 'Reverts acme/api#1' }).merge(2);
+  api.commits.get(api.mergeCommit(2)).message = 'Undo';
+  for (let n = 3; n < 700; n += 1) api.open(n).edit(n, { state: 'CLOSED' });
+  must(p.go('sync'));
+  must(p.go('set', 'DB-3', '--pr', 'acme/api#1'));
+  confirm(p, 'acme/api#1');
+  assert.equal(verdict(p).code, 'revert-suspected');
+});
+
+test('more changed pull requests than sync reads leave every base incomplete until root accepts it', (t) => {
+  const p = merged(t);
+  for (let n = 3; n < 3300; n += 1) p.api.open(n).edit(n, { state: 'CLOSED' });
+  confirm(p, 'acme/api#1');
+  assert.equal(verdict(p).code, 'history-incomplete');
+  assert.equal(verdict(p).code, 'history-incomplete');
+  assert.deepEqual(p.ready(), []);
+  must(p.go('sync', '--accept-history', 'acme/api', 'main'));
+  assert.equal(verdict(p).ok, true);
+});
+
 test('an outsider cannot stop work with an open revert, and undoing a commit inside the pull request is no revert', (t) => {
   const p = merged(t);
   confirm(p, 'acme/api#1');
