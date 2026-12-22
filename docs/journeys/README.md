@@ -1,6 +1,6 @@
 # User journeys
 
-One row per journey, written under [user journeys](../../skills/user-journeys/SKILL.md).
+One row per journey, written under the user journeys skill of Imperium-Doctrine.
 
 | Id | Persona | Goal | Area | Status | Last walked revision |
 | -- | ------- | ---- | ---- | ------ | -------------------- |

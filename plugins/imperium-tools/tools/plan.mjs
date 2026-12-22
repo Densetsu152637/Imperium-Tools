@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Plan tool: a plan or roadmap kept as data (one JSON file per node) instead of one huge Markdown file.
 //
-//   node scripts/plan.mjs <command> --plan <dir> [--json] [--if-revision <revision>] ...
+//   node tools/plan.mjs <command> --plan <dir> [--json] [--if-revision <revision>] ...
+//   --version                                 the tool's release version
 //   revision                                  pass this fingerprint to each decision read and the resulting edit
 //   init --title <t>                          start a plan in <dir>
 //   add <ID> --title <t> [--group g --kind k --size s --status s --repo r --path p --depends A,B --accept text
@@ -20,13 +21,13 @@
 //   import-md <plan.md> [--source-ref ref --alias-map <file>]   import a staged plan or ecosystem roadmap
 //
 // Exit 0 on success, 1 on an error or a failed check, 2 on a usage error. No error escapes as a throw. The library is in
-// scripts/plan/; the guide is guides/plan-tool.md.
+// tools/plan/; the reference is tools/plan/README.md.
 import fs from 'node:fs';
 import path from 'node:path';
-import { isMain } from './hooks/lib/hook-io.mjs';
 import { checkPlan, formatFindings } from './plan/check.mjs';
 import { byHolds, chainRoot, holdCounts, oversplitChains, readyNodes } from './plan/graph.mjs';
 import { parseStagedPlan } from './plan/importmd.mjs';
+import { isMain } from './plan/is-main.mjs';
 import { addNode, editDeps, editGate, logRevision, mergeNodes, moveToIssue, setFields, splitNode } from './plan/ops.mjs';
 import { renderPlan } from './plan/render.mjs';
 import { addRepoAliases, canonicalRepo, describeRepos, nodeRepos, removeRepoAliases, unknownReposNote } from './plan/repos.mjs';
@@ -37,8 +38,9 @@ import { cloneState, commitChanges, loadPlan, planPaths, planRevision, readPlanD
 import { buildModel } from './plan/view/model.mjs';
 import { viewPage } from './plan/view/page.mjs';
 import { checkTarget } from './plan/view/target.mjs';
+import { VERSION } from './plan/version.mjs';
 
-const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|gate|repo|revision|show|list|ready|oversplit|check|render|view|import-md --plan <dir> [--json] [--if-revision <revision>] (see the header of scripts/plan.mjs)';
+const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|gate|repo|revision|show|list|ready|oversplit|check|render|view|import-md --plan <dir> [--json] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
 const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force']);
 const VALUE_FLAGS = new Set(['if-revision', 'plan', 'title', 'group', 'kind', 'size', 'status', 'repo', 'path', 'depends', 'accept', 'notes', 'note', 'reason', 'pr', 'issue', 'check', 'uncheck', 'as', 'part', 'part-title', 'out', 'node', 'source-ref', 'alias-map', 'made-at', 'made-from']);
 
@@ -63,6 +65,8 @@ export function parseArgv(argv) {
 }
 
 const one = (f, k) => f[k]?.[f[k].length - 1];
+/** A setting from the environment: IMPERIUM_PLAN_<name>, or the older DOCTRINE_PLAN_<name>. */
+const setting = (env, name) => env[`IMPERIUM_PLAN_${name}`] || env[`DOCTRINE_PLAN_${name}`];
 const csv = (f, k) => (f[k] ?? []).flatMap((v) => v.split(',')).map((x) => x.trim()).filter(Boolean);
 const pad = (rows) => {
   const w = rows[0].map((_, c) => Math.max(...rows.map((r) => String(r[c]).length)));
@@ -299,11 +303,13 @@ const COMMANDS = {
 /**
  * Run one command. Returns a Result of the output text (`code` is a non-zero exit code for a failed check; `notes` are
  * remarks that main prints on stderr, so --json output keeps its shape).
- * opts: { env, now (a Date), io (fs functions for tests), lockWaitMs }; the environment variables DOCTRINE_PLAN_DIR,
- * DOCTRINE_PLAN_NOW (an ISO time) and DOCTRINE_PLAN_LOCK_WAIT_MS set the plan directory, the clock and the lock wait.
+ * opts: { env, now (a Date), io (fs functions for tests), lockWaitMs }. The environment variables IMPERIUM_PLAN_DIR,
+ * IMPERIUM_PLAN_NOW (an ISO time) and IMPERIUM_PLAN_LOCK_WAIT_MS set the plan directory, the clock and the lock wait.
+ * The older DOCTRINE_PLAN_* names still work; the IMPERIUM_PLAN_* one wins when both are set.
  */
 export function run(argv, opts = {}) {
   const env = opts.env ?? process.env;
+  if (argv.length === 1 && argv[0] === '--version') return { ok: true, value: VERSION, notes: [] };
   const parsed = parseArgv(argv);
   if (!parsed.ok) return parsed;
   const { pos, flags } = parsed.value;
@@ -312,9 +318,9 @@ export function run(argv, opts = {}) {
   if (!known || flags.help) return usageErr(cmd && !known ? `unknown command ${cmd}\n${USAGE}` : USAGE);
   const stray = Object.keys(FLAG_COMMANDS).find((name) => flags[name] && !FLAG_COMMANDS[name].includes(cmd));
   if (stray) return usageErr(`--${stray} is not supported by ${cmd}`);
-  const dir = one(flags, 'plan') ?? env.DOCTRINE_PLAN_DIR;
-  if (!dir) return usageErr('give --plan <dir> (or set DOCTRINE_PLAN_DIR)');
-  const now = opts.now ?? new Date(env.DOCTRINE_PLAN_NOW || Date.now());
+  const dir = one(flags, 'plan') ?? setting(env, 'DIR');
+  if (!dir) return usageErr('give --plan <dir> (or set IMPERIUM_PLAN_DIR)');
+  const now = opts.now ?? new Date(setting(env, 'NOW') || Date.now());
   const expected = one(flags, 'if-revision');
   if (flags['if-revision'] && (flags['if-revision'].length !== 1 || !/^[0-9a-f]{64}$/.test(expected))) {
     return usageErr('--if-revision needs exactly one revision from the revision command');
@@ -322,7 +328,7 @@ export function run(argv, opts = {}) {
   if (expected !== undefined && ['init', 'revision', 'check'].includes(cmd)) {
     return usageErr(`--if-revision is not supported by ${cmd}`);
   }
-  const ctx = { expected, dir: path.resolve(dir), now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (env.DOCTRINE_PLAN_LOCK_WAIT_MS ? Number(env.DOCTRINE_PLAN_LOCK_WAIT_MS) : undefined) };
+  const ctx = { expected, dir: path.resolve(dir), now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (setting(env, 'LOCK_WAIT_MS') ? Number(setting(env, 'LOCK_WAIT_MS')) : undefined) };
   if (['add', 'set', 'show', 'move-to-issue', 'split', 'dep'].includes(cmd) && !pos[1]) return usageErr(`${cmd} needs a node ID`);
   const r = COMMANDS[cmd](ctx, pos, flags);
   if (!r.ok) return r;

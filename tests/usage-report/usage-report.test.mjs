@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gateOf, median } from '../../scripts/usage-report.mjs';
+import { gateOf, median } from '../../plugins/imperium-tools/tools/usage-report.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const script = resolve(here, '../../scripts/usage-report.mjs');
+const script = resolve(here, '../../plugins/imperium-tools/tools/usage-report.mjs');
 const session = join(here, 'fixtures', 'session.jsonl');
 const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
 const json = (...args) => { const r = run(...args, '--json'); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); };

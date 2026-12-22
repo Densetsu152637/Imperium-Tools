@@ -2,12 +2,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { REPO_ROOT, makeTmp } from '../hooks/helpers.mjs';
-import { run } from '../../scripts/plan.mjs';
-import { loadPlan } from '../../scripts/plan/store.mjs';
+import { TOOLS, makeTmp } from './helpers.mjs';
+import { run } from '../../plugins/imperium-tools/tools/plan.mjs';
+import { loadPlan } from '../../plugins/imperium-tools/tools/plan/store.mjs';
 
-export const CLI = path.join(REPO_ROOT, 'scripts', 'plan.mjs');
-export const VIEW = path.join(REPO_ROOT, 'scripts', 'plan', 'view');
+export const CLI = path.join(TOOLS, 'plan.mjs');
+export const VIEW = path.join(TOOLS, 'plan', 'view');
 
 /** Temporary folders made so far; each test file removes them at its end. */
 export const tmps = [];

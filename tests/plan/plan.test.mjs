@@ -3,11 +3,11 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
-import { makeTmp, rmTmp, REPO_ROOT } from '../hooks/helpers.mjs';
-import { run } from '../../scripts/plan.mjs';
-import { withLock } from '../../scripts/plan/store.mjs';
+import { makeTmp, rmTmp, REPO_ROOT, TOOLS } from './helpers.mjs';
+import { run } from '../../plugins/imperium-tools/tools/plan.mjs';
+import { withLock } from '../../plugins/imperium-tools/tools/plan/store.mjs';
 
-const CLI = path.join(REPO_ROOT, 'scripts', 'plan.mjs');
+const CLI = path.join(TOOLS, 'plan.mjs');
 const FIXTURE = path.join(REPO_ROOT, 'tests', 'plan', 'fixture');
 const FIXTURE_PLAN = path.join(FIXTURE, 'plan');
 const GOLDEN = path.join(REPO_ROOT, 'tests', 'plan', 'golden');
@@ -425,7 +425,7 @@ describe('render', () => {
       assert.equal(
         fs.readFileSync(path.join(out, name), 'utf8'),
         fs.readFileSync(path.join(GOLDEN, name), 'utf8').replace(/\r\n/g, '\n'), // a Windows checkout may hold CRLF
-        `${name} differs from tests/plan/golden (regenerate: node scripts/plan.mjs render --plan tests/plan/fixture/plan --out tests/plan/golden)`,
+        `${name} differs from tests/plan/golden (regenerate: node plugins/imperium-tools/tools/plan.mjs render --plan tests/plan/fixture/plan --out tests/plan/golden)`,
       );
     }
   });
@@ -498,9 +498,9 @@ describe('import-md', () => {
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'plan.json'), 'utf8')).title, 'Sample import');
   });
 
-  test('reads the Doctrine plan template itself', () => {
+  test('reads the Doctrine plan template', () => {
     const dir = fresh();
-    must(run(['import-md', path.join(REPO_ROOT, 'skills', 'implementation-planning', 'plan-template.md'), '--plan', dir], { now: NOW }));
+    must(run(['import-md', path.join(FIXTURE, 'plan-template.md'), '--plan', dir], { now: NOW }));
     assert.deepEqual(json(dir, 'list').map((n) => n.id), ['N1', 'N2', 'N3', 'N4']);
     assert.deepEqual(node(dir, 'N3').depends, ['N1', 'N2']);
     assert.deepEqual(json(dir, 'ready'), ['N1', 'N2']);

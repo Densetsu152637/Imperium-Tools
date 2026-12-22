@@ -4,11 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { makeTmp, REPO_ROOT, rmTmp } from '../hooks/helpers.mjs';
-import { run } from '../../scripts/plan.mjs';
-import { takeGuard } from '../../scripts/plan/store.mjs';
+import { makeTmp, REPO_ROOT, TOOLS, rmTmp } from './helpers.mjs';
+import { run } from '../../plugins/imperium-tools/tools/plan.mjs';
+import { takeGuard } from '../../plugins/imperium-tools/tools/plan/store.mjs';
 
-const CLI = path.join(REPO_ROOT, 'scripts', 'plan.mjs');
+const CLI = path.join(TOOLS, 'plan.mjs');
 const IMPORT = ['import-md', path.join(REPO_ROOT, 'tests', 'plan', 'fixture', 'plan.md')];
 const TIMEOUT_MS = 20_000;
 
@@ -86,7 +86,7 @@ test('two guarded writers sharing a revision produce exactly one winner', async 
 
 // A writer takes the plan lock once per round. Inside the lock it creates a sentinel exclusively, holds it briefly and
 // removes it; a second writer inside the lock at the same moment finds the sentinel and counts an overlap.
-const STORE = pathToFileURL(path.join(REPO_ROOT, 'scripts', 'plan', 'store.mjs')).href;
+const STORE = pathToFileURL(path.join(TOOLS, 'plan', 'store.mjs')).href;
 const WRITER = `import fs from 'node:fs';
 import { withLock } from ${JSON.stringify(STORE)};
 const [dir, rounds] = process.argv.slice(2);

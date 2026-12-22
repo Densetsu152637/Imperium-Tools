@@ -11,7 +11,7 @@ const ENTRANCE = /AGENTS\.leaf\.md|profiles[\\/]+AGENTS\.[\w-]+\.md/;
 const GATE_ID = /^(.+)\/(gate-(?:plan|impl))-r\d+$/;
 const FIX_ID = /^(.+)\/fix-r\d+$/;
 
-const HELP = `usage: node scripts/usage-report.mjs <session.jsonl> [options]
+const HELP = `usage: node tools/usage-report.mjs <session.jsonl> [options]
 
 Reports turns, context, cache read/write, output and weighted units for a root session
 transcript and every subagents/agent-*.jsonl beside it, deduplicated by message id.

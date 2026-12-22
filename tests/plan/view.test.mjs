@@ -6,12 +6,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { after, describe, test } from 'node:test';
-import { rmTmp } from '../hooks/helpers.mjs';
-import { newNode } from '../../scripts/plan/schema.mjs';
-import { webUrl } from '../../scripts/plan/view/client/dom.mjs';
-import { STATE_KEYS } from '../../scripts/plan/view/client/filters.mjs';
-import { CLIENT_MODULES, clientScript, viewPage } from '../../scripts/plan/view/page.mjs';
-import { checkTarget } from '../../scripts/plan/view/target.mjs';
+import { rmTmp } from './helpers.mjs';
+import { newNode } from '../../plugins/imperium-tools/tools/plan/schema.mjs';
+import { webUrl } from '../../plugins/imperium-tools/tools/plan/view/client/dom.mjs';
+import { STATE_KEYS } from '../../plugins/imperium-tools/tools/plan/view/client/filters.mjs';
+import { CLIENT_MODULES, clientScript, viewPage } from '../../plugins/imperium-tools/tools/plan/view/page.mjs';
+import { checkTarget } from '../../plugins/imperium-tools/tools/plan/view/target.mjs';
 import { VIEW, add, embedded, go, mixed, must, page, refused, seed, tmp, tmps } from './view-helpers.mjs';
 
 after(() => tmps.forEach(rmTmp));

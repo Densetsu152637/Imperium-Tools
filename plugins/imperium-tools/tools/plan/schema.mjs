@@ -80,7 +80,7 @@ export function validatePlanDoc(p) {
   if (!isObj(p)) return ['plan.json must be an object'];
   const m = [];
   if (typeof p.schema !== 'number') m.push('schema must be a number');
-  else if (p.schema > SCHEMA_VERSION) m.push(`schema ${p.schema} is newer than this tool understands (${SCHEMA_VERSION}); update Doctrine`);
+  else if (p.schema > SCHEMA_VERSION) m.push(`schema ${p.schema} is newer than this tool understands (${SCHEMA_VERSION}); update Imperium-Tools`);
   else if (p.schema !== SCHEMA_VERSION) m.push(`schema ${p.schema} is not supported (expected ${SCHEMA_VERSION})`);
   if (!isStr(p.title) || !p.title.trim()) m.push('title must be a non-empty string');
   if ('source' in p && (!isObj(p.source) || !isStr(p.source.ref) || !isStr(p.source.revision))) m.push('source must have ref and revision');

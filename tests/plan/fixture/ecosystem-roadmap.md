@@ -9,7 +9,7 @@ Single authoritative store for the sample. 2 nodes, 1 edges and 2 gates (revisio
 - Group ID: `build`. Goal: Ship the sample.
 - Rollup: in progress (1 of 2 nodes done).
 - Gate J1 (converted from a root-only join): must hold before gate J2 can start.
-  - [ ] (J1) every input is done: ai#355 (node ai#330)
+  - [ ] (J1) every input is done: ai#902 (node ai#901)
   - [ ] (J1) Confirm [design](../design/sample.md#entry).
 - Gate J2 (new in revision 11.7): must hold before BUILD/2 can start.
   - [ ] (J2) every input is done: gate J1
@@ -17,8 +17,8 @@ Single authoritative store for the sample. 2 nodes, 1 edges and 2 gates (revisio
 
 | ID | Kind | Status | PR | Depends on | Owner | Paths |
 | --- | --- | --- | --- | --- | --- | --- |
-| ai#330 | pr | done | ai#330, research#21 | none | leaf | `ai:src/path` (`file.rs`) |
-| BUILD/2 | pr | pending (security-critical) | — | ai#330 | root | `ai:src/next` |
+| ai#901 | pr | done | ai#901, research#905 | none | leaf | `ai:src/path` (`file.rs`) |
+| BUILD/2 | pr | pending (security-critical) | — | ai#901 | root | `ai:src/next` |
 
 ## Dependency graph
 
@@ -28,13 +28,13 @@ A derived preview.
 
 ### Bodies: Build track
 
-#### PR node ai#330
+#### PR node ai#901
 
-- Title: First node. Kind: pr. Status: done. PR: ai#330, research#21.
-- Aliases: ai#355.
+- Title: First node. Kind: pr. Status: done. PR: ai#901, research#905.
+- Aliases: ai#902.
 - Merged in revision 11.6 (ROADMAP/resize, size class (a)): code and docs.
 - Checklist:
-  - [x] (ai#355) Verify [the original checks](#original-checks).
+  - [x] (ai#902) Verify [the original checks](#original-checks).
     A continuation.
 - Outcome: Merged with the notes intact.
 

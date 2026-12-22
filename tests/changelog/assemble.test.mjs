@@ -1,4 +1,4 @@
-// The changelog fragment assembler (scripts/changelog-assemble.mjs) against temporary repository folders: fragment
+// The changelog fragment assembler (tools/changelog-assemble.mjs) against temporary repository folders: fragment
 // parsing, ordering and section grouping, insertion under the version heading, refusal of a malformed fragment with no
 // partial write, idempotence on an empty changelog.d, and the CLI exit codes.
 import assert from 'node:assert/strict';
@@ -8,9 +8,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, test } from 'node:test';
-import { assemble, insertBlock, main, parseFragment, readFragments, renderBlock } from '../../scripts/changelog-assemble.mjs';
+import { assemble, insertBlock, main, parseFragment, readFragments, renderBlock } from '../../plugins/imperium-tools/tools/changelog-assemble.mjs';
 
-const SCRIPT = fileURLToPath(new URL('../../scripts/changelog-assemble.mjs', import.meta.url));
+const SCRIPT = fileURLToPath(new URL('../../plugins/imperium-tools/tools/changelog-assemble.mjs', import.meta.url));
 const frag = (section, body) => `---\nsection: ${section}\n---\n${body}\n`;
 const HEAD = '# Changelog 0.16\n\n### 0.16.0 (unreleased)\n\n- Existing entry, kept as it is.\n\n### 0.15.0\n\n- Older entry.\n';
 
@@ -302,5 +302,20 @@ describe('fragment names, headings and I/O failures', () => {
     assert.match(r.error, /cannot write CHANGELOG-0\.16\.md/);
     assert.equal(changelog(), before);
     assert.deepEqual(fs.readdirSync(dir()), ['a.md']);
+  });
+});
+
+describe('the tool away from the project', () => {
+  test('without --root the current folder is the project, not the folder the tool is in', () => {
+    fs.writeFileSync(path.join(root, 'CHANGELOG-0.16.md'), HEAD);
+    put('a.md', frag('Added', 'From here.'));
+    const out = execFileSync(process.execPath, [SCRIPT, '--version', '0.16.0', '--dry-run'], { cwd: root, encoding: 'utf8' });
+    assert.deepEqual(JSON.parse(out).fragments, ['a.md']);
+  });
+
+  test("this repository's own fragments are valid", () => {
+    const repo = fileURLToPath(new URL('../..', import.meta.url));
+    const out = execFileSync(process.execPath, [SCRIPT, '--version', '0.0.0', '--dry-run'], { cwd: repo, encoding: 'utf8' });
+    assert.equal(JSON.parse(out).written, false);
   });
 });

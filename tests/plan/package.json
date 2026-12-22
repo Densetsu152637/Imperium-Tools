@@ -1,5 +1,0 @@
-{
-  "private": true,
-  "type": "commonjs",
-  "description": "Pins index.js to CommonJS so that `node --test tests/plan` (a directory argument) runs the suite on Node 22+."
-}
