@@ -32,7 +32,7 @@ A derived preview.
 
 - Title: First node. Kind: pr. Status: done. PR: ai#901, research#905.
 - Aliases: ai#902.
-- Merged in revision 11.6 (ROADMAP/resize, size class (a)): code and docs.
+- Merged in revision 11.6 (SAMPLE/reshape, size class (a)): code and docs.
 - Checklist:
   - [x] (ai#902) Verify [the original checks](#original-checks).
     A continuation.

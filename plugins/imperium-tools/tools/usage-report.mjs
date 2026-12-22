@@ -3,7 +3,7 @@
 // Reads transcripts locally and prints to stdout; nothing leaves the machine.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './plan/is-main.mjs';
 
 // Weighted units: list-price ratios relative to base input.
 export const WEIGHTS = { input: 1, cacheRead: 0.1, cacheWrite: 1.25, output: 5 };
@@ -298,4 +298,4 @@ function main(argv) {
   return 0;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) process.exitCode = main(process.argv.slice(2));
+if (isMain(import.meta.url)) process.exitCode = main(process.argv.slice(2));

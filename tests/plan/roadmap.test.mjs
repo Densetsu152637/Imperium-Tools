@@ -74,7 +74,7 @@ test('roadmap ready excludes stand-alone qualified and external input nodes', ()
     ['optional', 'pending (optional)'], ['deferred', 'pending (deferred, security-critical)'],
     ['candidate', 'pending (candidate)'], ['measured', 'pending (only when measured)'],
     ['input', 'pending', { kind: 'input' }], ['unrefined', 'pending', { kind: 'unrefined' }],
-    ['security', 'pending (security-critical)'], ['pilot', 'pending (pilot, REVIEW-2 waived)'],
+    ['security', 'pending (security-critical)'], ['pilot', 'pending (pilot, GATE-Z9 waived)'],
     ['live', 'pending'], ['done', 'pending', { status: 'done' }],
   ];
   assert.deepEqual(roadmapReadyIds(rows), ['live', 'pilot', 'security']);
