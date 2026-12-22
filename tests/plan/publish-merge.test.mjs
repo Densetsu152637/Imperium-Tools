@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { mergeFiles } from '../../plugins/imperium-tools/tools/plan/merge3.mjs';
+import { decide } from '../../plugins/imperium-tools/tools/plan/merge3.mjs';
 import { git, good } from './live-helpers.mjs';
 import { makePublishWorld, note, refs, state, tip } from './publish-helpers.mjs';
 import { items } from './shared-helpers.mjs';
@@ -19,12 +19,12 @@ test('a file is taken from the side that changed; our own batch coming back is n
     [[null, '1', null], '1'], [[null, null, '1'], '1', 'taken'], [['1', null, '1'], null], [['1', '1', null], null, 'taken'], [['1', null, '2'], undefined, 'conflict'], [['1', '2', null], undefined, 'conflict'], [[null, '1', '2'], undefined, 'conflict'],
   ];
   for (const [[o, l, b, k], want, kind] of cases) {
-    const r = mergeFiles({ old: m({ f: o }), live: m({ f: l }), base: m({ f: b }), batches: k ? [m({ f: k })] : [] });
+    const r = decide({ old: m({ f: o }), live: m({ f: l }), base: m({ f: b }), batches: k ? [{ changed: m({ f: k }), since: new Map() }] : [] });
     const text = JSON.stringify([o, l, b, k]);
     assert.deepEqual([r.conflicts.length, r.takenIn.length], [kind === 'conflict' ? 1 : 0, kind === 'taken' ? 1 : 0], text);
     if (kind !== 'conflict') assert.equal(r.merged.get('f') ?? null, want, text);
   }
-  for (const [side, want] of [['live', '2'], ['base', '3']]) assert.equal(mergeFiles({ old: m({ f: '1' }), live: m({ f: '2' }), base: m({ f: '3' }), take: new Map([['f', side]]) }).merged.get('f'), want);
+  for (const [side, want] of [['live', '2'], ['base', '3']]) assert.equal(decide({ old: m({ f: '1' }), live: m({ f: '2' }), base: m({ f: '3' }), take: new Map([['f', side]]) }).merged.get('f'), want);
 });
 
 test('what the target branch went through decides whose content is the newer one', () => {
@@ -37,9 +37,10 @@ test('what the target branch went through decides whose content is the newer one
     ['0', '2', ['2', '1'], ['1', '2'], '1'], ['0', '3', ['2', '1'], ['1', '2'], 'conflict'], // back to an earlier batch: not ours
     ['0', '1', ['1', null], ['1'], null], ['1', null, [null], [null], null], ['1', null, [null, '1'], [null], '1'], // deletions
     ['0', '1', ['5', '0'], [], 'conflict'], ['0', '0', ['5', '0'], [], '0'],
+    ['0', '0', ['1', '5'], ['1'], 'conflict'], // ours was discarded here, merged there, and changed there by somebody
   ];
   for (const [o, l, values, ours, want] of cases) {
-    const r = mergeFiles({ old: side(o), live: side(l), base: side(values.at(-1)), mainline: new Map([['f', values.map((v) => v ?? undefined)]]), batches: ours.map((v) => new Map([['f', v ?? undefined]])) });
+    const r = decide({ old: side(o), live: side(l), base: side(values.at(-1)), mainline: new Map([['f', values.map((v) => v ?? undefined)]]), batches: ours.map((v) => ({ changed: new Map([['f', v ?? undefined]]), since: new Map() })) });
     assert.equal(r.conflicts.length ? 'conflict' : r.merged.get('f') ?? null, want, JSON.stringify([o, l, values, ours]));
   }
 });
@@ -176,4 +177,45 @@ test('--take needs the exact ID', (t) => {
   for (const id of ['a', 'Z']) assert.match(w.publish(['--take', `base=${id}`]).error, /names no node .*written exactly/);
   assert.deepEqual(state(w), before);
   w.good(['--take', 'base=A']);
+});
+
+test('--no-push takes nothing in, so a later revert on the target branch stays', (t) => {
+  const w = makePublishWorld(t, ABC);
+  note(w, 'A', 'ours');
+  w.good();
+  w.squash({ keepBranch: true });
+  const merged = keep(w, 'A');
+  w.editUp('A', { title: 'theirs' });
+  git(w.repo, 'fetch', '-q', w.remote, '+main:refs/remotes/origin/main');
+  const head = git(w.liveDir, 'rev-parse', 'HEAD');
+  assert.deepEqual(w.good(['--no-push']).takenIn, []);
+  assert.equal(git(w.liveDir, 'rev-parse', 'HEAD'), head);
+  putBack(w, merged);
+  assert.equal(w.good().commit, null);
+  assert.equal(JSON.parse(w.file('A')).title, 'A');
+  assert.doesNotMatch(git(w.remote, 'show', 'main:docs/roadmap/nodes/a.json'), /theirs/);
+});
+
+test('a discarded edit that was merged and then changed by somebody is a conflict', (t) => {
+  const w = makePublishWorld(t, ABC);
+  note(w, 'A', 'too early');
+  w.good();
+  good(w.root('publish', '--discard', 'A', '--note', 'wrong node'));
+  w.squash();
+  w.editUp('A', { title: 'theirs' });
+  const stopped = w.publish();
+  assert.deepEqual([stopped.exit, stopped.data], [5, { code: 'publish-conflict', ids: ['A'] }]);
+  assert.deepEqual([JSON.parse(w.file('A')).notes, JSON.parse(w.file('A')).title], ['', 'A']);
+  assert.deepEqual(w.good(['--take', 'live=A']).nodes.changed, ['A']);
+});
+
+test('a pull request merged between the comparison and the push still counts as ours the next time', (t) => {
+  const w = makePublishWorld(t, ABC);
+  note(w, 'A', 'ours');
+  w.good();
+  good(w.root('publish', '--discard', 'A', '--note', 'wrong node'));
+  note(w, 'B', 'more');
+  w.good([], { onStep: (name) => { if (name === 'plan released') w.squash(); } });
+  assert.deepEqual(w.good().nodes.changed, ['A', 'B']);
+  assert.equal(JSON.parse(w.file('A')).notes, '');
 });

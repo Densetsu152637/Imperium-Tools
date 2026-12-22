@@ -9,12 +9,13 @@ import { err, idCompare, ok, usageErr } from './result.mjs';
 import { readPlanDir, stringify, withLock } from './store.mjs';
 import { clean } from './text.mjs';
 
-/** How many plan files differ from the newest batch, or from the target branch when there is none. */
+/** How many plan files are neither as on the target branch nor as in the newest batch. */
 export function unpublished(ctx) {
   const refs = refsNow(ctx.live);
-  const from = refs.ok ? filesAt(ctx.live, refs.value.batches.at(-1)?.sha ?? 'HEAD') : refs;
-  const now = from.ok ? filesOnDisk(ctx.live) : from;
-  return now.ok ? ok(differing(from.value, now.value).length) : now;
+  const newest = refs.ok ? refs.value.batches.at(-1)?.sha ?? refs.value.end : null;
+  const sides = refs.ok ? [filesAt(ctx.live, 'HEAD'), ...(newest ? [filesAt(ctx.live, newest)] : [])] : [refs];
+  const now = sides.find((r) => !r.ok) ?? filesOnDisk(ctx.live);
+  return now.ok ? ok(differing(sides[0].value, now.value).filter((name) => sides.every((side) => side.value.get(name) !== now.value.get(name))).length) : now;
 }
 
 export function verifyHistory(ctx) {
