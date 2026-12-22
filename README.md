@@ -2,7 +2,7 @@
 
 Standalone tools for working with AI coding agents: small programs with a clear input and output that keep facts out of the model's context until they are needed. They work on their own, and other Imperium projects carry a pinned, verified copy of a release.
 
-**Status:** nothing is released yet. The first release, 0.1.0, is planned with these tools, imported from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine):
+**Version 0.1.0**, the first release, brings these tools, imported from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine):
 
 | Skill | Tool | Reference |
 | ----- | ---- | --------- |
@@ -25,20 +25,48 @@ Nothing runs by itself: the plugin has no hooks, agents, monitors or background 
 
 ## Install
 
-After the first release. These lines are untested until something is published.
+The tools need Node 24 or later and have no dependencies. `main` holds the released version.
 
-Claude Code:
+From GitHub, in Claude Code:
 
 ```
 claude plugin marketplace add Densetsu152637/Imperium-Tools
 claude plugin install imperium-tools@imperium-tools
 ```
 
-Codex:
+From GitHub, in Codex:
 
 ```
 codex plugin marketplace add Densetsu152637/Imperium-Tools
 codex plugin add imperium-tools@imperium-tools
+```
+
+From a local checkout, in Claude Code:
+
+```
+git clone https://github.com/Densetsu152637/Imperium-Tools
+claude plugin marketplace add ./Imperium-Tools
+claude plugin install imperium-tools@imperium-tools
+```
+
+From the same checkout, in Codex:
+
+```
+codex plugin marketplace add ./Imperium-Tools
+codex plugin add imperium-tools@imperium-tools
+```
+
+- Claude Code reads a local checkout in place, so any edit or branch switch there takes effect. Keep it on `main` and develop elsewhere.
+- Codex copies the plugin when you add it. After pulling, run `codex plugin add imperium-tools@imperium-tools` again.
+- The Codex desktop app may not put `codex` on `PATH`; use the program it installs.
+
+To remove:
+
+```
+claude plugin uninstall imperium-tools@imperium-tools
+claude plugin marketplace remove imperium-tools
+codex plugin remove imperium-tools@imperium-tools
+codex plugin marketplace remove imperium-tools
 ```
 
 ## Layout
