@@ -1,9 +1,9 @@
 // What `--release x.y.z` adds: the manifests and the changelog must name that version.
 //   node scripts/check-repo/release.mjs <x.y.z>   prints that version's changelog block, the release notes.
 import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readText } from './files.mjs';
+import { isMain, readText } from './files.mjs';
 
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 // A heading of level 1 to 3 ends a version's block; `####` section headings belong to it.
@@ -41,8 +41,10 @@ export const checkRelease = (root, manifests, release) => {
   ];
 };
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const found = changelogBlock(fileURLToPath(new URL('../..', import.meta.url)), process.argv[2] ?? '');
-  (found.ok ? process.stdout : process.stderr).write(`${found.ok ? found.value.block.join('\n').trimEnd() : found.error}\n`);
-  process.exitCode = found.ok ? 0 : 1;
+  // Notes with nothing in them must fail the release check, not be published.
+  const problems = found.ok ? blockProblems(found.value) : [found.error];
+  process[problems.length ? 'stderr' : 'stdout'].write(`${problems.length ? problems.join('\n') : found.value.block.join('\n').trimEnd()}\n`);
+  process.exitCode = problems.length ? 1 : 0;
 }

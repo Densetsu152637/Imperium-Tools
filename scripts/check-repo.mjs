@@ -5,7 +5,7 @@
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listFiles } from './check-repo/files.mjs';
+import { isMain, listFiles } from './check-repo/files.mjs';
 import { checkImports } from './check-repo/imports.mjs';
 import { checkPlugins, linkProblems, submoduleProblems } from './check-repo/plugins.mjs';
 import { checkPrivateData, redact } from './check-repo/private-data.mjs';
@@ -52,6 +52,6 @@ const main = (args) => {
   return result.ok ? 0 : 1;
 };
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   process.exitCode = main(process.argv.slice(2));
 }

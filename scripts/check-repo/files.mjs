@@ -1,7 +1,8 @@
 // File listing and reading shared by the repository checks.
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const SKIPPED = new Set(['.git', 'node_modules', '.venv', '__pycache__', 'dist']);
 
@@ -38,6 +39,18 @@ export const listFiles = (root) => {
   const files = [...new Set([...walk(root), ...tracked])].sort();
   const recorded = new Set(index.filter(({ mode }) => mode === '120000').map(({ path }) => path));
   return { files, links: files.filter((path) => recorded.has(path) || statOf(root, path).isSymbolicLink()), index };
+};
+
+/**
+ * True when the module at `metaUrl` is the script Node was started with. Both sides are resolved: Node resolves links in
+ * `import.meta.url` but not in `argv`, and the macOS temp folder is behind a link.
+ */
+export const isMain = (metaUrl) => {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(metaUrl));
+  } catch {
+    return false;
+  }
 };
 
 export const readText = (root, path) => readFileSync(join(root, path), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
