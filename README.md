@@ -16,7 +16,7 @@ An exact-maths server (computer algebra over MCP) from [Imperium-App](https://gi
 
 ## Everyday flow with several agents
 
-One person or session coordinates the plan; each agent works in its own Git worktree. `plan.mjs` is `plugins/imperium-tools/tools/plan.mjs`. The coordinator's commands all take `--plan @roadmap --as root`, left out below.
+One person or session coordinates the plan; each agent works in its own Git worktree. `plan.mjs` is `plugins/imperium-tools/tools/plan.mjs`. The coordinator's commands all take `--plan @roadmap --as root`, left out below; except `live init`, which creates `@roadmap`.
 
 Once, in the repository that holds the plan:
 
@@ -26,12 +26,12 @@ Once, in the repository that holds the plan:
 For each piece of work:
 
 1. **Claim** (coordinator): `claim take <ID> --worktree <folder>`, then start the agent in that folder.
-2. **Update** (agent): `claim renew` shows the node and its checks. `update --status "in progress"`, `update --note "<text>"` and `update --evidence "1=<what shows it>" --if-node <revision>` report on it. The agent names no plan or node.
+2. **Update** (agent): `claim renew` shows the node and its checks. `update --status "in progress"`, `update --note "<text>"` and `update --evidence "1=<what shows it>" --if-node <revision>` report on it. Each `update` changes the revision, so run `claim renew` again just before `--evidence`, or it ends with exit code 5. The agent names no plan or node.
 3. **Hand in** (agent): `update --status "in review"`, then `claim end --pr <owner/repo#N>`.
 4. **Finish** (coordinator): `sync --apply`, then `complete <ID> --prs <owner/repo#N>`. When the work is merged, `sync` again and `accept <ID> --met 1 --title-covered yes --if-node <revision>`; `show <ID>` prints the revision. Only this makes the node `done`.
 5. **Publish** (coordinator): `publish` opens or updates one pull request with the plan changes. Merge it yourself.
 
-Limits: the roles prevent mistakes, not intent, so an agent that adds `--as root` or edits the plan files is not stopped. A claim belongs to a folder, not to a particular agent. Release 0.1.0 and older copies know nothing of claims or history. `sync`, `accept` and `publish` need GitHub; `publish` writes the whole plan to a public or internal repository only with `--allow-public`. The full rules are in the [plan tool](plugins/imperium-tools/tools/plan/README.md#one-live-plan-for-many-worktrees).
+Limits: the roles prevent mistakes, not intent, so an agent that adds `--as root` or edits the plan files is not stopped. A claim belongs to a folder, not to a particular agent. Keep a live plan on a local disk, not on a network drive or a synced folder. Release 0.1.0 and older copies know nothing of claims or history. `sync`, `accept` and `publish` need GitHub; `publish` writes the whole plan to a public or internal repository only with `--allow-public`. The full rules are in the [plan tool](plugins/imperium-tools/tools/plan/README.md#one-live-plan-for-many-worktrees).
 
 ## Principles
 
