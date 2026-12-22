@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listFiles } from './check-repo/files.mjs';
 import { checkImports } from './check-repo/imports.mjs';
-import { checkPlugins, linkProblems } from './check-repo/plugins.mjs';
+import { checkPlugins, linkProblems, submoduleProblems } from './check-repo/plugins.mjs';
 import { checkPrivateData, redact } from './check-repo/private-data.mjs';
 import { checkRelease } from './check-repo/release.mjs';
 import { checkSkills } from './check-repo/skills.mjs';
@@ -15,13 +15,14 @@ import { checkSkills } from './check-repo/skills.mjs';
 /** Every problem in the repository at `root`, as `{ ok: true, value } | { ok: false, error: string[] }`. */
 export const checkRepo = (root, { release } = {}) => {
   const base = realpathSync(resolve(root));
-  const { files, links } = listFiles(base);
+  const { files, links, index } = listFiles(base);
   // Links are refused under plugins/, and only the private-data rule reads what a link holds.
   const plain = files.filter((path) => !links.includes(path));
   const plugins = checkPlugins(base, plain);
   const problems = [
     ...plugins.problems,
     ...linkProblems(links),
+    ...submoduleProblems(index),
     ...checkSkills(base, plain),
     ...checkImports(base, plain),
     ...checkPrivateData(base, files),
