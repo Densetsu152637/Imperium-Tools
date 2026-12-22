@@ -34,6 +34,7 @@ const FOUND = {
   'after a rewrite a merged batch counted as not yet arrived': 'edit B, publish take live, publishRace, rewrite 6, publish take base, cherryPick B, publish take base',
   'after a rewrite an edit back to an older content was kept against a deletion': 'remove C, foreignRemove C, foreign A, publishFails take base, rewrite 4, editBack C 2, foreignRemove C, publish take live',
   'a rewrite hid that the target branch had come back': 'foreign A, publishFails take base, rewrite 6, foreignRemove B, remove B, revert B 3, publish take base',
+  'a batch arrived a second time after a rewrite had removed it': 'edit C, publish take live, publishLate, foreignRemove C, remove C, publishFails, rewrite 4, merge, publishLate take live',
   'a closed pull request was opened again after a discard': 'edit A, publish, close, discard A, publish, reopen, merge, publish',
 };
 for (const [name, text] of Object.entries(FOUND)) {

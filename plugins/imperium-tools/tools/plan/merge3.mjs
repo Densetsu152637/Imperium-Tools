@@ -50,8 +50,9 @@ export function decide({ old, live, base, mainline = new Map(), batches = [], ta
     const values = known.length > 0 || o === b ? known : [b];
     const isClaimed = (value) => claims.some((claim) => claim.has(name) && claim.get(name) === value);
     // When the target branch was rewritten, contents may have come and gone there unseen. Then root decides about every file
-    // that our batches could have reached, and about an edit of a file that the new line touched.
-    const isUnclear = isRewritten && (claims.some((claim) => claim.has(name)) || (l !== o && known.length > 0));
+    // that our batches could have reached, and about an edit of a file that the new line touched. The last batch can even
+    // arrive a second time, because the rewrite may have removed it.
+    const isUnclear = isRewritten && (claims.some((claim) => claim.has(name)) || batches.at(-1)?.changed.has(name) || (l !== o && known.length > 0));
     // The target branch had the content of the live plan and went on from there without our help, so its content is newer.
     // If our own work came after it, the live plan had left that work on purpose, for example with --discard.
     const isBehind = l === o ? !values.some(isClaimed) : values.includes(l) && !values.slice(values.lastIndexOf(l) + 1).some(isClaimed);

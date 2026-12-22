@@ -144,6 +144,9 @@ test('after a rewrite of the target branch root decides wherever contents may ha
     const r = decide({ old: f(o), live: f(l), base: f(b), mainline: line.length ? f(line) : new Map(), batches: ours.map((v) => batch(v)), isRewritten: true });
     assert.equal(r.conflicts.length ? 'conflict' : r.merged.get('f'), want, JSON.stringify([o, l, b, line, ours]));
   }
+  // Batch 1 had arrived before the rewrite. As the last one it can arrive again, but not once a later one took its place.
+  const again = (batches) => decide({ old: f('0'), live: f('0'), base: f('1'), mainline: f(['1']), batches, isRewritten: true }).conflicts;
+  assert.deepEqual([again([batch('1', ['1', '0'])]), again([batch('1', ['1', '0']), { changed: new Map([['g', '1']]), since: new Map() }])], [['f'], []]);
   const r = { old: f('0'), live: f('1'), base: f('0'), batches: [batch('1')], isRewritten: true };
   assert.deepEqual(['live', 'base'].map((side) => decide({ ...r, take: f(side) }).merged.get('f')), ['1', '0']);
 });
