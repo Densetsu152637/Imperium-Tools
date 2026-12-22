@@ -60,6 +60,7 @@ function doIt(w, { op, node, pick, take }, seen) {
   const pull = () => w.gh().pulls.at(-1);
   const setPull = (state) => w.setGh({ pulls: w.gh().pulls.map((p, i, all) => (i === all.length - 1 ? { ...p, state } : p)) });
   const isIn = (to) => seen.live.has(node) === to;
+  const isChanged = (id) => seen.next.main.get(id) !== seen.main.get(id);
   ({
     edit: () => { const next = seen.next.live.get(node); if (isIn(true)) w.root('set', node, 'title', next, '--if-node', w.node(node).nodeRevision); else w.root('add', node, '--title', next); },
     remove: () => { if (isIn(true)) w.root('move-to-issue', node, 'o/r#1'); },
@@ -68,14 +69,14 @@ function doIt(w, { op, node, pick, take }, seen) {
     publishFails: () => { fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 }); publish(); fs.rmSync(hook); },
     noPush: () => publish({}, ['--no-push']),
     fetch: () => git(w.repo, 'fetch', '-q', w.remote, '+main:refs/remotes/origin/main'),
-    merge: () => { if (pull()?.state === 'open' && seen.next.main !== seen.main) w.squash({ keepBranch: true }); },
+    merge: () => { if (pull()?.state === 'open' && NODES.some(isChanged)) w.squash({ keepBranch: true }); },
     close: () => { if (pull()?.state === 'open') { seen.closed = git(w.remote, 'rev-parse', BRANCH); setPull('closed'); } },
     reopen: () => { if (pull()?.state === 'closed') { git(w.remote, 'update-ref', `refs/heads/${BRANCH}`, seen.closed); setPull('open'); } },
     deleteBranch: () => { if (pull() && pull().state !== 'open') git(w.remote, 'update-ref', '-d', `refs/heads/${BRANCH}`); },
     foreign: () => upstream(seen.next.main.get(node)),
     foreignRemove: () => { if (seen.main.has(node)) upstream(undefined); },
-    revert: () => { if (seen.next.main !== seen.main) upstream(seen.next.main.get(node)); },
-    cherryPick: () => { if (seen.next.main !== seen.main) upstream(seen.next.main.get(node)); },
+    revert: () => { if (isChanged(node)) upstream(seen.next.main.get(node)); },
+    cherryPick: () => { if (isChanged(node)) upstream(seen.next.main.get(node)); },
   })[op](pick);
 }
 
@@ -84,7 +85,12 @@ test('the real command does what the model does, event by event', (t) => {
   const template = git(w.remote, 'show', 'main:docs/roadmap/nodes/a.json').replace('"title": "A0"', '"title": "A"');
   const titles = (names, read) => Object.fromEntries(NODES.filter((id) => names.includes(`${id.toLowerCase()}.json`)).map((id) => [id, JSON.parse(read(id.toLowerCase())).title]));
   // The races need an exact moment, so they stay with the tests that name them.
-  const real = (seed, length) => sequence(seed, length).map((e) => (['publishRace', 'publishLate'].includes(e.op) ? { ...e, op: 'publish' } : e));
+  // And a node that went to an issue cannot be added again under its ID, so a missing node is not edited.
+  const real = (seed, length) => sequence(seed, length).map((e) => (['publishRace', 'publishLate'].includes(e.op) ? { ...e, op: 'publish' } : e)).reduce((list, e) => {
+    let isThere = true;
+    play(list, undefined, (_, { live }) => { isThere = live.has(e.node); });
+    return e.op === 'edit' && !isThere ? list : [...list, e];
+  }, []);
   const seeds = LONG ? Array.from({ length: 12 }, (_, i) => i + 1) : [9];
   for (const seed of seeds) {
     const world = seed === seeds[0] ? w : makePublishWorld(t, NODES.map((id) => ({ id, title: `${id}0` })));

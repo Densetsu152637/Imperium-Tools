@@ -35,7 +35,7 @@ test('S3.4 publish makes one commit on the target branch, pushes it, and opens o
   git(w.repo, 'worktree', 'add', '-q', '--detach', check, second.commit);
   assert.equal(good(w.in(w.code, 'check', '--plan', path.join(check, 'docs', 'roadmap'))).errors, 0);
   const again = w.good();
-  assert.deepEqual([again.commit, tip(w), refs(w).length], [second.commit, second.commit, 2]); // nothing new, so no new batch
+  assert.deepEqual([again.commit, tip(w), refs(w).length], [second.commit, second.commit, 1]); // nothing new, so no new batch
 });
 
 test('S3.2 edits that only together form a cycle stop publish before anything changes', (t) => {

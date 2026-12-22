@@ -35,7 +35,7 @@ test('S3.7 publish leaves other worktrees and branches alone, refuses a public r
   fs.renameSync(w.remote, `${w.remote}-away`);
   const local = w.good(['--no-push']);
   assert.deepEqual([local.pushed, w.gh().calls, refs(w).length], [false, [], 1]);
-  assert.match(w.publish().error, /could not be fetched, so nothing was published/);
+  assert.match(w.publish().error, /could not be read, so nothing was published/);
   fs.renameSync(`${w.remote}-away`, w.remote);
   w.setGh({ visibility: 'PUBLIC' });
   assert.equal(w.good(['--allow-public']).commit, local.commit); // the commit made offline is the one that is pushed

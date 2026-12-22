@@ -34,7 +34,7 @@ test('what the target branch went through decides whose content is the newer one
     ['0', '1', ['1', '0'], ['1'], '0'], // ours was merged and reverted, and nobody went on from it
     ['0', '2', ['1', '0'], ['1'], 'conflict'], // the same, but the live plan went on
     ['0', '2', ['1', '2'], ['1', '2'], '2'], ['0', '3', ['1', '2'], ['1', '2'], '3'], ['0', '0', ['1', '2'], ['1', '2'], '0'], // all ours, one after the other
-    ['0', '2', ['2', '1'], ['1', '2'], '1'], ['0', '3', ['2', '1'], ['1', '2'], 'conflict'], // back to an earlier batch: not ours
+    ['0', '2', ['2', '1'], ['1', '2'], 'conflict'], ['0', '3', ['2', '1'], ['1', '2'], 'conflict'], // back to an earlier batch: not ours
     ['0', '1', ['1', null], ['1'], null], ['1', null, [null], [null], null], ['1', null, [null, '1'], [null], '1'], // deletions
     ['0', '1', ['5', '0'], [], 'conflict'], ['0', '0', ['5', '0'], [], '0'],
     ['0', '0', ['1', '5'], ['1'], 'conflict'], // ours was discarded here, merged there, and changed there by somebody
@@ -52,7 +52,7 @@ test('S3.5 after a squash merge nothing is unpublished and nothing conflicts, al
     w.good();
     w.squash({ keepBranch });
     git(w.repo, 'fetch', '-q', w.remote, '+main:refs/remotes/origin/main');
-    assert.equal(w.good(['--no-push']).commit, null); // without the network it must not forget where the branch ends
+    assert.equal(w.good(['--no-push']).base, git(w.liveDir, 'rev-parse', 'HEAD')); // takes nothing in, and must not forget where the branch ends
     assert.deepEqual([w.good().commit, git(w.liveDir, 'status', '--porcelain')], [null, '']);
     assert.match(w.any('history').stderr, /0 plan file\(s\) are not in a published batch yet/);
 
@@ -69,7 +69,11 @@ test('S3.5 after a squash merge nothing is unpublished and nothing conflicts, al
     assert.equal(JSON.parse(w.file('A')).notes, 'one\ntwo\nthree');
     w.squash();
     assert.equal(w.good().commit, null);
-    assert.ok(refs(w).length <= 1);
+    // The batches of a deleted branch are kept until the end of a branch is seen again.
+    note(w, 'C', 'five');
+    w.good();
+    w.good();
+    assert.equal(refs(w).length, 1);
   }
 });
 
