@@ -6,11 +6,15 @@ Two copies of the plan tool may work on one plan folder at the same time, for ex
 
 A change to the lock would let two copies write at once. It needs its own plan and an owner decision; a schema version bump does not cover it.
 
-- **Name:** `.plan.lock` in the plan folder. Every command that **writes** a plan holds it. A command that only reads may hold it, or may read without it if it proves that no plan file changed and no lock existed from start to end.
+- **Name:** `.plan.lock` in the plan folder. Every command that **writes** a plan holds it. A command that only reads may hold it, or may read without it: one plan file as it is, or several if it proves that no plan file changed and no lock existed from start to end.
 - **Creation:** exclusive (`wx`). An existing lock means busy.
 - **Content:** one line, `<process id>-<random lower-case letters and digits>`, ended by LF. Only the holder whose line is still there removes it.
 - **Recovery:** a lock is removed only when its modification time is more than 30 seconds old **and** its process no longer runs. A lock with no readable owner is removed once it is that old. A live owner keeps it for any length of time.
 - **Recovery guard:** `.plan.lock.reap`, created exclusively, held while a lock is checked and removed. An orphaned guard is never removed to take it over. The next contender creates `.plan.lock.reap.<n>`, where `<n>` is the first 16 hexadecimal digits of SHA-256 over the orphan's file name, a newline, its modification time in milliseconds, a newline and its content.
+
+## Transaction file
+
+`.plan.txn.json` in the plan folder is reserved; no release creates it yet. A later version will record an unfinished change there, to repair it after a crash. While it exists, every command refuses with a message and changes nothing.
 
 ## Plan files
 

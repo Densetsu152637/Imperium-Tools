@@ -12,9 +12,11 @@ import { normalizeNode, renameNodeRepos, renamePlanRepos, validateNode, validate
 
 const LOCK_STALE_MS = 30000;
 const LOCK_WAIT_MS = 5000;
-const RENAME_WAIT_MS = 2000;
-// Windows refuses to replace a file while another process has it open (a reader, a virus scanner).
-const RENAME_BUSY = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const BUSY_WAIT_MS = 2000;
+// Windows refuses to replace or delete a file while another process has it open (a reader, a virus scanner).
+const BUSY = new Set(['EPERM', 'EACCES', 'EBUSY']);
+// Reserved for crash repair by a later version (FORMATS.md). This version refuses to work past it.
+const TXN_FILE = '.plan.txn.json';
 
 export const planPaths = (dir) => ({
   dir,
@@ -132,6 +134,20 @@ function reclaimStaleLock(lock) {
   }
 }
 
+/** Run a rename or delete, repeating a refusal that another process's open handle causes, for at most BUSY_WAIT_MS. */
+function whenFree(action) {
+  const deadline = Date.now() + BUSY_WAIT_MS;
+  for (;;) {
+    try {
+      action();
+      return;
+    } catch (e) {
+      if (!BUSY.has(e.code) || Date.now() >= deadline) throw e;
+      sleep(5 + Math.floor(Math.random() * 20));
+    }
+  }
+}
+
 /**
  * Run fn (which returns a Result) while holding the plan lock, a file created exclusively in the plan directory.
  * A lock older than 30 s is recovered only after confirming its holder is dead under an exclusive recovery guard;
@@ -162,13 +178,17 @@ export function withLock(dir, fn, opts = {}) {
   if (!got.ok) return got;
   const release = () => {
     try {
-      if (fs.readFileSync(lock, 'utf8') === token) fs.unlinkSync(lock);
+      if (fs.readFileSync(lock, 'utf8') === token) whenFree(() => fs.unlinkSync(lock));
     } catch {
       /* already gone or not ours */
     }
   };
   process.once('exit', release);
   try {
+    const txn = path.join(dir, TXN_FILE);
+    if (fs.lstatSync(txn, { throwIfNoEntry: false })) {
+      return err(`${txn} exists: a newer version of the plan tool left a change unfinished; finish it with that version. Nothing was read or changed.`);
+    }
     const r = fn();
     return r && typeof r === 'object' && 'ok' in r ? r : ok(r);
   } catch (e) {
@@ -185,20 +205,6 @@ const REAL_IO = {
   unlinkSync: fs.unlinkSync,
   mkdirSync: fs.mkdirSync,
 };
-
-/** Rename, repeating a refusal that another process's open handle causes, for at most RENAME_WAIT_MS. Then it throws. */
-function renameWhenFree(io, from, to) {
-  const deadline = Date.now() + RENAME_WAIT_MS;
-  for (;;) {
-    try {
-      io.renameSync(from, to);
-      return;
-    } catch (e) {
-      if (!RENAME_BUSY.has(e.code) || Date.now() >= deadline) throw e;
-      sleep(5 + Math.floor(Math.random() * 20));
-    }
-  }
-}
 
 /**
  * Apply file changes all or nothing. changes: [{ file, content }] where content is the new text, or null to delete.
@@ -220,22 +226,33 @@ export function commitChanges(changes, io = REAL_IO) {
       }
     }
   };
+  /** Put the originals back, each through a temp file and a rename. Returns what could not be restored. */
   const rollback = () => {
-    for (const u of undo.reverse()) {
+    const stuck = [];
+    for (const [i, u] of undo.reverse().entries()) {
       try {
-        if (u.before === null) fs.unlinkSync(u.file);
-        else fs.writeFileSync(u.file, u.before);
+        if (u.before === null) {
+          whenFree(() => io.unlinkSync(u.file));
+          continue;
+        }
+        const temp = `${u.file}.${process.pid}.${i}.undo.tmp`;
+        io.writeFileSync(temp, u.before);
+        whenFree(() => io.renameSync(temp, u.file));
       } catch {
-        /* best effort */
+        // Left in place: an .undo.tmp file then holds the original.
+        stuck.push(u.file);
       }
     }
     cleanup();
+    return stuck;
   };
+  // Only a missing file has no original. Any other read failure stops the change, or a rollback would delete the file.
   const before = (file) => {
     try {
       return fs.readFileSync(file, 'utf8');
-    } catch {
-      return null;
+    } catch (e) {
+      if (e.code === 'ENOENT') return null;
+      throw e;
     }
   };
   try {
@@ -247,17 +264,20 @@ export function commitChanges(changes, io = REAL_IO) {
     });
     writes.forEach((c, i) => {
       const prev = before(c.file);
-      renameWhenFree(io, temps[i], c.file);
+      whenFree(() => io.renameSync(temps[i], c.file));
       undo.push({ file: c.file, before: prev });
     });
     for (const c of deletes) {
       const prev = before(c.file);
-      io.unlinkSync(c.file);
+      whenFree(() => io.unlinkSync(c.file));
       undo.push({ file: c.file, before: prev });
     }
   } catch (e) {
-    rollback();
-    return err(`write failed, nothing was changed: ${e instanceof Error ? e.message : String(e)}`);
+    const stuck = rollback();
+    const why = e instanceof Error ? e.message : String(e);
+    return err(stuck.length
+      ? `write failed and could not be undone for ${stuck.join(', ')} (originals are beside them as .undo.tmp): ${why}`
+      : `write failed, nothing was changed: ${why}`);
   }
   cleanup();
   return ok(changes.length);
