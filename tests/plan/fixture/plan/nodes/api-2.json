@@ -1,0 +1,29 @@
+{
+  "acceptance": [
+    {
+      "done": false,
+      "origin": "API/2",
+      "text": "Page size is capped"
+    }
+  ],
+  "aliases": [],
+  "blockedReason": "",
+  "depends": [
+    "API/1"
+  ],
+  "group": "Core",
+  "id": "API/2",
+  "issues": [],
+  "kind": "pr",
+  "notes": "",
+  "paths": [
+    "src/api/page"
+  ],
+  "prs": [],
+  "repos": [],
+  "security": false,
+  "securityReason": "",
+  "size": "minor-set",
+  "status": "pending",
+  "title": "API pagination"
+}

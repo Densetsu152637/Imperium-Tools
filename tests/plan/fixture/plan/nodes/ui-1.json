@@ -1,0 +1,29 @@
+{
+  "acceptance": [
+    {
+      "done": false,
+      "origin": "UI/1",
+      "text": "Dashboard lists items | with a pipe"
+    }
+  ],
+  "aliases": [],
+  "blockedReason": "waiting on design",
+  "depends": [
+    "API/1"
+  ],
+  "group": "Frontend",
+  "id": "UI/1",
+  "issues": [],
+  "kind": "pr",
+  "notes": "",
+  "paths": [
+    "web/dashboard"
+  ],
+  "prs": [],
+  "repos": [],
+  "security": false,
+  "securityReason": "",
+  "size": "large",
+  "status": "blocked",
+  "title": "Dashboard"
+}

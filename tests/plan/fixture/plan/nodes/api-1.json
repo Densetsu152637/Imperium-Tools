@@ -1,0 +1,31 @@
+{
+  "acceptance": [
+    {
+      "done": false,
+      "origin": "API/1",
+      "text": "Endpoints return 200 on the happy path"
+    }
+  ],
+  "aliases": [],
+  "blockedReason": "",
+  "depends": [
+    "DB/1"
+  ],
+  "group": "Core",
+  "id": "API/1",
+  "issues": [],
+  "kind": "pr",
+  "notes": "",
+  "paths": [
+    "src/api"
+  ],
+  "prs": [
+    "acme/app#9"
+  ],
+  "repos": [],
+  "security": false,
+  "securityReason": "",
+  "size": "few-medium",
+  "status": "in progress",
+  "title": "HTTP API"
+}

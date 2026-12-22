@@ -1,0 +1,83 @@
+{
+  "gates": [
+    {
+      "groups": [
+        "Security"
+      ],
+      "id": "G1",
+      "nodes": [],
+      "open": true,
+      "title": "Security review first"
+    }
+  ],
+  "groups": [
+    {
+      "id": "Core",
+      "title": "Core"
+    },
+    {
+      "id": "Security",
+      "title": "Security"
+    },
+    {
+      "id": "Frontend",
+      "title": "Frontend"
+    },
+    {
+      "id": "Docs",
+      "title": "Docs"
+    }
+  ],
+  "moves": [
+    {
+      "acceptance": [
+        {
+          "done": false,
+          "origin": "DOC/3",
+          "text": "Wiki pages imported"
+        }
+      ],
+      "aliases": [],
+      "date": "2026-12-01",
+      "group": "Docs",
+      "id": "DOC/3",
+      "kind": "task",
+      "ref": "acme/app#40",
+      "title": "Old wiki import"
+    }
+  ],
+  "revisions": [
+    {
+      "date": "2026-12-01",
+      "note": "plan created",
+      "op": "init",
+      "rev": 1
+    },
+    {
+      "date": "2026-12-01",
+      "from": [
+        "DOC/2"
+      ],
+      "into": "DOC/1",
+      "note": "merged DOC/2 into DOC/1",
+      "op": "merge",
+      "rev": 2
+    },
+    {
+      "date": "2026-12-01",
+      "from": "DOC/3",
+      "into": "acme/app#40",
+      "note": "moved DOC/3 to acme/app#40",
+      "op": "move-to-issue",
+      "rev": 3
+    },
+    {
+      "date": "2026-12-01",
+      "note": "gate G1 added",
+      "op": "gate-add",
+      "rev": 4
+    }
+  ],
+  "schema": 1,
+  "title": "Sample release plan"
+}
