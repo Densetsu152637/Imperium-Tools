@@ -14,7 +14,12 @@ A change to the lock would let two copies write at once. It needs its own plan a
 
 ## Transaction file
 
-`.plan.txn.json` in the plan folder is reserved; no release creates it yet. A later version will record an unfinished change there, to repair it after a crash. While it exists, every command refuses with a message and changes nothing.
+`.plan.txn.json` in the plan folder describes a change of two or more plan files, deletes included, that is under way or was interrupted. It is frozen like the lock, as version 1. The holder of the plan lock writes, repairs and removes it.
+
+- **Content:** `{ "format": 1, "files": [{ "path", "temp", "before", "after" }] }`, two-space indent, LF. `path` and `temp` are relative to the plan folder, with `/`. `before` and `after` are SHA-256 over the file's bytes, in lower-case hexadecimal. `before` is `null` for a new file. `after` and `temp` are `null` for a delete. Only `plan.json` and `nodes/<name>.json` may appear as `path`, and `temp` is `<path>.<process id>.<number>.tmp`.
+- **Order of a change:** write all temporary files; put `.plan.txn.json` in place by rename; do the renames and deletes in the order of the list; remove `.plan.txn.json`.
+- **Repair:** compare every file with its two hashes. All as before: remove the temporary files (undo). All as after: only clean up. Each as before or after, and the temporary file of every remaining write there with the right hash: finish. Anything else, another `format` or unreadable content: change nothing and stop with exit code 8, because somebody may have edited a file since.
+- A tool that does not know the format refuses every command while the file exists. Release 0.1.0 does. Copies from before 0.1.0 ignore the file, which is why the hashes are compared.
 
 ## Plan files
 

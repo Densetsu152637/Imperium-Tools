@@ -167,6 +167,18 @@ test('1.12 a revert that uses the name a repository had before still blocks', (t
   assert.equal(judge(), 'revert-suspected');
 });
 
+test('1.12 a revert under a former name that only the aliases of the plan explain blocks too', (t) => {
+  const p = merged(t);
+  confirm(p, 'acme/api#1');
+  p.api.open(2, { body: 'Reverts acme/old-api#1' }).merge(2);
+  p.api.commits.get(p.api.mergeCommit(2)).message = 'Undo\n\nReverts acme/old-api#1';
+  assert.equal(verdict(p).ok, true); // so far it is another repository
+  must(p.go('repo', 'alias', 'acme/api', 'acme/old-api'));
+  assert.equal(verdict(p).code, 'revert-suspected');
+  must(p.go('complete', 'DB-3', '--revert-cleared', 'acme/api#2', '--note', 'came back'));
+  assert.equal(verdict(p).ok, true);
+});
+
 test('1.12 the first sync finds a revert behind hundreds of newer pull requests', (t) => {
   const p = merged(t);
   p.api.open(2, { title: 'Undo', body: 'Reverts acme/api#1' }).merge(2);

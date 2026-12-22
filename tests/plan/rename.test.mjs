@@ -132,7 +132,7 @@ test('every command refuses while .plan.txn.json exists, and changes nothing', (
   const before = contents(dir);
   const commands = [
     ['revision'], ['init', '--title', 'T'], ['add', 'C', '--title', 'Third'], ['set', 'A', 'status', 'done'], ['dep', 'add', 'B', 'A'],
-    ['merge', 'A', 'B', '--as', 'A'], ['split', 'A', '--part', 'C=1'], ['move-to-issue', 'A', 'o/r#1'], ['gate', 'add', 'H', '--node', 'B'],
+    ['merge', 'A', 'B', '--as', 'A'], ['split', 'A', '--part', 'C=1', '--if-node', '0123456789abcdef'], ['move-to-issue', 'A', 'o/r#1'], ['gate', 'add', 'H', '--node', 'B'],
     ['gate', 'show', 'G'], ['gate', 'open', 'G'], ['gate', 'close', 'G'], ['repo', 'show'], ['repo', 'alias', 'o/app'], ['repo', 'rm', 'o/app'],
     ['show', 'A'], ['list'], ['ready'], ['oversplit'], ['check'], ['render'], ['view', '--out', path.join(dir, 'page.html')], ['import-md', staged],
   ];

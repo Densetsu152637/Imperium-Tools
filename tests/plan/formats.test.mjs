@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { run } from '../../plugins/imperium-tools/tools/plan.mjs';
-import { takeGuard, withLock } from '../../plugins/imperium-tools/tools/plan/store.mjs';
+import { commitChanges, takeGuard, withLock } from '../../plugins/imperium-tools/tools/plan/store.mjs';
 import { makeTmp, REPO_ROOT, rmTmp } from './helpers.mjs';
 
 const GONE = 0x7fffffff; // no process has this id
@@ -48,6 +48,31 @@ test('the recovery guard of an orphaned .plan.lock.reap is named from its name, 
   const seen = `${fs.statSync(reap).mtimeMs}\n${fs.readFileSync(reap, 'utf8')}`;
   const next = createHash('sha256').update(`.plan.lock.reap\n${seen}`).digest('hex').slice(0, 16);
   assert.deepEqual(takeGuard(reap, `${process.pid}-mine\n`), [reap, `${reap}.${next}`]);
+});
+
+test('.plan.txn.json, version 1, keeps its bytes, and the stored sample is understood', (t) => {
+  const dir = folder(t);
+  fs.mkdirSync(path.join(dir, 'nodes'));
+  const at = (name) => path.join(dir, name);
+  fs.writeFileSync(at('nodes/a.json'), 'old a\n');
+  fs.writeFileSync(at('nodes/b.json'), 'old b\n');
+  let written = '';
+  const onStep = (name) => { if (name === 'transaction') written = fs.readFileSync(at('.plan.txn.json'), 'utf8'); };
+  const changes = [{ file: at('nodes/a.json'), content: 'new a\n' }, { file: at('nodes/b.json'), content: null }, { file: at('plan.json'), content: 'new plan\n' }];
+  assert.equal(commitChanges(changes, { ...fs, onStep }, dir).ok, true);
+  const sample = fs.readFileSync(path.join(REPO_ROOT, 'tests', 'plan', 'fixture', 'formats', 'plan.txn.json'), 'utf8');
+  assert.equal(written.replaceAll(`.${process.pid}.`, '.4711.'), sample);
+  // The state in which a process with the ID 4711 would have died just after writing it.
+  fs.writeFileSync(at('nodes/a.json'), 'old a\n');
+  fs.writeFileSync(at('nodes/b.json'), 'old b\n');
+  fs.rmSync(at('plan.json'));
+  fs.writeFileSync(at('nodes/a.json.4711.0.tmp'), 'new a\n');
+  fs.renameSync(at('nodes/a.json.4711.0.tmp'), at('nodes/a.json'));
+  fs.writeFileSync(at('plan.json.4711.1.tmp'), 'new plan\n');
+  fs.writeFileSync(at('.plan.txn.json'), sample);
+  assert.equal(locked(dir).ok, true);
+  assert.deepEqual(fs.readdirSync(dir, { recursive: true }).map(String).sort(), ['nodes', path.join('nodes', 'a.json'), 'plan.json']);
+  assert.equal(fs.readFileSync(at('plan.json'), 'utf8'), 'new plan\n');
 });
 
 test('plan.json and a node file keep their bytes', (t) => {

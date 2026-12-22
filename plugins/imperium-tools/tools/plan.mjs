@@ -3,14 +3,17 @@
 //
 //   node tools/plan.mjs <command> --plan <dir> [--json] [--if-revision <revision>] ...
 //   --version                                 the tool's release version
-//   revision                                  pass this fingerprint to each decision read and the resulting edit
+//   revision                                  the revision of the whole plan, and of its graph
+//   --if-node <rev> | --if-node A=<rev>,...   on an edit: refuse it (exit 5) if a node changed since it was read
+//   --if-graph <rev>, --if-revision <rev>     the same for dependencies and gates, and for the whole plan
+//   repair [--keep-current --note <why>]      look at, or give up, a change that was interrupted
 //   init --title <t>                          start a plan in <dir>
 //   add <ID> --title <t> [--group g --kind k --size s --status s --repo r --path p --depends A,B --accept text
 //                         --security --reason r --notes n]    (--repo, --path and --accept repeat)
 //   set <ID> <field> <value>... [--pr o/r#N --issue o/r#N --accept text --check n --uncheck n --note text --force]
 //   dep add|rm <ID> <DEP>...
 //   merge <A> <B>... --as <A>                 union the nodes into one (pending nodes only; refuses cycles and security mixes)
-//   split <ID> --part <NEW>=<n,n> [--part-title <NEW>=<title>]...
+//   split <ID> --part <NEW>=<n,n> [--part-title <NEW>=<title>]... --if-node <rev>
 //   move-to-issue <ID> <owner/repo#N>         the node becomes an issue; dependents get a note
 //   sync [--repo r] [--apply] [--overlaps] [--max-seconds n]   compare the plan with GitHub; writes only with --apply
 //   sync --accept-history <owner/repo> <branch>          accept a gap in the history of a base
@@ -24,7 +27,7 @@
 //   view --out <file.html> [--made-at <t> --made-from <revision> --force]   one interactive page; holds the plan's whole text
 //   import-md <plan.md> [--source-ref ref --alias-map <file>]   import a staged plan or ecosystem roadmap
 //
-// Exit 0 on success, 1 on an error or a failed check, 2 on a usage error. No error escapes as a throw. The library is in
+// Exit 0 on success, 1 on an error or a failed check, 2 on a usage error, 5 on a conflict, 8 on an unclear interrupted change. No error escapes as a throw. The library is in
 // tools/plan/; the reference is tools/plan/README.md.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -37,24 +40,35 @@ import { renderPlan } from './plan/render.mjs';
 import { addRepoAliases, canonicalRepo, describeRepos, nodeRepos, removeRepoAliases, unknownReposNote } from './plan/repos.mjs';
 import { attempt, err, idCompare, ok, usageErr } from './plan/result.mjs';
 import { isEcosystemRoadmap, parseEcosystemRoadmap } from './plan/roadmap-import.mjs';
+import { graphRevision, needsNode, parseGuards } from './plan/revision.mjs';
 import { SCHEMA_VERSION } from './plan/schema.mjs';
-import { editing, loadSnapshot, reading } from './plan/snapshot.mjs';
+import { checkGuards, editing, editingNode, loadSnapshot, reading, readingLocked, readOneNode } from './plan/snapshot.mjs';
 import { cloneState, commitChanges, planPaths, planRevision, readPlanDir, saveState, sortKeys, stringify, withLock } from './plan/store.mjs';
 import { acceptCommand, completeCommand, readyWithFacts, syncCommand } from './plan/sync.mjs';
+import { forgetTransaction, hasTransaction, inspectTransaction, sweepTemps } from './plan/transaction.mjs';
 import { buildModel } from './plan/view/model.mjs';
 import { viewPage } from './plan/view/page.mjs';
 import { checkTarget } from './plan/view/target.mjs';
 import { VERSION } from './plan/version.mjs';
 
-const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|sync|complete|accept|gate|repo|revision|show|list|ready|oversplit|check|render|view|import-md --plan <dir> [--json] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
-const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps']);
-const VALUE_FLAGS = new Set(['if-revision', 'plan', 'title', 'group', 'kind', 'size', 'status', 'repo', 'path', 'depends', 'accept', 'notes', 'note', 'reason', 'pr', 'issue', 'check', 'uncheck', 'as', 'part', 'part-title', 'out', 'node', 'source-ref', 'alias-map', 'made-at', 'made-from', 'accept-history', 'prs', 'revert-cleared', 'met', 'unmet', 'title-covered', 'max-seconds']);
+const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|sync|complete|accept|gate|repo|revision|show|list|ready|oversplit|check|repair|render|view|import-md --plan <dir> [--json] [--if-node <revision>] [--if-graph <revision>] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
+const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps', 'keep-current']);
+const VALUE_FLAGS = new Set(['if-revision', 'if-node', 'if-graph', 'plan', 'title', 'group', 'kind', 'size', 'status', 'repo', 'path', 'depends', 'accept', 'notes', 'note', 'reason', 'pr', 'issue', 'check', 'uncheck', 'as', 'part', 'part-title', 'out', 'node', 'source-ref', 'alias-map', 'made-at', 'made-from', 'accept-history', 'prs', 'revert-cleared', 'met', 'unmet', 'title-covered', 'max-seconds']);
 
 /** Flags that only some commands know; anywhere else they are a usage error, so a slip is not silently ignored. */
 const FLAG_COMMANDS = {
-  holds: ['list', 'ready'], force: ['view', 'set'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync'], overlaps: ['sync'], 'max-seconds': ['sync'], 'accept-history': ['sync'],
+  holds: ['list', 'ready'], force: ['view', 'set'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync'], overlaps: ['sync'], 'max-seconds': ['sync'], 'keep-current': ['repair'], 'accept-history': ['sync'],
   prs: ['complete'], 'revert-cleared': ['complete'], met: ['accept'], unmet: ['accept'], 'title-covered': ['accept'],
 };
+
+/** Commands that change the plan, with the position of their one node ID (0: none). Only these take --if-node and --if-graph. */
+const EDITS = { add: 0, set: 1, dep: 2, merge: 0, split: 1, 'move-to-issue': 1, gate: 0, repo: 0, 'import-md': 0, sync: 0, complete: 1, accept: 1 };
+
+/**
+ * Flags that name a node's items by their number. Numbers move when a node is split, merged or edited, so `run` refuses
+ * these without --if-node, whatever the command. A new flag of this kind belongs here.
+ */
+const NUMBERED_FLAGS = ['check', 'uncheck', 'met', 'unmet', 'part'];
 
 /** Split argv into positionals and flags; a value flag collects every value given (always a list). */
 export function parseArgv(argv) {
@@ -66,7 +80,7 @@ export function parseArgv(argv) {
     const name = a.slice(2);
     if (BOOL_FLAGS.has(name)) flags[name] = true;
     else if (VALUE_FLAGS.has(name)) {
-      if (i + 1 >= argv.length || /^--if-revision(?:=|$)/.test(argv[i + 1])) return usageErr(`--${name} needs a value`);
+      if (i + 1 >= argv.length || /^--if-(?:revision|node|graph)(?:=|$)/.test(argv[i + 1])) return usageErr(`--${name} needs a value`);
       (flags[name] ??= []).push(argv[++i]);
     } else return usageErr(`unknown flag ${a}`);
   }
@@ -103,10 +117,60 @@ function selectRows(state, rows, f) {
   return { rows: sorted, holds, lines: sorted.map((n) => [`holds ${holds.get(n.id)}`, ...nodeLine(n)]) };
 }
 
+const showNode = (n, revision) => {
+  const text = [`${n.id}: ${n.title}`, `status ${n.status}${n.blockedReason ? ` (${n.blockedReason})` : ''}, group ${n.group}, kind ${n.kind}, size ${n.size ?? 'unset'}${n.security ? `, security: ${n.securityReason}` : ''}`,
+    `depends on: ${n.depends.join(', ') || 'none'}`, n.aliases.length ? `aliases: ${n.aliases.join(', ')}` : '', n.repos.length ? `repos: ${n.repos.join(', ')}` : '', n.paths.length ? `paths: ${n.paths.join(', ')}` : '',
+    n.prs.length ? `prs: ${n.prs.join(', ')}` : '', n.issues.length ? `issues: ${n.issues.join(', ')}` : '',
+    ...n.acceptance.map((a, i) => `  ${i + 1}. [${a.done ? 'x' : ' '}] ${a.text}${a.origin !== n.id ? ` (from ${a.origin})` : ''}${!a.done && a.unmet ? ` (unmet: ${a.unmet})` : ''}`), n.notes ? `notes: ${n.notes}` : '',
+    `revision: ${revision}`].filter(Boolean).join('\n');
+  return ok({ text, data: { ...n, nodeRevision: revision } });
+};
+
+/** `show` for an ID that has no file of its own: an alias or a moved node of an imported roadmap, or none. */
+function showFrom({ nodes, plan, revisions }, id) {
+  const n = nodes.get(id) ?? (plan.source && [...nodes.values()].find((node) => node.aliases.includes(id)));
+  if (n) return showNode(n, revisions.get(n.id));
+  const move = plan.source && plan.moves.find((item) => item.id === id || item.aliases?.includes(id));
+  return move ? ok({ text: `${move.id} moved to ${move.ref}`, data: move }) : err(`no node ${id}`);
+}
+
+/** Look at an interrupted change, or keep the files as they are and forget it. Runs beside the change, under the lock. */
+function repairCommand(ctx, _pos, f) {
+  const note = one(f, 'note')?.trim();
+  if (f['keep-current'] && !note) return usageErr('repair --keep-current needs --note <why>');
+  if (f.note && !f['keep-current']) return usageErr('--note goes with --keep-current');
+  return withLock(ctx.dir, () => {
+    if (!hasTransaction(ctx.dir)) return ok({ text: 'nothing to repair', data: { files: [], verdict: 'none' } });
+    const seen = inspectTransaction(ctx.dir);
+    if (!f['keep-current']) {
+      if (!seen.ok) return ok({ text: `an interrupted change was recorded, but ${seen.error}. To keep the files as they are: repair --keep-current --note <why>`, data: { files: [], verdict: 'unreadable', reason: seen.error } });
+      const { files, verdict } = seen.value;
+      const says = { before: 'as before the change', after: 'as after the change', other: 'neither as before nor as after' };
+      const lines = files.map((x) => `${x.path}: ${says[x.state]}${x.isReady ? '' : ', and its new content is missing'}`);
+      const advice = verdict === 'unclear' ? 'This needs your decision. To keep the files as they are: repair --keep-current --note <why>' : 'The next command repairs this by itself.';
+      return ok({ text: [...lines, advice].join('\n'), data: { files: files.map(({ path: file, state, isReady }) => ({ path: file, state, isReady })), verdict } });
+    }
+    const read = readPlanDir(ctx.dir);
+    if (!read.ok) return read;
+    const wrong = checkPlan(read.value).find((x) => x.level === 'error');
+    if (wrong) return err(`the plan does not pass check as it is, so nothing was changed: ${wrong.message}`);
+    const before = { plan: read.value.plan, nodes: new Map() };
+    const after = cloneState(before);
+    logRevision(after, ctx.now, 'repair', `kept the files as they were after an interrupted change: ${note}`);
+    const saved = saveState(ctx.dir, before, after, ctx.io);
+    if (!saved.ok) return saved;
+    const gone = forgetTransaction(ctx.dir);
+    if (!gone.ok) return gone;
+    sweepTemps(ctx.dir);
+    return ok({ text: 'kept the files as they are; the interrupted change is forgotten', data: { kept: true } });
+  }, { ...ctx, keepTransaction: true });
+}
+
 const COMMANDS = {
   revision: (ctx) => reading(ctx, (state) => {
     const revision = planRevision(state);
-    return ok({ text: revision, data: { revision } });
+    const graph = graphRevision(state);
+    return ok({ text: revision, data: { revision, graph }, notes: [`graph ${graph}`] });
   }),
   init(ctx, pos, f) {
     const title = one(f, 'title');
@@ -131,7 +195,11 @@ const COMMANDS = {
     for (let i = 0; i < rest.length; i += 2) pairs.push([rest[i], rest[i + 1]]);
     const extra = { pr: f.pr, issue: f.issue, accept: f.accept, check: f.check, uncheck: f.uncheck, note: f.note, force: f.force };
     if (!pairs.length && !Object.values(extra).some(Boolean)) return usageErr('set needs a field and value, or --pr, --issue, --accept, --check, --uncheck or --note');
-    return editing(ctx, (s) => setFields(s, id, pairs, extra));
+    if (pairs.some(([k]) => k === 'notes')) {
+      const allowed = needsNode(ctx.guards, id, 'replacing the notes');
+      if (!allowed.ok) return allowed;
+    }
+    return editingNode(ctx, id, (s) => setFields(s, id, pairs, extra));
   },
   dep(ctx, [, action, id, ...deps]) {
     if (!['add', 'rm'].includes(action)) return usageErr('usage: dep add|rm <ID> <DEP>...');
@@ -165,24 +233,15 @@ const COMMANDS = {
     if (!['add', 'open', 'close'].includes(action)) return usageErr('usage: gate add|show|open|close <ID>');
     return editing(ctx, (s) => editGate(s, action, id, { title: one(f, 'title'), groups: f.group, nodes: f.node }, ctx.now));
   },
-  show: (ctx, [, id]) => reading(ctx, ({ nodes, plan }) => {
-    const n = nodes.get(id) ?? (plan.source && [...nodes.values()].find((node) => node.aliases.includes(id)));
-    if (!n && plan.source) {
-      const move = plan.moves.find((item) => item.id === id || item.aliases?.includes(id));
-      if (move) return ok({ text: `${move.id} moved to ${move.ref}`, data: move });
-    }
-    if (!n) return err(`no node ${id}`);
-    const text = [`${n.id}: ${n.title}`, `status ${n.status}${n.blockedReason ? ` (${n.blockedReason})` : ''}, group ${n.group}, kind ${n.kind}, size ${n.size ?? 'unset'}${n.security ? `, security: ${n.securityReason}` : ''}`,
-      `depends on: ${n.depends.join(', ') || 'none'}`, n.aliases.length ? `aliases: ${n.aliases.join(', ')}` : '', n.repos.length ? `repos: ${n.repos.join(', ')}` : '', n.paths.length ? `paths: ${n.paths.join(', ')}` : '',
-      n.prs.length ? `prs: ${n.prs.join(', ')}` : '', n.issues.length ? `issues: ${n.issues.join(', ')}` : '',
-      ...n.acceptance.map((a, i) => `  ${i + 1}. [${a.done ? 'x' : ' '}] ${a.text}${a.origin !== n.id ? ` (from ${a.origin})` : ''}${!a.done && a.unmet ? ` (unmet: ${a.unmet})` : ''}`), n.notes ? `notes: ${n.notes}` : ''].filter(Boolean).join('\n');
-    return ok({ text, data: n });
-  }),
+  show(ctx, [, id]) {
+    const own = readOneNode(ctx, id);
+    return own ? showNode(own.node, own.revision) : reading(ctx, (state) => showFrom(state, id));
+  },
   list: (ctx, _pos, f) => reading(ctx, (state) => {
     const want = (k, v) => !f[k] || f[k].includes(v);
     const matching = [...state.nodes.values()].filter((n) => want('status', n.status) && want('group', n.group) && want('kind', n.kind) && (!f.security || n.security)).sort((a, b) => idCompare(a.id, b.id));
     const { rows, holds, lines } = selectRows(state, matching, f);
-    return ok({ text: rows.length ? pad(lines) : 'no matching nodes', data: holds ? rows.map((n) => ({ ...n, holds: holds.get(n.id) })) : rows, notes: repoNotes(state, f) });
+    return ok({ text: rows.length ? pad(lines) : 'no matching nodes', data: rows.map((n) => ({ ...n, nodeRevision: state.revisions.get(n.id), ...(holds ? { holds: holds.get(n.id) } : {}) })), notes: repoNotes(state, f) });
   }),
   ready: (ctx, _pos, f) => reading(ctx, (state) => {
     const ready = readyWithFacts(ctx, state);
@@ -214,8 +273,9 @@ const COMMANDS = {
     const errors = findings.filter((x) => x.level === 'error').length;
     const failed = errors > 0 || (f.strict === true && findings.length > 0);
     return ok({ text: formatFindings(findings, state.nodes.length), data: { ok: !failed, errors, warnings: findings.length - errors, findings }, code: failed ? 1 : 0 });
-  }, ({ dir }) => readPlanDir(dir)),
-  render: (ctx, _pos, f) => reading(ctx, ({ plan, nodes }) => {
+  }, ({ dir }, options) => readPlanDir(dir, options)),
+  repair: repairCommand,
+  render: (ctx, _pos, f) => readingLocked(ctx, ({ plan, nodes }) => {
     const out = path.resolve(one(f, 'out') ?? path.join(ctx.dir, 'render'));
     const files = renderPlan(plan, [...nodes.values()]);
     const saved = commitChanges(Object.entries(files).map(([name, content]) => ({ file: path.join(out, name), content })), ctx.io);
@@ -225,7 +285,7 @@ const COMMANDS = {
     if (!one(f, 'out')) return usageErr('view needs --out <file.html>');
     const target = checkTarget(path.resolve(one(f, 'out')), { force: f.force === true });
     if (!target.ok) return target;
-    return reading(ctx, (state) => {
+    return readingLocked(ctx, (state) => {
       const model = buildModel(state, { madeAt: one(f, 'made-at'), madeFrom: one(f, 'made-from') });
       const page = viewPage(model);
       if (!page.ok) return page;
@@ -257,6 +317,9 @@ const COMMANDS = {
       if (!exists && ctx.expected !== undefined) return err('stale revision: no existing plan to import into');
       const before = exists ? loadSnapshot(ctx) : ok({ plan: { schema: SCHEMA_VERSION, title: parsed.value.title, groups: [], gates: [], revisions: [], moves: [] }, nodes: new Map() });
       if (!before.ok) return before;
+      const guarded = checkGuards(ctx, () => before.value);
+      if (!guarded.ok) return guarded;
+      sweepTemps(ctx.dir);
       const after = cloneState(before.value);
       if (after.plan.source && parsed.value.source) return err('the plan already has a roadmap source; nothing was imported');
       if (parsed.value.source) after.plan.source = parsed.value.source;
@@ -312,16 +375,26 @@ export function run(argv, opts = {}) {
   if (flags['if-revision'] && (flags['if-revision'].length !== 1 || !/^[0-9a-f]{64}$/.test(expected))) {
     return usageErr('--if-revision needs exactly one revision from the revision command');
   }
-  if (expected !== undefined && ['init', 'revision', 'check'].includes(cmd)) {
+  if (expected !== undefined && ['init', 'revision', 'check', 'repair'].includes(cmd)) {
     return usageErr(`--if-revision is not supported by ${cmd}`);
   }
-  const ctx = { expected, env, github: opts.github, progress: opts.progress, clock: opts.clock, dir: path.resolve(dir), now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (setting(env, 'LOCK_WAIT_MS') ? Number(setting(env, 'LOCK_WAIT_MS')) : undefined) };
+  const guarding = flags['if-node'] ? 'if-node' : flags['if-graph'] ? 'if-graph' : null;
+  if (guarding && !(cmd in EDITS)) return usageErr(`--${guarding} is not supported by ${cmd}`);
+  const guards = parseGuards({ node: flags['if-node'], graph: flags['if-graph'] }, EDITS[cmd] ? pos[EDITS[cmd]] : undefined);
+  if (!guards.ok) return guards;
+  const repairs = [];
+  const ctx = { expected, guards: guards.value, onRepair: (note) => repairs.push(note), env, github: opts.github, progress: opts.progress, clock: opts.clock, dir: path.resolve(dir), now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (setting(env, 'LOCK_WAIT_MS') ? Number(setting(env, 'LOCK_WAIT_MS')) : undefined) };
   if (['add', 'set', 'show', 'move-to-issue', 'split', 'dep', 'complete', 'accept'].includes(cmd) && !pos[1]) return usageErr(`${cmd} needs a node ID`);
+  const numbered = NUMBERED_FLAGS.find((name) => flags[name]);
+  if (numbered && EDITS[cmd]) {
+    const allowed = needsNode(ctx.guards, pos[EDITS[cmd]], `--${numbered} names items by their number, so ${cmd}`);
+    if (!allowed.ok) return allowed;
+  }
   if (['complete', 'accept'].includes(cmd) && pos.length > 2) return usageErr(`${cmd} takes one node ID`);
   const r = COMMANDS[cmd](ctx, pos, flags);
-  if (!r.ok) return r;
+  if (!r.ok) return { ...r, notes: repairs };
   const { text, data, code, notes } = r.value;
-  return { ok: true, value: flags.json ? JSON.stringify(sortKeys(data ?? { ok: true })) : text, code: code ?? 0, notes: notes ?? [] };
+  return { ok: true, value: flags.json ? JSON.stringify(sortKeys(data ?? { ok: true })) : text, code: code ?? 0, notes: [...repairs, ...(notes ?? [])] };
 }
 
 /** Write at once: sync blocks the event loop, so process.stderr would show its lines only at the end. */
@@ -340,8 +413,9 @@ export function main(argv, opts = {}) {
     for (const note of result.notes) process.stderr.write(`plan: note: ${note}\n`);
     return result.code ?? 0;
   }
-  process.stderr.write(argv.includes('--json') ? `${JSON.stringify({ ok: false, error: result.error })}\n` : `plan: ${result.error}\n`);
-  return result.usage ? 2 : 1;
+  for (const note of result.notes ?? []) process.stderr.write(`plan: note: ${note}\n`);
+  process.stderr.write(argv.includes('--json') ? `${JSON.stringify({ ok: false, error: result.error, ...result.data })}\n` : `plan: ${result.error}\n`);
+  return result.usage ? 2 : result.exit ?? 1;
 }
 
 if (isMain(import.meta.url)) process.exitCode = main(process.argv.slice(2));

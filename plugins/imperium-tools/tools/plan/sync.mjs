@@ -220,7 +220,7 @@ function applyProposals(ctx, read, proposals, fresh) {
 
 const line = (label, id, text) => `${label.padEnd(9)} ${id ? `${id}  ` : ''}${clean(text, 400)}`;
 
-function report(ctx, { repos, unresolved, stages, findings, attention, overlaps, uncounted, listOverlaps, applied, skipped, files, revision }) {
+function report(ctx, { repos, unresolved, stages, findings, attention, overlaps, uncounted, listOverlaps, applied, skipped, files, nodeRevisions = {}, revision }) {
   const left = new Set(skipped.map((s) => s.id));
   const proposals = stages.filter((s) => hasProposal(s) && !left.has(s.id));
   const groups = overlapGroups(overlaps);
@@ -247,7 +247,7 @@ function report(ctx, { repos, unresolved, stages, findings, attention, overlaps,
       : `dry run: no plan file was changed. To write these ${proposals.length} node(s): sync --apply (to insist on exactly this plan, add --if-revision ${revision})`;
   return {
     text: [...lines, end, ...uncountedLines(uncounted)].join('\n'), code: repos.every((r) => r.ok) ? 0 : 1,
-    data: { applied: applied && proposals.length > 0, revision, files, skipped, repositories: repos.map(({ key: _key, ...r }) => r), unresolved, uncounted, stages: stages.filter((s) => s.stage !== 'open' || s.prs.length).map(({ merged: _merged, ...s }) => s), findings: findings.map((f) => ({ ...f, title: clean(f.title) })), attention, overlaps: { groups, ...(listOverlaps ? { pairs: overlaps } : {}) } },
+    data: { applied: applied && proposals.length > 0, revision, files, nodeRevisions, skipped, repositories: repos.map(({ key: _key, ...r }) => r), unresolved, uncounted, stages: stages.filter((s) => s.stage !== 'open' || s.prs.length).map(({ merged: _merged, ...s }) => s), findings: findings.map((f) => ({ ...f, title: clean(f.title) })), attention, overlaps: { groups, ...(listOverlaps ? { pairs: overlaps } : {}) } },
   };
 }
 
@@ -289,7 +289,7 @@ export function syncCommand(ctx, pos, f) {
   const saved = applyProposals(ctx, state, proposals, fresh);
   if (!saved.ok) return saved;
   const after = reading({ ...ctx, expected: undefined }, (s) => ok(planRevision(s)));
-  return ok(report(ctx, { ...base, skipped: saved.value.skipped, files: saved.value.files, revision: after.ok ? after.value : 'unknown (run revision)' }));
+  return ok(report(ctx, { ...base, skipped: saved.value.skipped, files: saved.value.files, nodeRevisions: saved.value.nodeRevisions, revision: after.ok ? after.value : 'unknown (run revision)' }));
 }
 
 /** An edit that is judged with cached facts, and says how old they are. */
