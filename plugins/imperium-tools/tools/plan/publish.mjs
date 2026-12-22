@@ -259,7 +259,7 @@ function prepare(ctx, take, remote) {
   // Without news from the target branch nothing has changed, and all batches stay.
   const needed = remote?.tip ? [remote.tip] : stillNeeded({ batches: arrived, mainline: mainline.value, isRewritten }).map((i) => pushed[i]);
   const isSettled = Boolean(remote) && (Boolean(remote.tip) || target !== head.value);
-  const finished = isSettled ? batches.filter((b) => b.sha !== commit && !needed.slice(1).includes(b.sha)) : [];
+  const finished = isSettled ? batches.filter((b) => b.sha !== commit && !needed.includes(b.sha)) : [];
   const point = (ref, from, to) => (!to || to === from ? [] : [`update ${ref} ${to} ${from ?? '0'.repeat(to.length)}`]);
   const marks = isSettled ? [...point(endRef(live), end, needed[0]), ...(isRewritten ? point(unclearRef(live), unclear, needed.at(-1)) : [])] : [];
   const moves = ['start', 'option no-deref', target === head.value ? `verify HEAD ${head.value}` : `update HEAD ${target} ${head.value}`, ...(isNew ? [`create ${refsOf(live)}${n} ${commit}`] : []), ...finished.flatMap((b) => [b.ref, ...(b.begun ? [b.begun] : [])]).map((ref) => `delete ${ref}`), ...marks, 'prepare', 'commit', ''];

@@ -47,7 +47,7 @@ export function decide({ old, live, base, mainline = new Map(), batches = [], ta
   for (const name of names) {
     const [o, l, b] = [old, live, base].map((side) => side.get(name));
     const known = mainline.get(name) ?? [];
-    const values = isRewritten ? (o === b ? [] : [b]) : (known.length ? known.at(-1) : o) === b ? known : [...known, b];
+    const values = known.length > 0 || o === b ? known : [b];
     const isClaimed = (value) => claims.some((claim) => claim.has(name) && claim.get(name) === value);
     // When the target branch was rewritten, contents may have come and gone there unseen. Then root decides about every file
     // that our batches could have reached, and about an edit of a file that the new line touched.
@@ -76,10 +76,9 @@ export function decide({ old, live, base, mainline = new Map(), batches = [], ta
  */
 export function arrivable({ batches, tip, isBegun }) {
   const begun = batches.filter((b) => b === tip || isBegun(b));
-  return tip === null ? begun : begun.slice(0, begun.lastIndexOf(tip) + 1);
+  return tip === null ? begun : begun.slice(0, begun.indexOf(tip) + 1);
 }
 
-const isSameMap = (a, b) => a.size === b.size && [...a].every(([name, value]) => b.has(name) && b.get(name) === value);
 /**
  * After a comparison: the numbers of the batches that are still needed. A batch goes when everything it claims has arrived and
  * the claims of the others stay as they are without it, so no later decision can come out differently. The last one always
@@ -95,7 +94,8 @@ export function stillNeeded({ batches, mainline = new Map(), isRewritten = false
   for (let i = 0; i < last; i += 1) {
     if (claims[i].size > 0) continue;
     const rest = kept.filter((k) => k !== i);
-    if (outstanding(rest.map((k) => now[k])).every((claim, at) => isSameMap(claim, claims[rest[at]]))) kept = rest;
+    // Without a batch the others can only claim more, never less, so their number tells.
+    if (outstanding(rest.map((k) => now[k])).every((claim, at) => claim.size === claims[rest[at]].size)) kept = rest;
   }
   return kept;
 }

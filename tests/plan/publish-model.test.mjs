@@ -111,15 +111,15 @@ test('the real command does what the model does, event by event', (t) => {
     return ['edit', 'editBack'].includes(e.op) && !isThere ? list : [...list, e];
   }, []);
   const seeds = LONG ? Array.from({ length: 12 }, (_, i) => i + 1) : [9];
-  for (const seed of seeds) {
-    const world = seed === seeds[0] ? w : makePublishWorld(t, NODES.map((id) => ({ id, title: `${id}0` })));
+  const lists = [...seeds.map((seed) => [`seed ${seed}`, real(seed, LONG ? 25 : 16)]), ['after a rewrite', events('edit B, publish, merge, publish, rewrite 6, publish, cherryPick B, publish, publish take base')]];
+  for (const [name, list] of lists) {
+    const world = list === lists[0][1] ? w : makePublishWorld(t, NODES.map((id) => ({ id, title: `${id}0` })));
     const start = new Map(NODES.map((id) => [id, `${id}0`]));
     let before = { live: start, main: start };
-    const list = real(seed, LONG ? 25 : 16);
     play(list, undefined, (event, after) => {
       const seen = { ...before, next: after, template: `${template}\n`, closed: before.closed };
       doIt(world, event, seen);
-      const where = `seed ${seed}, after ${inWords(list.slice(0, list.indexOf(event) + 1))}`;
+      const where = `${name}, after ${inWords(list.slice(0, list.indexOf(event) + 1))}`;
       assert.deepEqual(titles(fs.readdirSync(path.join(world.plan, 'nodes')), (id) => fs.readFileSync(path.join(world.plan, 'nodes', `${id}.json`), 'utf8')), Object.fromEntries([...after.live].sort()), `live plan, ${where}`);
       const names = git(world.remote, 'ls-tree', '--name-only', 'main', 'docs/roadmap/nodes/').split('\n').map((n) => path.posix.basename(n));
       assert.deepEqual(titles(names, (id) => git(world.remote, 'show', `main:docs/roadmap/nodes/${id}.json`)), Object.fromEntries([...after.main].sort()), `target branch, ${where}`);

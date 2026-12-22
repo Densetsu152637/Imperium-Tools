@@ -24,6 +24,7 @@ test('a file is taken from the side that changed; our own batch coming back is n
     assert.deepEqual([r.conflicts.length, r.takenIn.length], [kind === 'conflict' ? 1 : 0, kind === 'taken' ? 1 : 0], text);
     if (kind !== 'conflict') assert.equal(r.merged.get('f') ?? null, want, text);
   }
+  assert.equal(decide({ old: m({ f: '1' }), live: m({ f: '2' }), base: m({ f: '1' }), take: new Map([['f', 'base']]) }).merged.get('f'), '2'); // no conflict, so nothing to take; that is what --discard is for
   for (const [side, want] of [['live', '2'], ['base', '3']]) assert.equal(decide({ old: m({ f: '1' }), live: m({ f: '2' }), base: m({ f: '3' }), take: new Map([['f', side]]) }).merged.get('f'), want);
 });
 
@@ -34,6 +35,7 @@ test('what the target branch went through decides whose content is the newer one
     ['0', '1', ['1', '0'], ['1'], '0'], // ours was merged and reverted, and nobody went on from it
     ['0', '2', ['1', '0'], ['1'], 'conflict'], // the same, but the live plan went on
     ['0', '2', ['1', '2'], ['1', '2'], '2'], ['0', '3', ['1', '2'], ['1', '2'], '3'], ['0', '0', ['1', '2'], ['1', '2'], '0'], // all ours, one after the other
+    ['0', '3', ['1', '2'], ['1', '2', '1'], '3'], // a content that two batches have
     ['0', '2', ['2', '1'], ['1', '2'], 'conflict'], ['0', '3', ['2', '1'], ['1', '2'], 'conflict'], // back to an earlier batch: not ours
     ['0', '1', ['1', null], ['1'], null], ['1', null, [null], [null], null], ['1', null, [null, '1'], [null], '1'], // deletions
     ['0', '1', ['5', '0'], [], 'conflict'], ['0', '0', ['5', '0'], [], '0'],
@@ -310,4 +312,18 @@ test('a rewritten target branch: what our batches touched is for root to decide,
   assert.equal(git(w.liveDir, 'rev-parse', 'HEAD'), git(w.remote, 'rev-parse', 'main'));
   note(w, 'C', 'on');
   assert.deepEqual(w.good().nodes.changed, ['C']);
+});
+
+test('a live edit back to an older content is not lost when the target branch is rewritten', (t) => {
+  const w = makePublishWorld(t, ABC);
+  const before = keep(w, 'A');
+  w.editUp('A', { title: 'first' });
+  w.good();
+  good(w.root('set', 'A', 'title', 'A', '--if-node', w.node('A').nodeRevision));
+  git(w.remote, 'update-ref', 'refs/heads/main', 'main~1');
+  w.editUp('A', { title: 'second' });
+  putBack(w, before);
+  w.editUp('A', { title: 'third' });
+  assert.deepEqual(w.publish().data, { code: 'publish-conflict', ids: ['A'] });
+  assert.equal(JSON.parse(w.file('A')).title, 'A');
 });
