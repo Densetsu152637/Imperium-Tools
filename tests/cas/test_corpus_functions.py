@@ -1,20 +1,23 @@
 """The hostile corpus through the eleven functions, in limited workers.
 
 Each line is the main argument of one function, in turn (`support.tool_requests`), and goes
-through `Pool.call`, so it runs in a fresh worker under CPU, memory and wall limits. A reply is
+through the command (`cli.execute`), so it runs in a fresh worker under CPU, memory and wall
+limits. A reply is
 a result or a `parse`, `guard`, `math` or `limit` error, never `refused` (the audit hook saw an
 event outside the allow-list) or `crashed`. A line from a section that the parser and the guard
 must refuse gets `parse` or `guard` only, so a function that skips the guard fails here: it
 gives a result, or SymPy's `math` or `limit` error.
 """
 
+import json
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from imperium_cas.cli import execute
 from imperium_cas.pool import Limits, Pool
+from imperium_cas.request import MAX_CALCULATIONS, SCHEMA
 from imperium_cas.tools import TOOLS
 from support import MEASUREMENTS, make_spawner, tool_requests
 from test_hostile import ENTRIES
@@ -52,24 +55,45 @@ def corpus_calls() -> list[tuple[str, str, dict]]:
 @pytest.mark.parametrize("chunk", range(CHUNKS))
 def test_the_hostile_corpus_through_the_functions(chunk):
     calls = corpus_calls()[chunk::CHUNKS]
+    limits = Limits(cpu_seconds=3, memory_mib=512, wall_seconds=30)
+    replies: dict[str, dict] = {}
 
-    def lane(index: int) -> list[str]:
-        pool = Pool(make_spawner(), Limits(cpu_seconds=3, memory_mib=512, wall_seconds=30))
-        found = []
-        try:
-            for section, name, args in calls[index::PARALLEL]:
-                problem = fault(section, pool.call({"tool": name, "args": args}))
-                if problem:
-                    found.append(f"{name} {str(args)[:80]}: {problem}")
-        finally:
-            pool.close()
-        return found
+    class Kept(Pool):
+        """The reply as the worker gave it, before the output cap."""
+
+        def __init__(self, name: str):
+            super().__init__(make_spawner(), limits, spare=False)
+            self.name = name
+
+        def call(self, *args, **kwargs) -> dict:
+            replies[self.name] = super().call(*args, **kwargs)
+            return replies[self.name]
 
     started = time.monotonic()
-    with ThreadPoolExecutor(PARALLEL) as threads:
-        faults = [item for found in threads.map(lane, range(PARALLEL)) for item in found]
+    faults = []
+    for first in range(0, len(calls), MAX_CALCULATIONS):
+        batch = calls[first : first + MAX_CALCULATIONS]
+        calculations = [
+            {"id": f"c{first + index}", "function": name, "args": args}
+            for index, (_, name, args) in enumerate(batch)
+        ]
+        data = json.dumps({"schema": SCHEMA, "calculations": calculations}).encode()
+        status, out, err = execute(
+            ["run", "--json"],
+            lambda data=data: data,
+            "no-landlock",
+            lambda calculation: Kept(calculation["id"]),
+            call_seconds=270,
+            workers=PARALLEL,
+        )
+        assert status in (0, 10), err
+        assert json.loads(out)["counts"]["total"] == len(batch)
+        for calculation, (section, name, args) in zip(calculations, batch, strict=True):
+            problem = fault(section, replies[calculation["id"]])
+            if problem:
+                faults.append(f"{name} {str(args)[:80]}: {problem}")
     MEASUREMENTS.append(
-        f"corpus chunk {chunk} through the functions ({sys.platform}): {len(calls)} calls in"
+        f"corpus chunk {chunk} through the command ({sys.platform}): {len(calls)} calls in"
         f" {time.monotonic() - started:.0f} s"
     )
     assert faults == []

@@ -309,12 +309,15 @@ class Run:
 
 
 class Pool:
-    def __init__(self, spawner: Spawner, limits: Limits | None = None, usage=None):
+    def __init__(
+        self, spawner: Spawner, limits: Limits | None = None, usage=None, *, spare: bool = True
+    ):
         self.spawner = spawner
         self.limits = limits or Limits()
         # pid -> (footprint bytes, CPU seconds) or `None`, polled every `POLL_SECONDS`: macOS's
         # only memory limit, and its CPU backstop. A `None` for a live worker stops it.
         self.usage = usage or spawner.poller()
+        self.keep_spare = spare  # a pool for one calculation starts no second worker
         self.spare: WorkerProcess | None = None
         self.running: Run | None = None
         self.current = None  # the call dequeued and not yet finished, so a cancel is never lost
@@ -325,11 +328,15 @@ class Pool:
         self.cond = threading.Condition()
         self.closed = False
 
-    def call(self, request: dict, call_id=None, received: float | None = None) -> dict:
+    def call(
+        self, request: dict, call_id=None, received: float | None = None, ends: float | None = None
+    ) -> dict:
         """Run one call and return its reply or error. `received` is the `time.monotonic()` at
         which the front received the call; the wall clock counts from it."""
         received = time.monotonic() if received is None else received
         deadline = received + self.limits.wall_seconds
+        if ends is not None:  # the end of the whole request
+            deadline = min(deadline, ends)
         with self.cond:
             ticket = self.next_ticket
             self.next_ticket += 1
@@ -385,6 +392,8 @@ class Pool:
             proc, self.spare = self.spare, None
         if proc is None:
             proc = self.spawner.spawn(self.limits)
+        if not self.keep_spare:
+            return proc
         try:
             spare = self.spawner.spawn(self.limits)
         except (OSError, NotImplementedError):
