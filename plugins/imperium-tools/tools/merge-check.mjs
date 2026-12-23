@@ -3,9 +3,10 @@
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { isMain, tryCatch, withoutGitLocation } from './lib/helpers.mjs';
+import { isMain, tryCatch } from './lib/helpers.mjs';
 import { decide } from './merge-check/decide.mjs';
 import { collect, realGh } from './merge-check/github.mjs';
+import { gitEnv } from './plan/git.mjs';
 
 const USAGE = `usage: merge-check.mjs <pull request number> --repo <owner/name> --head <full sha>
          --class ordinary|security|train --evidence local-proof|hosted-ci
@@ -44,7 +45,7 @@ function parse(argv) {
 // The receipt is judged by the script the caller names, run with this Node in the checkout that holds the commit.
 function verifyReceipt({ 'proof-script': script, receipt, checkout = '.', head }) {
   const r = spawnSync(process.execPath, [resolve(script), 'verify', resolve(receipt), '--head', head], {
-    cwd: resolve(checkout), env: withoutGitLocation(), encoding: 'utf8', timeout: 60_000,
+    cwd: resolve(checkout), env: gitEnv(), encoding: 'utf8', timeout: 60_000,
   });
   const said = `${r.stdout || r.stderr || r.error?.message || ''}`.trim().split('\n')[0];
   return r.status === 0 ? null : said || 'the script gave no answer';

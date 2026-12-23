@@ -117,6 +117,8 @@ node scripts/check-repo.mjs
 node --test "tests/**/*.test.mjs"
 ```
 
+Some tests scan every tool or skill (how `git` and `gh` are started, manifests, licences, skills). They belong to the affected tests of every change that adds or alters a tool: run `check-repo` and `tests/plan/live.test.mjs`, `tests/repo` and `tests/find-program` with the tool's own tests.
+
 The maths core needs Python 3.12 and [uv](https://docs.astral.sh/uv/). In `plugins/imperium-cas/tools/cas`:
 
 ```

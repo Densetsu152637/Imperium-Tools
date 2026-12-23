@@ -1,6 +1,7 @@
 // What merge-check reads from GitHub. Every call is `gh api --method GET`; a failed or malformed answer throws.
 import { execFileSync } from 'node:child_process';
-import { isObject, programPath, withoutGitLocation } from '../lib/helpers.mjs';
+import { isObject, programPath } from '../lib/helpers.mjs';
+import { gitEnv } from '../plan/git.mjs';
 
 const PAGES = 20;
 
@@ -8,7 +9,7 @@ const PAGES = 20;
 export function realGh(args) {
   try {
     const out = execFileSync(programPath('gh'), args, {
-      env: withoutGitLocation(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
+      env: gitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
     });
     return { ok: true, out };
   } catch (e) {
