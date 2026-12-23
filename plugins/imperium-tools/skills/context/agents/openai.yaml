@@ -1,0 +1,4 @@
+interface:
+  display_name: "Context index"
+policy:
+  allow_implicit_invocation: false

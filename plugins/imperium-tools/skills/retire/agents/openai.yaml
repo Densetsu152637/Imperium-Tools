@@ -1,0 +1,4 @@
+interface:
+  display_name: "Retire worktrees"
+policy:
+  allow_implicit_invocation: false

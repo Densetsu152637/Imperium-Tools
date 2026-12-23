@@ -1,0 +1,4 @@
+interface:
+  display_name: "Publish check"
+policy:
+  allow_implicit_invocation: false
