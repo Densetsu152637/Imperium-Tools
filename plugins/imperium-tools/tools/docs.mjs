@@ -12,7 +12,7 @@ import { readLines, sectionsOf, slugOf } from './docs/parse.mjs';
 import { queryWords, rank } from './docs/search.mjs';
 import { sync } from './docs/sync.mjs';
 
-export const USAGE = `usage: docs.mjs outline <file|folder> | search <words> [--in <file|folder>] | show <file>#<heading>
+export const USAGE = `usage: docs.mjs outline [<file|folder>] | search <words> [--in <file|folder>] | show <file>#<heading>
        docs.mjs check [--report] [--json] | sync [--dry-run] [--allow-dirty]
        every command takes --root <folder> (default: the current folder) and --limit <n>`;
 const LIMITS = { outline: 200, search: 8, show: 300, check: 20 };
@@ -39,14 +39,27 @@ const load = (root, target) => {
     });
 };
 
+/** A folder's headings within the limit: the deepest levels go first, so that every document still shows. */
+const shallow = (rows, limit) => {
+  if (rows.length <= limit) return rows.map((row) => row.text);
+  const deepest = Math.max(...rows.map((row) => row.level));
+  let level = Math.max(1, deepest - 1);
+  while (level > 1 && rows.filter((row) => row.level <= level).length > limit) level -= 1;
+  const fitting = rows.filter((row) => row.level <= level);
+  const shown = fitting.slice(0, limit).map((row) => row.text);
+  const which = `those below level ${level}${fitting.length > limit ? ` or past the first ${limit}` : ''}`;
+  return [...shown, `[cut: ${rows.length - shown.length} of ${rows.length} headings, ${which}; name a file or folder, or --limit ${rows.length} shows all]`];
+};
+
 const outline = (root, [target = '.'], { limit }) => {
   const documents = load(root, target);
   if (!documents) return fault(`no such file or folder inside the project: ${target}`);
   const rows = documents.flatMap(({ file, sections }) =>
-    sections.map((s) => `${file}:${s.start + 1}  ${s.level ? `${'#'.repeat(s.level)} ${s.title}` : '(text before the first heading)'}  (${count(s.end - s.start, 'line')})`),
+    sections.map((s) => ({ level: s.level, text: `${file}:${s.start + 1}  ${s.level ? `${'#'.repeat(s.level)} ${s.title}` : '(text before the first heading)'}  (${count(s.end - s.start, 'line')})` })),
   );
   if (!rows.length) return done([`no headings: searched ${count(documents.length, 'document')} under ${target} (${'.md, .markdown, .mdx, .rst, .txt'}; ignored files skipped)`]);
-  return done(limited(rows, limit, 'headings'));
+  const whole = fs.statSync(path.join(root, insideRoot(root, root, target))).isDirectory();
+  return done(whole ? shallow(rows, limit) : limited(rows.map((row) => row.text), limit, 'headings'));
 };
 
 const search = (root, words, { limit, in: under = '.' }) => {
@@ -147,6 +160,11 @@ export const slowNotice = (write, after = 5000, clock = Date.now) => {
   };
 };
 
+const NOT_COMPARED = [
+  'no facts or sets declared: versions, counts and lists were not compared',
+  'candidates for facts: version numbers, counts of tools or commands, and lists of settings (declare them in docs.config.json)',
+];
+
 const report = (root, _, { limit, report: onlyReport, json }) => {
   const result = check(root, { progress: slowNotice((text) => process.stderr.write(text)) });
   if (!result.ok) return fault(result.error);
@@ -154,8 +172,10 @@ const report = (root, _, { limit, report: onlyReport, json }) => {
   const code = findings.length && !onlyReport ? 1 : 0;
   if (json) return { code, out: `${JSON.stringify({ schema: 'docs-report/1', findings, ignored, checked })}\n` };
   const scope = `${count(checked.documents, 'document')}, ${count(checked.facts, 'fact')}, ${count(checked.sets, 'set')}${checked.configuration ? '' : ', no docs.config.json'}`;
-  const summary = `${findings.length ? tally(findings) : 'nothing stale'}${ignored ? `, ${ignored} ignored` : ''}; checked ${scope}`;
-  return done([...grouped(findings, limit), summary, ...howToSilence(findings)], code);
+  const undeclared = checked.facts === 0 && checked.sets === 0;
+  const clean = undeclared ? 'no deleted paths found' : 'nothing stale';
+  const summary = `${findings.length ? tally(findings) : clean}${ignored ? `, ${ignored} ignored` : ''}; checked ${scope}`;
+  return done([...grouped(findings, limit), summary, ...(undeclared ? NOT_COMPARED : []), ...howToSilence(findings)], code);
 };
 
 const apply = (root, _, options) => {

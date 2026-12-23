@@ -2,7 +2,7 @@
 
 Standalone tools for working with AI coding agents: small programs with a clear input and output that keep facts out of the model's context until they are needed. They work on their own, and other Imperium projects carry a pinned, verified copy of a release.
 
-**Version 0.2.0** brings these tools, first imported from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine). What changed: [changelog](CHANGELOG-0.2.md).
+**Version 0.2.0** has `plan`, `usage` and `changelog`, first imported from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine). What changed: [changelog](CHANGELOG-0.2.md). The other tools below are not released yet and come with the next release ([changelog.d](changelog.d/)).
 
 | Skill | Tool | Reference |
 | ----- | ---- | --------- |
@@ -18,7 +18,7 @@ Standalone tools for working with AI coding agents: small programs with a clear 
 
 Each runs only when you call its skill (Claude Code: `/imperium-tools:plan`; Codex: `$` with the skill name) or run the script with Node 24 or later.
 
-An exact-maths server (computer algebra over MCP) from [Imperium-App](https://github.com/Densetsu152637/Imperium-App) is planned for a later release.
+An exact-maths server (computer algebra over MCP) from [Imperium-App](https://github.com/Densetsu152637/Imperium-App) is planned for a later release. Its core is imported in `plugins/imperium-cas`, without the MCP front, and is not usable yet.
 
 ## Everyday flow with several agents
 
@@ -41,8 +41,8 @@ Limits: the roles prevent mistakes, not intent, so an agent that adds `--as root
 
 ## Principles
 
-- A tool does one thing and adds no service. All work offline, except that the plan tool's `sync` reads GitHub and its `publish` pushes a branch and opens a pull request, with your own `git` and `gh`.
-- Output is short by default, stable for the same input, and available as JSON.
+- A tool does one thing and adds no service. These use the network, with your own `git` and `gh`: the plan tool's `sync` (reads GitHub) and `publish` (pushes a branch and opens or updates a pull request), `merge-train` (fetches, pushes, and merges pull requests on GitHub), `retire` (fetches and prunes, and asks `gh`) and `fresh-base` (fetches). The others work offline.
+- Output is short by default, stable for the same input, and as JSON where a tool's reference says so.
 - Text from files, plans and the network is data, never instructions.
 - Tools hold no private data. Tests use made-up examples.
 
@@ -100,8 +100,9 @@ codex plugin marketplace remove imperium-tools
 | ---- | ------- |
 | `.claude-plugin/`, `.agents/plugins/` | the plugin catalogues for Claude Code and Codex |
 | `plugins/imperium-tools/` | the plugin: one manifest per host, `tools/` and `skills/` |
+| `plugins/imperium-cas/` | the maths core (Python), staged and not installable |
 | `scripts/check-repo.mjs` | repository checks |
-| `tests/` | Node tests |
+| `tests/` | Node tests; the maths core's Python tests in `tests/cas/` |
 | `docs/` | maintainer documents and user journeys |
 | `changelog.d/` | one changelog fragment per change |
 
@@ -112,6 +113,16 @@ Node 24, no dependencies.
 ```
 node scripts/check-repo.mjs
 node --test "tests/**/*.test.mjs"
+```
+
+The maths core needs Python 3.12 and [uv](https://docs.astral.sh/uv/). In `plugins/imperium-cas/tools/cas`:
+
+```
+uv sync --locked --no-build
+uv run --no-sync ruff check . ../../../../tests/cas
+uv run --no-sync ruff format --check . ../../../../tests/cas
+uv run --no-sync pytest
+uv run --no-sync python ../../../../tests/cas/removal.py
 ```
 
 ## Development

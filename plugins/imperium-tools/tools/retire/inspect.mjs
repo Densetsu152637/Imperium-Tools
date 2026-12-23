@@ -59,8 +59,19 @@ export function classifyStatus(text) {
 }
 
 /**
+ * The remote-tracking refs holding `head` that belong to the remote fetched in this run. A ref of any other remote may
+ * be long gone there, so it proves nothing; neither does any ref when the fetch failed or was skipped.
+ */
+export function fetchedRefs(run, head, opts) {
+  if (!opts.remoteFresh) return [];
+  const r = run('git', ['branch', '-r', '--contains', head], { cwd: opts.repo });
+  const own = `${opts.remote ?? 'origin'}/`;
+  return r.ok ? r.out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith(own) && !l.includes('->')) : [];
+}
+
+/**
  * Proof that a worktree's head is safe without it, in order: it is a merged PR's head the caller passed, it is an
- * ancestor of the integration ref, a freshly fetched remote-tracking ref contains it, or gh reports a merged PR with
+ * ancestor of the integration ref, a tracking ref of the freshly fetched remote contains it, or gh reports a merged PR with
  * that head for the branch. Returns { ok, value: proof } or { ok: false, error }.
  */
 export function proveSafe(run, wt, opts) {
@@ -69,11 +80,8 @@ export function proveSafe(run, wt, opts) {
   if (opts.integration && run('git', ['merge-base', '--is-ancestor', wt.head, opts.integration], { cwd }).ok) {
     return { ok: true, value: `head is in ${opts.integration}` };
   }
-  if (opts.remoteFresh) {
-    const r = run('git', ['branch', '-r', '--contains', wt.head], { cwd });
-    const refs = r.ok ? r.out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.includes('->')) : [];
-    if (refs.length) return { ok: true, value: `head is pushed (${refs[0]})` };
-  }
+  const refs = fetchedRefs(run, wt.head, opts);
+  if (refs.length) return { ok: true, value: `head is pushed (${refs[0]})` };
   if (mergedPrHead(run, wt, opts)) return { ok: true, value: `head is the head of a merged PR of ${wt.branch}` };
   return { ok: false, error: 'head is not merged or pushed' };
 }
