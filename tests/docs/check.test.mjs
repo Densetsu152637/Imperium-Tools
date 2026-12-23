@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
+import { slowNotice } from '../../plugins/imperium-tools/tools/docs.mjs';
 import { CODE, TRAYS, commit, config, docs, git, project, write } from './helpers.mjs';
 
 const mark = (value) => `<!-- fact:trays -->${value}<!-- /fact -->`;
@@ -22,8 +23,8 @@ test('a changed source value is reported at every stale copy and exits 1', (t) =
   });
   const result = docs(root, 'check');
   assert.equal(result.code, 1);
-  assert.match(result.out, /README\.md:1  fact: trays says "4", src\/oven\.js:1 says "8" \(docs sync\)/);
-  assert.match(result.out, /src\/help\.js:1 .*\(edit by hand: sync writes only documents\)/);
+  assert.match(result.out, /^README\.md\n  1  fact: trays says "4", src\/oven\.js:1 says "8" \(docs sync\)/);
+  assert.match(result.out, /\nsrc\/help\.js\n  1  .*\(edit by hand: sync writes only documents\)/);
   assert.deepEqual(brief(root), ['fact README.md:1 trays', 'fact docs/a.md:1 trays', 'fact src/help.js:1 trays']);
 });
 
@@ -31,7 +32,7 @@ test('--report lists the same findings and exits 0', (t) => {
   const root = project(t, { 'src/oven.js': CODE, 'README.md': `${mark(4)}\n`, 'docs.config.json': facts() });
   const result = docs(root, 'check', '--report');
   assert.equal(result.code, 0);
-  assert.match(result.out, /README\.md:1  fact:/);
+  assert.match(result.out, /^README\.md\n  1  fact:/);
 });
 
 test('a marker shown as code is not a copy; an open or unknown marker is a finding', (t) => {
@@ -165,7 +166,7 @@ test('a shallow clone or a folder without Git cannot pass the deleted-path rule'
 test('the text report is cut at twenty findings and says so', (t) => {
   const root = project(t, { 'src/oven.js': CODE, 'a.md': `${mark(1)}\n`.repeat(23), 'docs.config.json': facts() });
   const out = docs(root, 'check').out;
-  assert.match(out, /\[cut: 3 more findings; --limit 23 shows all\]\n23 findings; checked 1 document, 1 fact, 0 sets\n$/);
+  assert.match(out, /\[cut: 3 more findings; --limit 23 shows all\]\n23 findings in 1 file \(23 fact\); checked 1 document, 1 fact, 0 sets\nto silence one, with a reason: /);
 });
 
 test('a project in a folder of a larger repository is checked and synced by its own paths', (t) => {
@@ -181,4 +182,101 @@ test('a project in a folder of a larger repository is checked and synced by its 
   assert.deepEqual(brief(app), ['fact README.md:1 trays', 'deleted-path README.md:1 src/old.js']);
   assert.equal(docs(app, 'sync').code, 0);
   assert.deepEqual(brief(app), ['deleted-path README.md:1 src/old.js']);
+});
+
+test('findings are grouped under their file and counted by kind', (t) => {
+  const root = removed(t, { 'src/oven.js': CODE, 'docs.config.json': facts() });
+  write(root, { 'docs/page.md': `\`src/old.js\`\n${mark(4)}\n`, 'docs/two.md': `${mark(5)}\n` });
+  const out = docs(root, 'check').out;
+  assert.match(out, /^docs\/page\.md\n  1  deleted-path: src\/old\.js [^\n]*\n  2  fact: [^\n]*\ndocs\/two\.md\n  1  fact: /);
+  assert.match(out, /\n3 findings in 2 files \(1 deleted-path, 2 fact\); /);
+  assert.match(out, /docs-ignore: reason -->.*docs-reader-paths: reason -->/);
+});
+
+test('a half of a number or word is never equal to the source', (t) => {
+  const root = project(t, {
+    's.js': 'N = 8\nBIG = 1000\n',
+    'a.md': 'trays: 8.0\nmax 1,000 items\nfine: 8ms, v8, 8.\nmarked <!-- fact:n -->8<!-- /fact -->.5\n',
+    'docs.config.json': config({
+      facts: {
+        n: { source: { file: 's.js', pattern: '\\bN = (\\d+)' }, copies: ['trays: (\\d+)', 'fine: (\\d+)ms', ', v(\\d)', ', (\\d)\\.$'].map((pattern) => ({ file: 'a.md', pattern })) },
+        big: { source: { file: 's.js', pattern: 'BIG = (\\d+)' }, copies: [{ file: 'a.md', pattern: 'max (\\d+)' }] },
+      },
+    }),
+  });
+  assert.deepEqual(brief(root), ['fact a.md:1 n', 'fact a.md:2 big', 'fact a.md:4 n']);
+  assert.ok(findings(root).every((finding) => finding.partial));
+});
+
+test('a source that is only half matched cannot be checked', (t) => {
+  const root = project(t, { 's.js': 'N = 8.5\n', 'docs.config.json': config({ facts: { n: { source: { file: 's.js', pattern: 'N = (\\d+)' } } } }) });
+  const result = docs(root, 'check');
+  assert.equal(result.code, 2);
+  assert.match(result.err, /only part of a value at s\.js:1/);
+});
+
+test('two places that claim the same characters are a configuration error', (t) => {
+  const source = (name) => ({ file: 's.js', pattern: `${name} = (\\d+)` });
+  const copies = [{ file: 'a.md', pattern: 'trays: (\\d+)' }];
+  const root = project(t, { 's.js': 'N = 8\nM = 9\n', 'a.md': 'trays: 4\n' });
+  write(root, { 'docs.config.json': config({ facts: { n: { source: source('N'), copies }, m: { source: source('M'), copies } } }) });
+  const two = docs(root, 'check');
+  assert.equal(two.code, 2);
+  assert.match(two.err, /a\.md:1: copy of n and copy of m overlap/);
+  write(root, {
+    'a.md': 'ver <!-- fact:n -->8<!-- /fact -->\n',
+    'docs.config.json': config({ facts: { n: { source: source('N'), copies: [{ file: 'a.md', pattern: '(\\d)<!--' }] } } }),
+  });
+  assert.match(docs(root, 'check').err, /marker n and copy of n overlap/);
+});
+
+test('a commented-out line is neither the source of a value nor a member of a set', (t) => {
+  const root = project(t, {
+    's.js': '// N = 3\n/* def("gone") */\nconst N = 8; // def("old")\ndef("here"); const url = "http://x"; def("there");\n',
+    'a.md': `${mark(3)} here there\n`,
+    'docs.config.json': config({
+      facts: { trays: { source: { file: 's.js', pattern: 'N = (\\d+)' } } },
+      sets: { s: { source: { file: 's.js', pattern: 'def\\("([a-z]+)"\\)' }, rule: 'mentioned' } },
+    }),
+  });
+  const result = findings(root);
+  assert.deepEqual(result.map((f) => `${f.rule} ${f.expected ?? f.id}`), ['fact 8']);
+});
+
+test('a section or file marked as the reader\'s project, and a template, stay silent for unlinked paths only', (t) => {
+  const root = removed(t);
+  write(root, {
+    'docs/page.md': [
+      '# Guide',
+      '## In your project',
+      '<!-- docs-reader-paths: the layout of the project that installs this -->',
+      'Plans live in docs/plan.md; see `src/old.js` and `./plan.md`.',
+      '### Deeper',
+      '`src/old.js`, but [ours](plan.md).',
+      '## Ours',
+      '`src/old.js`',
+      '',
+    ].join('\n'),
+    'docs/whole.md': '<!-- docs-reader-paths: a sample layout -->\n# Sample\n\n## Part\n\n`src/old.js`\n',
+    'skills/x/templates/plan.md': '# Plan\n\n`src/old.js` and [kept](../../../src/old.js)\n',
+    'docs/bare.md': '<!-- docs-reader-paths -->\n',
+  });
+  assert.deepEqual(brief(root), [
+    'ignore docs/bare.md:1 docs-reader-paths',
+    'deleted-path docs/page.md:4 docs/plan.md',
+    'deleted-path docs/page.md:6 docs/plan.md',
+    'deleted-path docs/page.md:8 src/old.js',
+    'deleted-path skills/x/templates/plan.md:3 src/old.js',
+  ]);
+});
+
+test('a long run says once what it is checking', () => {
+  const said = [];
+  let now = 0;
+  const notice = slowNotice((text) => said.push(text), 5000, () => now);
+  for (const [at, what] of [[1000, 'a'], [6000, 'b'], [9000, 'c']]) {
+    now = at;
+    notice(what);
+  }
+  assert.deepEqual(said, ['docs check: still working after 5 s, now b\n']);
 });

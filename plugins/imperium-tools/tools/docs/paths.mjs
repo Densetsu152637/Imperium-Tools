@@ -1,9 +1,10 @@
 // Files and folders that the documents name and Git history shows were deleted or renamed. A path that never existed is
 // not a finding, so placeholders, examples and files made at run time stay silent.
+import fs from 'node:fs';
 import path from 'node:path';
-import { gitWith } from '../plan/git.mjs';
 import { err, ok } from '../plan/result.mjs';
-import { existsExactly, toPosix } from './files.mjs';
+import { toPosix } from './files.mjs';
+import { gitWith } from './git.mjs';
 import { codeSpans } from './parse.mjs';
 
 const LINK = /\]\(\s*<?([^)\s>]+)/g;
@@ -37,13 +38,44 @@ const readings = (doc, { value, link }) => {
   return [...new Set(all.map((p) => p.replace(/\/$/, '')))].filter((p) => p !== '.' && p !== '..' && !p.startsWith('../'));
 };
 
-/** Whether the path is absent now. A mention without a link may be the end of a longer path, which also counts as present. */
-export const isAbsent = (root, files, doc, named) => {
+/**
+ * What exists now, built once per check: every run of names inside a file's path, and each folder's entries read at most
+ * once, with exact spelling so that Windows and macOS answer as Linux does.
+ */
+export const presence = (root, files) => {
+  const tails = new Set();
+  for (const file of files) {
+    const parts = file.split('/');
+    for (let start = 0; start < parts.length; start += 1) {
+      for (let end = start + 1; end <= parts.length; end += 1) tails.add(parts.slice(start, end).join('/'));
+    }
+  }
+  const folders = new Map();
+  const entries = (folder) => {
+    if (!folders.has(folder)) {
+      let names = [];
+      try {
+        names = fs.readdirSync(path.join(root, folder));
+      } catch {
+        // Not a folder, so nothing is in it.
+      }
+      folders.set(folder, new Set(names));
+    }
+    return folders.get(folder);
+  };
+  const exists = (rel) => rel.split('/').filter(Boolean).every((name, i, parts) => entries(parts.slice(0, i).join('/')).has(name));
+  return { exists, endsOne: (tail) => tails.has(tail) };
+};
+
+/** A link, and a path written from the document itself (`./`, `../`), name this project's file and no other. */
+export const isExact = ({ value, link }) => link || /^\.\.?\//.test(value);
+
+/** Whether the path is absent now. A plain mention may be the end of a longer path, which also counts as present. */
+export const isAbsent = (present, doc, named) => {
   const all = readings(doc, named);
-  if (!all.length || all.some((p) => existsExactly(root, p))) return null;
-  const tail = `/${toPosix(named.value).replace(/^(?:\.\.?\/)+/, '').replace(/\/$/, '')}`;
-  if (!named.link && files.some((file) => `/${file}`.endsWith(tail) || `/${file}`.includes(`${tail}/`))) return null;
-  return all;
+  if (!all.length || all.some(present.exists)) return null;
+  const tail = toPosix(named.value).replace(/^(?:\.\.?\/)+/, '').replace(/\/$/, '');
+  return !isExact(named) && present.endsOne(tail) ? null : all;
 };
 
 const history = (root) => {

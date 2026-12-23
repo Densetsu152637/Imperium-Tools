@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { chmodSync, existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { CODE, TRAYS, commit, config, docs, project, read, write } from './helpers.mjs';
 
@@ -59,9 +61,50 @@ test('sync leaves an ignored line as it is', (t) => {
   assert.equal(read(root, 'a.md'), page);
 });
 
-test('sync needs no Git history: a folder without Git is written with --allow-dirty', (t) => {
-  const root = project(t, { ...files, 'b.md': 'See `src/gone.js`.\n' }, { isGit: false });
-  assert.equal(docs(root, 'sync').code, 2);
-  assert.equal(docs(root, 'sync', '--allow-dirty').code, 0);
-  assert.equal(read(root, 'README.md'), SYNCED);
+const trays = (copies) => config({ facts: { trays: { ...TRAYS, copies: copies.map((file) => ({ file, pattern: 'x: (\\d+)' })) } } });
+const untouched = (root, paths) => paths.map((path) => read(root, path));
+const refused = (root, message, ...args) => {
+  const result = docs(root, 'sync', ...args);
+  assert.equal(result.code, 2);
+  assert.match(result.err, message);
+};
+
+test('sync refuses a value it could only half replace', (t) => {
+  const root = project(t, { 's.js': 'N = 8.0\nBIG = 1000\n', 'a.md': 'trays: 8 ok\n' });
+  const source = (name) => ({ file: 's.js', pattern: `\\b${name} = ([\\d.]+)` });
+  write(root, { 'docs.config.json': config({ facts: { n: { source: source('N'), copies: [{ file: 'a.md', pattern: 'trays: (\\d+)' }] } } }) });
+  refused(root, /nothing written: after writing, a\.md:1 n would still differ/, '--allow-dirty');
+  assert.equal(read(root, 'a.md'), 'trays: 8 ok\n');
+  write(root, { 'a.md': 'max 1,000 items\n', 'docs.config.json': config({ facts: { big: { source: source('BIG'), copies: [{ file: 'a.md', pattern: 'max (\\d+)' }] } } }) });
+  refused(root, /only part of a value/, '--allow-dirty');
+  assert.equal(read(root, 'a.md'), 'max 1,000 items\n');
+});
+
+test('sync does not rewrite text that is not UTF-8', (t) => {
+  const bytes = Buffer.from('caf\xe9 x: 4\n', 'latin1');
+  const root = project(t, { 'src/oven.js': CODE, 'docs.config.json': trays(['a.md']) });
+  writeFileSync(join(root, 'a.md'), bytes);
+  commit(root, 'latin1');
+  refused(root, /a\.md is not valid UTF-8/);
+  assert.deepEqual(readFileSync(join(root, 'a.md')), bytes);
+});
+
+test('sync writes only tracked files at their real path', (t) => {
+  const root = project(t, { 'src/oven.js': CODE, '.gitignore': 'local.md\nlinked\n', 'real/a.md': 'x: 4\n', 'docs.config.json': trays(['local.md']) });
+  write(root, { 'local.md': 'x: 4\n' });
+  refused(root, /local\.md is not tracked by Git/, '--allow-dirty');
+  symlinkSync(join(root, 'real'), join(root, 'linked'), 'junction');
+  write(root, { 'docs.config.json': trays(['linked/a.md']), 'real/a.md': 'x: 4\ndirty\n' });
+  refused(root, /linked\/a\.md is reached through a link/, '--allow-dirty');
+  assert.deepEqual(untouched(root, ['local.md', 'real/a.md']), ['x: 4\n', 'x: 4\ndirty\n']);
+  const bare = project(t, { 'src/oven.js': CODE, 'a.md': 'x: 4\n', 'docs.config.json': trays(['a.md']) }, { isGit: false });
+  refused(bare, /not tracked by Git/, '--allow-dirty');
+});
+
+test('one target that cannot be written means that none is', (t) => {
+  const root = project(t, { 'src/oven.js': CODE, 'a.md': 'x: 4\n', 'b.md': 'x: 4\n', 'docs.config.json': trays(['a.md', 'b.md']) });
+  chmodSync(join(root, 'b.md'), 0o444);
+  t.after(() => existsSync(join(root, 'b.md')) && chmodSync(join(root, 'b.md'), 0o644));
+  refused(root, /nothing written: b\.md cannot be written/);
+  assert.deepEqual(untouched(root, ['a.md', 'b.md']), ['x: 4\n', 'x: 4\n']);
 });

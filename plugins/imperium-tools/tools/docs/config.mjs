@@ -5,6 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { err, ok } from '../plan/result.mjs';
 import { insideRoot } from './files.mjs';
+import { isPart, withoutComments } from './values.mjs';
 
 export const CONFIG_FILE = 'docs.config.json';
 export const SCHEMA = 'docs/1';
@@ -108,20 +109,28 @@ const matchesOf = (text, pattern) => {
   }
 };
 
-/** Read the file a locator names and match it. `once` refuses a second match. */
-export const locate = (root, { file, pattern }, where, { once = true } = {}) => {
+/** A reader of project files by relative path; `overrides` stands in for files that are about to be written. */
+export const reader = (root, overrides = new Map()) => (rel) => overrides.get(rel) ?? fs.readFileSync(path.join(root, rel), 'utf8');
+
+/**
+ * Read the file a locator names and match it. `once` refuses a second match. A source is matched without its comments, so
+ * that a commented-out line is not the value or a member.
+ */
+export const locate = (root, read, { file, pattern }, where, { once = true, source = false } = {}) => {
   const rel = insideRoot(root, root, file);
   if (rel === null) return err(`${where}: ${file} is outside the project`);
   let text;
   try {
-    text = fs.readFileSync(path.join(root, rel), 'utf8');
+    text = read(rel);
   } catch {
     return err(`${where}: cannot read ${rel}`);
   }
-  const matches = matchesOf(text, pattern);
+  const matches = matchesOf(source ? withoutComments(rel, text) : text, pattern);
   if (!matches.ok) return err(`${where}: ${rel}: ${matches.error}`);
   if (!matches.value.length) return err(`${where}: the pattern matches nothing in ${rel}`);
   if (once && matches.value.length > 1) return err(`${where}: the pattern matches ${matches.value.length} times in ${rel}, it must match once`);
+  const part = source ? matches.value.find(({ start, end }) => isPart(text, start, end)) : undefined;
+  if (part) return err(`${where}: the pattern matches only part of a value at ${rel}:${lineOf(text, part.start)}`);
   return ok({ file: rel, text, matches: matches.value });
 };
 

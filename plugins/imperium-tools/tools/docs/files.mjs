@@ -2,7 +2,7 @@
 // outside one it is every file but those under .git and node_modules. Links are never followed.
 import fs from 'node:fs';
 import path from 'node:path';
-import { gitWith } from '../plan/git.mjs';
+import { gitWith } from './git.mjs';
 
 export const DOC_EXTENSIONS = Object.freeze(['.md', '.markdown', '.mdx', '.rst', '.txt']);
 const SKIPPED_OUTSIDE_GIT = new Set(['.git', 'node_modules']);
@@ -61,20 +61,6 @@ export const insideRoot = (root, from, written) => {
   const lexical = relative(full, root);
   if (lexical === null || !fs.existsSync(full)) return lexical;
   return relative(fs.realpathSync.native(full), fs.realpathSync.native(root)) === null ? null : lexical;
-};
-
-/** Whether the path exists with exactly this spelling, so that Windows and macOS answer as Linux does. */
-export const existsExactly = (root, rel) => {
-  const step = (folder, parts) => {
-    if (!parts.length) return true;
-    const [first, ...rest] = parts;
-    try {
-      return fs.readdirSync(folder).includes(first) && step(path.join(folder, first), rest);
-    } catch {
-      return false;
-    }
-  };
-  return step(root, rel.split('/').filter(Boolean));
 };
 
 /** The same order on every system and in every locale. */

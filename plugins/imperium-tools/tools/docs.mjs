@@ -55,6 +55,8 @@ const search = (root, words, { limit, in: under = '.' }) => {
   const documents = load(root, under);
   if (!documents) return fault(`no such file or folder inside the project: ${under}`);
   const hits = rank(documents, wanted);
+  // A word that is nowhere must be said, or the other words' hits look like an answer to all of them.
+  const absent = words.flatMap((part) => part.match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => queryWords([word]).some((w) => wanted.includes(w) && !rank(documents, [w]).length));
   if (!hits.length) {
     const sections = documents.reduce((sum, document) => sum + document.sections.length, 0);
     return done([`no section matches "${words.join(' ')}": searched ${count(documents.length, 'document')} (${count(sections, 'section')}) under ${under}; ignored files skipped`]);
@@ -64,7 +66,8 @@ const search = (root, words, { limit, in: under = '.' }) => {
     return `${section.file}:${section.start + 1}  ${trail}  (${count(section.ownEnd - section.start, 'line')})${match ? `\n    ${match}` : ''}`;
   });
   const cut = hits.length > limit ? [`[cut: ${hits.length - limit} more sections match; add a word, or --limit ${hits.length}]`] : [];
-  return done([...rows.flatMap((row) => row.split('\n')), ...cut]);
+  const unmatched = absent.length ? [`no section holds: ${absent.join(', ')}`] : [];
+  return done([...unmatched, ...rows.flatMap((row) => row.split('\n')), ...cut]);
 };
 
 /** `<file>#<heading>` (anchor or title) or `<file>:<line>`. */
@@ -101,26 +104,58 @@ const show = (root, args, { limit }) => {
   return done([`${document.file}:${section.start + 1}-${section.start + body.length}`, ...limited(body, limit, 'lines')]);
 };
 
-const describe = ({ rule, id, file, line, expected, found, source, fix }) => {
+const describe = ({ rule, id, line, expected, found, source, fix, partial }) => {
   const what = {
-    fact: () => `${id} says "${found}", ${source} says "${expected}"`,
+    fact: () => `${id} says "${found}"${partial ? ' as part of a longer value' : ''}, ${source} says "${expected}"`,
     marker: () => `fact marker ${id}`,
     set: () => `${id} is named in no document`,
     'deleted-path': () => `${found} no longer exists`,
-    ignore: () => 'docs-ignore without a reason',
+    ignore: () => `${id} without a reason`,
   }[rule];
-  return `${file}:${line}  ${rule}: ${what()} (${fix})`;
+  return `  ${line}  ${rule}: ${what()} (${fix})`;
+};
+
+/** Findings under their document, then a count of each kind. */
+const grouped = (findings, limit) => {
+  const shown = findings.slice(0, limit);
+  const rows = shown.flatMap((finding, i) => [...(i && shown[i - 1].file === finding.file ? [] : [finding.file]), describe(finding)]);
+  const cut = findings.length > limit ? [`[cut: ${findings.length - limit} more findings; --limit ${findings.length} shows all]`] : [];
+  return [...rows, ...cut];
+};
+
+const tally = (findings) => {
+  const kinds = findings.reduce((map, { rule }) => map.set(rule, (map.get(rule) ?? 0) + 1), new Map());
+  const files = new Set(findings.map((finding) => finding.file)).size;
+  return `${count(findings.length, 'finding')} in ${count(files, 'file')} (${[...kinds].map(([rule, n]) => `${n} ${rule}`).join(', ')})`;
+};
+
+const howToSilence = (findings) => {
+  if (!findings.length) return [];
+  const paths = findings.some((finding) => finding.rule === 'deleted-path');
+  const reader = paths ? "; for paths in the reader's project, <!-- docs-reader-paths: reason --> under the heading" : '';
+  return [`to silence one, with a reason: <!-- docs-ignore: reason --> on or above the line${reader}`];
+};
+
+/** Says once, after `after` milliseconds, what is being checked, so that a long run does not look hung. */
+export const slowNotice = (write, after = 5000, clock = Date.now) => {
+  const started = clock();
+  let said = false;
+  return (what) => {
+    if (said || clock() - started <= after) return;
+    said = true;
+    write(`docs check: still working after ${Math.round(after / 1000)} s, now ${what}\n`);
+  };
 };
 
 const report = (root, _, { limit, report: onlyReport, json }) => {
-  const result = check(root);
+  const result = check(root, { progress: slowNotice((text) => process.stderr.write(text)) });
   if (!result.ok) return fault(result.error);
   const { findings, ignored, checked } = result.value;
   const code = findings.length && !onlyReport ? 1 : 0;
   if (json) return { code, out: `${JSON.stringify({ schema: 'docs-report/1', findings, ignored, checked })}\n` };
   const scope = `${count(checked.documents, 'document')}, ${count(checked.facts, 'fact')}, ${count(checked.sets, 'set')}${checked.configuration ? '' : ', no docs.config.json'}`;
-  const summary = `${findings.length ? count(findings.length, 'finding') : 'nothing stale'}${ignored ? `, ${ignored} ignored` : ''}; checked ${scope}`;
-  return done([...limited(findings.map(describe), limit, 'findings'), summary], code);
+  const summary = `${findings.length ? tally(findings) : 'nothing stale'}${ignored ? `, ${ignored} ignored` : ''}; checked ${scope}`;
+  return done([...grouped(findings, limit), summary, ...howToSilence(findings)], code);
 };
 
 const apply = (root, _, options) => {
@@ -162,7 +197,12 @@ export const run = (argv, cwd = process.cwd()) => {
   if (limit !== undefined && !(Number.isInteger(limit) && limit > 0)) return fault('--limit takes a whole number above 0');
   const root = path.resolve(cwd, parsed.values.root ?? '.');
   if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) return fault(`no such folder: ${toPosix(parsed.values.root ?? '.')}`);
-  return COMMANDS[name](root, args, { ...parsed.values, limit });
+  try {
+    return COMMANDS[name](root, args, { ...parsed.values, limit });
+  } catch (error) {
+    // Exit 1 means stale; an error is never that.
+    return fault(error.message);
+  }
 };
 
 if (isMain(import.meta.url)) {

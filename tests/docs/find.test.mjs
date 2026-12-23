@@ -151,3 +151,9 @@ test('wrong use exits 2 with the usage', (t) => {
     assert.equal(docs(root, ...args).code, 2, args.join(' '));
   }
 });
+
+test('search says which words are in no section', (t) => {
+  const root = project(t, { 'a.md': '# Page\n\nflour\n' });
+  assert.match(docs(root, 'search', 'flour', 'Brioche', 'the').out, /^no section holds: Brioche\na\.md:1 /);
+  assert.doesNotMatch(docs(root, 'search', 'flour').out, /no section holds/);
+});
