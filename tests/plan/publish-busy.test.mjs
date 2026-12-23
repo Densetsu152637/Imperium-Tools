@@ -41,8 +41,10 @@ test('S3.1 agents report without a pause while root publishes: every edit arrive
   let batches = 0;
   for (; !isOver || batches === 0; batches += 1) {
     if (batches % 3 === 1) w.editUp('THEIRS', { title: `round ${batches}` });
-    const isAsking = batches % 3 === 1;
-    const r = await w.startPublish({}, 0, isAsking ? answerTo(w.asks('THEIRS'), 'main') : []);
+    // Not w.asks: the agents go on writing, so the files do not stay as they were.
+    const question = batches % 3 === 1 ? w.publish() : null;
+    if (question) assert.deepEqual(question.data?.ids, ['THEIRS'], question.error);
+    const r = await w.startPublish({}, 0, question ? answerTo(question, 'main') : []);
     assert.equal(r.ok, true, r.error);
   }
   const notes = await reporting;
