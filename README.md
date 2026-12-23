@@ -2,7 +2,7 @@
 
 Standalone tools for working with AI coding agents: small programs with a clear input and output that keep facts out of the model's context until they are needed. They work on their own, and other Imperium projects carry a pinned, verified copy of a release.
 
-**Version 0.2.0** has `plan`, `usage` and `changelog`, first imported from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine). What changed: [changelog](CHANGELOG-0.2.md). The other tools below are not released yet and come with the next release ([changelog.d](changelog.d/)).
+**Version 0.2.2** has `plan`, `usage` and `changelog`, first imported from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine). What changed: [changelog](CHANGELOG-0.2.md). The other tools below are not released yet and come with the next release ([changelog.d](changelog.d/)).
 
 | Skill | Tool | Reference |
 | ----- | ---- | --------- |
@@ -37,9 +37,22 @@ For each piece of work:
 2. **Update** (agent): `claim renew` shows the node and its checks. `update --status "in progress"`, `update --note "<text>"` and `update --evidence "1=<what shows it>" --if-node <revision>` report on it. Each `update` changes the revision, so run `claim renew` again just before `--evidence`, or it ends with exit code 5. The agent names no plan or node.
 3. **Hand in** (agent): `update --status "in review"`, then `claim end --pr <owner/repo#N>`.
 4. **Finish** (coordinator): `sync --apply`, then `complete <ID> --prs <owner/repo#N>`. When the work is merged, `sync` again and `accept <ID> --met 1 --title-covered yes --if-node <revision>`; `show <ID>` prints the revision. Only this makes the node `done`.
-5. **Publish** (coordinator): `publish` opens or updates one pull request with the plan changes. Merge it yourself.
+5. **Publish** (coordinator): `publish` opens or updates one pull request with the plan changes. Merge it yourself. If others changed the plan on the target branch, it lists those changes first and waits for `--take main` or `--take live`.
 
 Limits: the roles prevent mistakes, not intent, so an agent that adds `--as root` or edits the plan files is not stopped. A claim belongs to a folder, not to a particular agent. Keep a live plan on a local disk, not on a network drive or a synced folder. Release 0.1.0 and older copies know nothing of claims or history. `sync`, `accept` and `publish` need GitHub; `publish` writes the whole plan to a public or internal repository only with `--allow-public`. The full rules are in the [plan tool](plugins/imperium-tools/tools/plan/README.md#one-live-plan-for-many-worktrees).
+
+## Dependencies across repositories
+
+A plan node can wait for a node of another repository's plan:
+
+```sh
+plan.mjs external add engine --repo acme/engine --path docs/plans/engine --plan <dir>
+plan.mjs dep add level-1 engine:renderer --plan <dir>
+plan.mjs external link engine ../engine --plan <dir>    # or: external refresh engine
+plan.mjs ready --plan <dir>
+```
+
+See the [plan tool's reference](plugins/imperium-tools/tools/plan/README.md#dependencies-on-another-repositorys-plan).
 
 ## Principles
 

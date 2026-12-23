@@ -338,7 +338,7 @@ export function updateCommand(ctx, pos, f) {
       return ok({ text: '', data: { id: claim.node, status: node.status } });
     });
     // --evidence needs the revision of now, and the agent's own earlier update moved it.
-    if (saved.data?.code === 'conflict') return { ...saved, error: `${saved.error}; run claim renew again just before --evidence` };
+    if (saved.data?.code === 'conflict' && f.evidence?.length) return { ...saved, error: `${saved.error}; run claim renew again just before --evidence` };
     if (!saved.ok) return saved;
     touchClaim(db, claim, ctx.now, { announcedPr: pr, extra: memory, isUpdate: true });
     if (pr && Object.keys(saved.value.nodeRevisions).length === 0) ctx.onSaved?.({ announced: claim.node });

@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { run } from '../../plugins/imperium-tools/tools/plan.mjs';
 import { pullText } from '../../plugins/imperium-tools/tools/plan/publish.mjs';
 import { filesIn, git, good } from './live-helpers.mjs';
-import { BRANCH, makePublishWorld, note, refs, state, tip } from './publish-helpers.mjs';
+import { answerTo, BRANCH, makePublishWorld, note, refs, state, tip } from './publish-helpers.mjs';
 import { cliSync, items, OLD } from './shared-helpers.mjs';
 
 const ABC = [{ id: 'A', acceptance: items('A', 2) }, { id: 'B' }, { id: 'C' }];
@@ -42,14 +42,15 @@ test('S3.2 edits that only together form a cycle stop publish before anything ch
   const w = makePublishWorld(t, ABC);
   good(w.root('dep', 'add', 'A', 'B'));
   w.editUp('B', { depends: ['A'] });
+  const args = answerTo(w.asks('B'), 'main');
   const before = state(w);
-  const r = w.publish();
+  const r = w.publish(args);
   assert.match(r.error, /together with main does not pass check, so nothing was changed: .*cycle/);
   assert.equal(r.data.code, 'merged-invalid');
   assert.deepEqual(state(w), before);
   note(w, 'C', 'the live plan goes on');
   good(w.root('dep', 'rm', 'A', 'B'));
-  assert.deepEqual(w.good().takenIn, ['B']);
+  assert.deepEqual(w.good(args).takenIn, ['B']); // the question is still the same one
 });
 
 test('S3.3 two publishers at once: one finishes, the other is told who is at work, and there is one batch', async (t) => {
@@ -65,11 +66,12 @@ test('what is no ID never gets from the target branch into a commit or a pull re
   const w = makePublishWorld(t, ABC);
   w.good();
   w.upstream((dir) => fs.writeFileSync(path.join(dir, 'nodes', 'odd `name.json'), JSON.stringify({ id: 'secret `text` @somebody', title: 'x' })));
-  assert.match(w.publish().error, /does not pass check, so nothing was changed/);
+  assert.match(w.publish(answerTo(w.asks('odd??name'), 'main')).error, /does not pass check, so nothing was changed/);
   note(w, 'A', 'x');
   w.upstream((dir) => { fs.rmSync(path.join(dir, 'nodes', 'odd `name.json')); for (const f of ['b', 'c']) fs.writeFileSync(path.join(dir, 'nodes', `${f}.json`), JSON.stringify({ id: 'secret `text` @somebody', 'a private key': 1 })); });
   good(w.root('move-to-issue', 'C', 'o/r#1')); // so only the file of the target branch could name it
-  w.good(['--take', 'live=B,C']);
+  assert.doesNotMatch(w.publish().error, /private/);
+  w.answer('live');
   const { title, body } = w.gh().pulls[0];
   const message = git(w.repo, 'log', '-1', '--format=%B', tip(w));
   assert.match(body, /Changed \(2\): `A`, `B`\n- Removed \(1\): `c`/);

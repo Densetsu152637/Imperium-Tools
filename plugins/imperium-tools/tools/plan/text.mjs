@@ -7,6 +7,15 @@ export function clean(text, max = 120) {
   return letters.length > max ? `${letters.slice(0, max - 3).join('')}...` : line;
 }
 
+/** Two values that differ, short enough to print. Where they are long and begin alike, both start shortly before the difference. */
+export function showPair(...values) {
+  const [a, b] = values.map((v) => clean(v === undefined ? 'nothing' : JSON.stringify(v), Infinity));
+  let same = 0;
+  while (same < a.length && a[same] === b[same]) same += 1;
+  const from = Math.max(a.length, b.length) > 160 && same > 40 ? same - 20 : 0;
+  return [a, b].map((text) => clean(`${from > 0 ? '...' : ''}${text.slice(from)}`, 160));
+}
+
 /** How long ago a time was, in the largest useful unit. */
 export function age(from, now) {
   const minutes = Math.max(0, Math.round((now.getTime() - Date.parse(from)) / 60000));
