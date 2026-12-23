@@ -8,7 +8,7 @@ import { runGh } from '../../plugins/imperium-tools/tools/plan/github.mjs';
 import { resolveOrigin } from '../../plugins/imperium-tools/tools/plan/origin.mjs';
 import { makeTmp, rmTmp } from './helpers.mjs';
 import { filesIn, git, good, makeBystander } from './live-helpers.mjs';
-import { BRANCH, makePublishWorld, note, refs, state, tip } from './publish-helpers.mjs';
+import { answerTo, BRANCH, makePublishWorld, note, refs, state, tip } from './publish-helpers.mjs';
 import { items } from './shared-helpers.mjs';
 
 const ABC = [{ id: 'A', acceptance: items('A', 2) }, { id: 'B' }, { id: 'C' }];
@@ -77,7 +77,7 @@ test('a foreign commit on the batch branch stops publish, before or during it, a
   assert.deepEqual([during.data.code, tip(w)], ['push-failed', theirs]);
   note(w, 'B', 'usable');
   const before = state(w);
-  assert.match(w.publish().error, /ends in a commit that publish did not make here/);
+  assert.match(w.publish().error, /is no batch that this repository knows\. Either somebody else pushed to the branch, or a pull request of an older batch was opened again\. Nothing was published/);
   assert.deepEqual([state(w), tip(w)], [before, theirs]);
 });
 
@@ -160,7 +160,7 @@ test('publish and adopt run from a hook of another repository leave that reposit
   const before = other.look();
   note(w, 'A', 'x');
   w.editUp('B', { title: 'theirs' });
-  const r = await w.startPublish(other.env, 0);
+  const r = await w.startPublish(other.env, 0, answerTo(w.asks('B'), 'main'));
   assert.equal(r.ok, true, r.error);
   assert.deepEqual([w.at(w.remote, BRANCH), JSON.parse(w.file('B')).title], [w.onDisk(), 'theirs']);
   const root = ['--plan', '@roadmap', '--as', 'root'];

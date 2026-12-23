@@ -3,8 +3,8 @@
 import path from 'node:path';
 import { readHistory } from './history.mjs';
 import { differing } from './merge3.mjs';
-import { filesAt, filesOnDisk, strangersIn } from './plan-git.mjs';
-import { holdPublishLock, refsNow } from './publish.mjs';
+import { filesAt, filesOnDisk, refsNow, strangersIn } from './plan-git.mjs';
+import { holdPublishLock } from './publish.mjs';
 import { err, idCompare, ok, usageErr } from './result.mjs';
 import { readPlanDir, stringify, withLock } from './store.mjs';
 import { clean } from './text.mjs';
@@ -12,7 +12,7 @@ import { clean } from './text.mjs';
 /** How many plan files are neither as on the target branch nor as in the newest batch. */
 export function unpublished(ctx) {
   const refs = refsNow(ctx.live);
-  const newest = refs.ok ? refs.value.batches.at(-1)?.sha ?? refs.value.end : null;
+  const newest = refs.ok ? refs.value.batches.at(-1)?.sha : null;
   const sides = refs.ok ? [filesAt(ctx.live, 'HEAD'), ...(newest ? [filesAt(ctx.live, newest)] : [])] : [refs];
   const now = sides.find((r) => !r.ok) ?? filesOnDisk(ctx.live);
   return now.ok ? ok(differing(sides[0].value, now.value).filter((name) => sides.every((side) => side.value.get(name) !== now.value.get(name))).length) : now;
