@@ -8,10 +8,11 @@ import { attempt, err, ok } from '../result.mjs';
 
 /** Run git in a folder, ignoring any repository that the caller's environment points at. Returns { status, stdout }. */
 function git(cwd, args) {
-  const options = { cwd, env: gitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 2 ** 30, windowsHide: true, timeout: 10000 };
   const found = attempt(() => programPath('git'));
   // As a program that could not be started looks to the callers.
-  return found.ok ? spawnSync(found.value, args, options) : { status: null, stdout: '', error: Object.assign(new Error(found.error), { code: 'ENOENT' }) };
+  return found.ok
+    ? spawnSync(found.value, args, { cwd, env: gitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 2 ** 30, windowsHide: true, timeout: 10000 })
+    : { status: null, stdout: '', error: Object.assign(new Error(found.error), { code: 'ENOENT' }) };
 }
 
 const parents = (dir) => (path.dirname(dir) === dir ? [dir] : [dir, ...parents(path.dirname(dir))]);

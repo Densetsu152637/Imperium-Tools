@@ -21,7 +21,7 @@ function blobId(file) {
 }
 let gitStarts = 0;
 const { execFileSync } = childProcess;
-childProcess.execFileSync = (file, ...rest) => { if (file === 'git') gitStarts += 1; return execFileSync(file, ...rest); };
+childProcess.execFileSync = (file, ...rest) => { if (/(^|[\\/])git(\.exe)?$/i.test(file)) gitStarts += 1; return execFileSync(file, ...rest); };
 syncBuiltinESMExports();
 /** How many Git processes this process has started, those of the tool included. */
 export const gitCount = () => gitStarts;

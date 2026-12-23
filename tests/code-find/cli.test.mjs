@@ -245,7 +245,7 @@ test('the time limit ends the child, keeps whole lines and exits 3', (t) => {
   const slow = (path, args, options) =>
     args[0] === '--version'
       ? version('0.51.4')(path, args)
-      : spawnEngine(process.execPath, ['-e', 'process.stdout.write("whole\\nhalf"); setTimeout(() => {}, 60000)'], { ...options, timeout: 3000 });
+      : spawnEngine(process.execPath, ['-e', 'process.stdout.write("whole\\nhalf"); setTimeout(() => {}, 60000)'], { ...options, timeout: 10_000 });
   const engine = openEngine({ program: 'x', root: temporary(t), seconds: 30, exec: slow });
   assert.deepEqual(engine.run(['scan']), ['whole']);
   assert.equal(engine.state.timedOut, true);

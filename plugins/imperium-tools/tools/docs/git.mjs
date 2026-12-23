@@ -5,13 +5,10 @@ import { programPath } from '../lib/helpers.mjs';
 import { gitEnv } from '../plan/git.mjs';
 import { err, ok } from '../plan/result.mjs';
 
-const programs = new Map();
-
 export const gitWith = (root, { input = '' }, ...args) => {
   try {
-    if (!programs.has(root)) programs.set(root, programPath('git'));
     return ok(
-      execFileSync(programs.get(root), ['-C', root, ...args], {
+      execFileSync(programPath('git'), ['-C', root, ...args], {
         env: { ...gitEnv(), GIT_TERMINAL_PROMPT: '0' },
         input,
         encoding: 'utf8',
