@@ -487,7 +487,7 @@
       "macos"
     ],
     "file": "plugins/imperium-cas/tools/cas/node/programs.mjs",
-    "remove": " || inside(file, cwd)",
+    "remove": " || (cwd !== null && inside(file, cwd))",
     "with": "",
     "test": "cas.test.mjs::a program of the current folder is never started"
   },
