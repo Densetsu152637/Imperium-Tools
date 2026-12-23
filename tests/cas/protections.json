@@ -163,7 +163,7 @@
   },
   {
     "id": "P7",
-    "protection": "memory limit",
+    "protection": "memory polled by the front",
     "systems": [
       "macos"
     ],
@@ -353,7 +353,7 @@
   },
   {
     "id": "P14",
-    "protection": "no worker outlives the front",
+    "protection": "a worker left by its front ends at its CPU limit",
     "systems": [
       "macos"
     ],
@@ -405,5 +405,16 @@
     "remove": "return unprotected([\"front landlock\"])",
     "with": "pass",
     "test": "test_lockdown.py::test_without_the_front_rule_nothing_is_read"
+  },
+  {
+    "id": "P17",
+    "protection": "narrowed descriptor commands",
+    "systems": [
+      "linux"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "body.append((RETURN, 0, 0, REFUSE))  # every other command",
+    "with": "body.append((RETURN, 0, 0, ALLOW))",
+    "test": "test_lockdown.py::test_the_filter_allows_only_the_narrowed_descriptor_commands"
   }
 ]

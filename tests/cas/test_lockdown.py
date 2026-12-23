@@ -157,6 +157,18 @@ def test_the_filter_ends_a_worker_that_reaches_out(action, listener):
     assert reply is None and status == -SIGSYS, (action, reply, status)
 
 
+@pytest.mark.skipif(not LINUX, reason="the filter is Linux")
+def test_the_filter_allows_only_the_narrowed_descriptor_commands():
+    reply, status = ask("descriptor_commands")
+    assert reply["passed"] == [1, 2, 3], (reply, status)
+
+
+@pytest.mark.skipif(not LINUX, reason="the filter is Linux")
+def test_without_the_filter_other_descriptor_commands_pass():
+    reply, status = ask("descriptor_commands", ["seccomp"])
+    assert {1, 2, 3, 4} < set(reply["passed"]), (reply, status)
+
+
 @pytest.mark.skipif(not MAC, reason="Seatbelt is macOS")
 @pytest.mark.parametrize("action", ["connect", "process", "signal_front"])
 def test_seatbelt_refuses_to_reach_out(action, listener):

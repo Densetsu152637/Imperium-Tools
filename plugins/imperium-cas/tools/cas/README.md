@@ -19,14 +19,14 @@ complete: 1 of 1, 0 failed
 
 The request is at most 1 MiB with 1 to 32 calculations. The output is at most 24 KiB; a result that does not fit is left out whole (`cut`). Exit status: 0 all answered, 10 complete with at least one failed, 2 a bad command line or request with nothing calculated, 4 a protection is missing and nothing was calculated, anything else a failure.
 
-`--outer broker|seatbelt|bwrap` says which confinement the caller has built around the command (Windows, macOS, Linux). It is a demand: if that confinement is not there, the command does not run.
+`--outer broker|seatbelt|bwrap` names the confinement the caller says it has built around the command (Windows, macOS, Linux). Without a working broker, `--outer broker` calculates nothing. `seatbelt` and `bwrap` are not checked: the command cannot tell whether that confinement is there.
 
 ## Locks
 
 Each worker locks itself after it has warmed up and before it reads the expression. If a step cannot be set up, nothing is calculated.
 
-- Linux (x86-64 and arm64, with Landlock and seccomp): no file can be opened or changed, no socket or process made, no signal sent; the worker dies with its front.
-- macOS: a sandbox profile that denies everything.
+- Linux (x86-64 and arm64, with Landlock and seccomp): no file can be opened or changed, no socket or process made, no signal sent to another process; the worker dies with its front.
+- macOS: a sandbox profile that denies everything. Memory is only polled by the front, so a worker can go over the limit for a moment. A worker can outlive a killed front: it then runs until its CPU limit, its memory unwatched, and one that uses no CPU is not ended.
 - Windows: low integrity, and a job with one process, memory and CPU limits and no desktop access.
 
 **On Windows the workers can still read your files, send data over the network and write to the few folders marked low integrity.**
@@ -46,7 +46,8 @@ Each worker locks itself after it has warmed up and before it reads the expressi
 | P4 | no generated code inside SymPy | linux, windows, macos |
 | P5 | a worker answers one call | linux, windows, macos |
 | P6 | CPU limit | linux, macos, windows |
-| P7 | memory limit | linux, windows, macos |
+| P7 | memory limit | linux, windows |
+| P7 | memory polled by the front | macos |
 | P8 | wall clock | linux, windows, macos |
 | P9 | empty environment | linux, macos, windows |
 | P10 | no other program | linux, windows, macos |
@@ -58,8 +59,10 @@ Each worker locks itself after it has warmed up and before it reads the expressi
 | P13 | no new descriptor or process | linux, macos |
 | P13 | no core files | linux, macos |
 | P13 | no desktop access | windows |
-| P14 | no worker outlives the front | linux, windows, macos |
+| P14 | no worker outlives the front | linux, windows |
+| P14 | a worker left by its front ends at its CPU limit | macos |
 | P15 | a missing step stops the call (linux) | linux |
 | P15 | a missing step stops the call (macos) | macos |
 | P15 | a missing step stops the call (windows) | windows |
 | P16 | no call without the front's rule | linux |
+| P17 | narrowed descriptor commands | linux |

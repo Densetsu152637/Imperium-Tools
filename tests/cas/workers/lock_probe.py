@@ -106,6 +106,19 @@ def probe(request: dict) -> dict:
         kinds = ("RLIMIT_CORE", "RLIMIT_NOFILE", "RLIMIT_NPROC", "RLIMIT_FSIZE")
         found = {name: resource.getrlimit(vars(resource)[name]) for name in kinds}
         return {"ok": True, "limits": found}
+    if action == "descriptor_commands":
+        import fcntl
+
+        passed = []
+        for command in range(1100):  # past the last command Linux defines
+            try:
+                fcntl.fcntl(1, command, 0)
+            except PermissionError:
+                continue
+            except OSError:
+                pass  # the kernel answered, so the filter let it through
+            passed.append(command)
+        return {"ok": True, "passed": passed}
     if action == "memory":
         chunks = []
         while len(chunks) < 192:  # 3 GiB: stop there if no limit does

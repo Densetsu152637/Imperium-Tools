@@ -66,7 +66,6 @@ ALLOWED = {
         "madvise": 28,
         "nanosleep": 35,
         "getpid": 39,
-        "fcntl": 72,
         "gettimeofday": 96,
         "getrlimit": 97,
         "getrusage": 98,
@@ -92,7 +91,6 @@ ALLOWED = {
         "rseq": 334,
     },
     "aarch64": {
-        "fcntl": 25,
         "close": 57,
         "lseek": 62,
         "read": 63,
@@ -227,6 +225,10 @@ OWN_PROCESS = {
     "aarch64": {"tgkill": 131, "prlimit64": 261},
 }
 
+# Allowed only with one of these commands (the second argument): `F_GETFD`, `F_SETFD`, `F_GETFL`.
+COMMAND_CALLS = {"x86_64": {"fcntl": 72}, "aarch64": {"fcntl": 25}}
+DESCRIPTOR_COMMANDS = (1, 2, 3)
+
 PROFILE = b"(version 1)(deny default)"
 LOW_INTEGRITY = "S-1-16-4096"
 LOW_RID = 0x1000
@@ -305,6 +307,12 @@ def program(name: str, pid: int) -> list[tuple[int, int, int, int]]:
         for value in own:
             body += [(JUMP_EQUAL, 0, 1, value), (RETURN, 0, 0, ALLOW)]
         body.append((RETURN, 0, 0, KILL))
+        steps += [(JUMP_EQUAL, 0, len(body), number), *body]
+    for number in COMMAND_CALLS[name].values():
+        body = [(LOAD, 0, 0, 24)]  # the second argument's low half
+        for command in DESCRIPTOR_COMMANDS:
+            body += [(JUMP_EQUAL, 0, 1, command), (RETURN, 0, 0, ALLOW)]
+        body.append((RETURN, 0, 0, REFUSE))  # every other command
         steps += [(JUMP_EQUAL, 0, len(body), number), *body]
     for number in ALLOWED[name].values():
         steps += [(JUMP_EQUAL, 0, 1, number), (RETURN, 0, 0, ALLOW)]
