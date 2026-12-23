@@ -25,11 +25,11 @@ KEYWORDS = frozenset(
         "propertyNames",
     }
 )
-PLAIN_KEY = re.compile(r"[A-Za-z0-9_]{1,32}")
+PLAIN_KEY = r"[A-Za-z0-9_]{1,32}"
 
 
 def shown(key: str) -> str:
-    return f"'{key}'" if PLAIN_KEY.fullmatch(key) else "a key"
+    return f"'{key}'" if re.fullmatch(PLAIN_KEY, key) else "a key"
 
 
 def number(value) -> bool:
@@ -112,7 +112,7 @@ def object_problem(schema: dict, value: dict, where: str) -> str | None:
             if others is False:
                 return f"{where}: {shown(key)} is not allowed"
             inner = {} if others is True else others
-        found = problem(inner, item, f"{where}/{key}" if PLAIN_KEY.fullmatch(key) else where)
+        found = problem(inner, item, f"{where}/{key}" if re.fullmatch(PLAIN_KEY, key) else where)
         if found is not None:
             return found
     return None

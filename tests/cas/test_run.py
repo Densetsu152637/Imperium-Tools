@@ -7,6 +7,7 @@ them; only the limit cases use the test workers in `workers/`.
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -18,7 +19,7 @@ from imperium_cas.parse import ParseError, dump, parse
 from imperium_cas.pool import Limits, Pool
 from imperium_cas.schemas import FUNCTION_SCHEMAS
 from imperium_cas.tools import TOOLS
-from support import BASE_PYTHON, WORKER_TIMEOUT, isolated_spawner, make_spawner
+from support import WORKER_TIMEOUT, isolated_spawner, make_spawner
 
 HERE = Path(__file__).resolve().parent
 EXPECTED = json.loads((HERE / "expected_calls.json").read_text(encoding="ascii"))
@@ -265,6 +266,7 @@ def test_a_spelled_relation_is_the_same_tree(spelled, signed):
         "Ge(Le(x, 1), 2)",
         "Eq(x < 1, 2)",
         "Lt(x)",
+        "Eq(1)",
         "Lt(x, 1, 2)",
     ],
 )
@@ -307,7 +309,7 @@ def test_every_complete_output_counts_total_and_failed():
 
 def front(*argv: str, data: bytes = b""):
     return subprocess.run(  # noqa: S603 - a fixed interpreter and script
-        [BASE_PYTHON, "-I", "-B", str(HERE / "run_front.py"), *argv],
+        [sys.executable, "-I", "-B", str(HERE / "run_front.py"), *argv],
         input=data,
         capture_output=True,
         timeout=WORKER_TIMEOUT,

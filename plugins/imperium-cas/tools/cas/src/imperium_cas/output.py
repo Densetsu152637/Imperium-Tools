@@ -12,7 +12,7 @@ SCHEMA = "cas-result/1"
 TOTAL_CAP = 24 * 1024
 FIELDS = ("text", "kind", "latex", "domain", "note")
 NO_LANDLOCK_NOTE = "note: Landlock unavailable: the front's execute rule is not applied"
-CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
+CONTROLS = "[\x00-\x1f\x7f-\x9f\u2028\u2029]+"
 
 
 def shaped(name: str, reply: dict) -> dict:
@@ -33,7 +33,7 @@ def shaped(name: str, reply: dict) -> dict:
 def line(entry: dict, function: str, latex: bool) -> str:
     """One result on one line."""
     if not entry["ok"]:
-        return f"{entry['id']}: {CONTROLS.sub(' ', entry['message'].split(chr(10))[0])}"
+        return f"{entry['id']}: {re.sub(CONTROLS, ' ', entry['message'].split(chr(10))[0])}"
     text = entry["text"]
     note = entry.get("note")
     unanswered = None
@@ -51,7 +51,7 @@ def line(entry: dict, function: str, latex: bool) -> str:
         shown += f"; note: {note}"
     if latex:
         shown += f"; LaTeX: {entry['latex']}"
-    return f"{entry['id']}: {CONTROLS.sub(' ', shown).rstrip()}"
+    return f"{entry['id']}: {re.sub(CONTROLS, ' ', shown).rstrip()}"
 
 
 def dump(value) -> str:

@@ -498,6 +498,8 @@ class Parser:
         tok = self.advance()
         self.expect("(")
         left = self.expr(0, 0)
+        if self.peek().kind == "op" and self.peek().value == ")":
+            raise fail(f"'{tok.value}(a, b)' is a relation: it takes two sides", tok.pos)
         self.expect(",")
         right = self.expr(0, 0)
         self.expect(")")
