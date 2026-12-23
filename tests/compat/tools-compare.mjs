@@ -126,13 +126,13 @@ call('merge-train --help', 'merge-train.mjs', ['--help'], { reason: renamed });
 call('merge-train no arguments', 'merge-train.mjs', [], { reason: renamed });
 call('merge-train bad PR number', 'merge-train.mjs', [...train, 'x'], { reason: renamed });
 call('merge-train train/ base', 'merge-train.mjs', ['--repo', 'o/n', '--base', 'train/x', '--checkout', '<repo>', '1'], { reason: renamed });
-call('merge-train other repository', 'merge-train.mjs', [...train, '1']);
+call('merge-train other repository', 'merge-train.mjs', [...train, '1'], { reason: 'a run without a named gate is now refused first' });
 
 // retire
 call('retire no target', 'retire.mjs', []);
 call('retire sweep and path', 'retire.mjs', ['--sweep', '--path', '<base>/open']);
 call('retire unknown option', 'retire.mjs', ['--force']);
-call('retire dry sweep', 'retire.mjs', ['--sweep', '--checkout', '<repo>', '--dry-run', '--no-gh']);
+call('retire dry sweep', 'retire.mjs', ['--sweep', '--checkout', '<repo>', '--dry-run', '--no-gh'], { reason: 'a sweep now keeps a freshly cut or merely pushed worktree and says why' });
 call('retire unmerged', 'retire.mjs', ['--path', '<base>/open', '--no-gh']);
 call('retire merged', 'retire.mjs', ['--path', '<base>/merged', '--no-gh']);
 

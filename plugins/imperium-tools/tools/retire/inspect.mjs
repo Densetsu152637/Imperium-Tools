@@ -74,9 +74,28 @@ export function proveSafe(run, wt, opts) {
     const refs = r.ok ? r.out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.includes('->')) : [];
     if (refs.length) return { ok: true, value: `head is pushed (${refs[0]})` };
   }
-  if (opts.useGh && wt.branch) {
-    const r = run('gh', ['pr', 'list', '--state', 'merged', '--head', wt.branch, '--json', 'headRefOid', '--jq', '.[].headRefOid'], { cwd });
-    if (r.ok && r.out.split(/\s+/).includes(wt.head)) return { ok: true, value: `head is the head of a merged PR of ${wt.branch}` };
-  }
+  if (mergedPrHead(run, wt, opts)) return { ok: true, value: `head is the head of a merged PR of ${wt.branch}` };
   return { ok: false, error: 'head is not merged or pushed' };
+}
+
+export function mergedPrHead(run, wt, opts) {
+  if (!opts.useGh || !wt.branch) return false;
+  const r = run('gh', ['pr', 'list', '--state', 'merged', '--head', wt.branch, '--json', 'headRefOid', '--jq', '.[].headRefOid'], { cwd: opts.repo });
+  return r.ok && r.out.split(/\s+/).includes(wt.head);
+}
+
+/**
+ * True when the worktree's work is shown to be merged, not merely safe elsewhere: a merged PR head, or a commit that
+ * reached the integration ref through a merge. A head on the integration ref's own line, or a branch that never moved,
+ * looks the same as a freshly cut one and does not count.
+ */
+export function shownMerged(run, wt, opts) {
+  if (opts.mergedHeads?.has(wt.head) || mergedPrHead(run, wt, opts)) return true;
+  const cwd = opts.repo;
+  if (!opts.integration || !run('git', ['merge-base', '--is-ancestor', wt.head, opts.integration], { cwd }).ok) return false;
+  const line = run('git', ['rev-list', '--first-parent', opts.integration], { cwd });
+  if (!line.ok || line.out.split(/\s+/).includes(wt.head)) return false;
+  if (!wt.branch) return true;
+  const moves = run('git', ['reflog', 'show', '--format=%H', `refs/heads/${wt.branch}`], { cwd });
+  return moves.ok && moves.out.split(/\s+/).filter(Boolean).length > 1;
 }

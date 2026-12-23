@@ -206,7 +206,7 @@ function runHarness({ red = [], stop = false, failView = false, pending = false,
   const tryRun = (cmd, a) => {
     try { return { ok: true, out: handle(cmd, a) }; } catch (e) { return { ok: false, out: e.message }; }
   };
-  const o = parseArgs(['--repo', 'o/n', '--base', 'main', '--checkout', '.', ...prs.map(String)]);
+  const o = parseArgs(['--repo', 'o/n', '--base', 'main', '--checkout', '.', '--any-check', ...prs.map(String)]);
   return { st, go: () => run(o, { sh, tryRun, sleep: async () => {} }) };
 }
 

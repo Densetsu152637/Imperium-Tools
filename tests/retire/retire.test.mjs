@@ -84,6 +84,8 @@ describe('retire', () => {
 
   test('a squash-merged worktree is retired on its merged PR head, with -D', () => {
     const h = worktree('feat-h');
+    // A merged PR's head was pushed to it; without that the claim alone would not force-delete the branch.
+    git(h.wt, 'push', '-q', 'origin', 'feat-h');
     const r = cli(['--path', h.wt, '--merged-head', h.head]);
     assert.equal(r.code, 0, r.out);
     const rec = byName(r.json, 'feat-h');
@@ -132,6 +134,90 @@ describe('retire', () => {
     assert.ok(r.ok, r.error);
     assert.deepEqual(r.value.records.map((x) => [path.basename(x.path), x.status]), [['feat-k', 'retired']]);
     assert.ok(fs.existsSync(m.wt));
+  });
+
+  test('a sweep removes merged worktrees and only lists pushed or freshly cut ones, unless asked', () => {
+    // Merged through a merge commit, merged by fast-forward, pushed but not merged, and freshly cut.
+    const merged = worktree('sweep-merged');
+    git(repo, 'merge', '-q', '--no-ff', '--no-edit', 'sweep-merged');
+    git(repo, 'push', '-q', 'origin', 'main');
+    const forwarded = worktree('sweep-ff');
+    git(repo, 'merge', '-q', '--ff-only', 'sweep-ff');
+    git(repo, 'push', '-q', 'origin', 'main');
+    const pushed = worktree('sweep-pushed');
+    git(pushed.wt, 'push', '-q', 'origin', 'sweep-pushed');
+    const fresh = path.join(root, 'sweep-fresh');
+    git(repo, 'worktree', 'add', '-q', '-b', 'sweep-fresh', fresh, 'main');
+    const older = path.join(root, 'sweep-older');
+    git(repo, 'worktree', 'add', '-q', '-b', 'sweep-older', older, `${merged.head}~1`);
+    const kept = cli(['--sweep', '--checkout', repo]);
+    assert.equal(byName(kept.json, 'sweep-merged').status, 'retired');
+    for (const name of ['sweep-ff', 'sweep-pushed', 'sweep-fresh', 'sweep-older']) {
+      assert.match(byName(kept.json, name).reason ?? '', /not shown as merged.*--include-unmerged/, name);
+      assert.ok(fs.existsSync(path.join(root, name)), name);
+    }
+    const all = cli(['--sweep', '--checkout', repo, '--include-unmerged']);
+    for (const name of ['sweep-ff', 'sweep-pushed', 'sweep-fresh', 'sweep-older']) assert.equal(byName(all.json, name).status, 'retired', name);
+  });
+
+  test('a head reached through a merge does not count when its branch never moved', () => {
+    const side = worktree('sweep-side');
+    git(repo, 'merge', '-q', '--no-ff', '--no-edit', 'sweep-side');
+    git(repo, 'push', '-q', 'origin', 'main');
+    const cut = path.join(root, 'sweep-cut');
+    git(repo, 'worktree', 'add', '-q', '-b', 'sweep-cut', cut, side.head);
+    const r = cli(['--sweep', '--checkout', repo]);
+    assert.match(byName(r.json, 'sweep-cut').reason ?? '', /not shown as merged/);
+    assert.ok(fs.existsSync(cut));
+  });
+
+  test('a junction or link inside a worktree is removed without the files it points to', () => {
+    const j = worktree('feat-link');
+    const outside = path.join(root, 'outside');
+    write(path.join(outside, 'keep.txt'), 'keep');
+    fs.symlinkSync(outside, path.join(j.wt, 'target', 'link'), 'junction');
+    fs.mkdirSync(path.join(j.wt, 'node_modules'));
+    fs.symlinkSync(outside, path.join(j.wt, 'node_modules', 'pkg'), 'junction');
+    const r = cli(['--path', j.wt, '--merged-head', j.head]);
+    assert.equal(byName(r.json, 'feat-link').status, 'retired', r.out);
+    assert.equal(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8'), 'keep');
+    // Some Git versions leave the folder with its links: then the record has to say so.
+    const { leftBehind } = byName(r.json, 'feat-link');
+    if (fs.existsSync(j.wt)) assert.deepEqual(leftBehind?.links, ['node_modules/pkg', 'target/link']);
+    else assert.equal(leftBehind, undefined);
+  });
+
+  test('a checkout given through a link is kept', () => {
+    const k = worktree('feat-kept');
+    const link = path.join(root, 'kept-link');
+    fs.symlinkSync(k.wt, link, 'junction');
+    const r = retire(runCommand, { checkout: repo, keep: [link], paths: [k.wt], mergedHeads: new Set([k.head]), useGh: false, cwd: root });
+    assert.equal(r.value.records[0].reason, 'the caller is working in it');
+    assert.ok(fs.existsSync(k.wt));
+  });
+
+  test('a branch is force-deleted only when its commits are on a remote or seen merged', () => {
+    const retireOne = (w, extra) => retire(runCommand, { checkout: repo, paths: [w.wt], mergedHeads: new Set([w.head]), useGh: false, cwd: root, ...extra }).value.records[0];
+    const exists = (name) => git(repo, 'branch', '--list', name) !== '';
+    const claimed = worktree('feat-claimed');
+    assert.equal(retireOne(claimed).branchDeleted, false);
+    assert.ok(exists('feat-claimed'));
+    const sent = worktree('feat-sent');
+    git(sent.wt, 'push', '-q', 'origin', 'feat-sent');
+    assert.equal(retireOne(sent).branchDeleted, true);
+    const seen = worktree('feat-seen');
+    assert.equal(retireOne(seen, { confirmedHeads: new Set([seen.head]) }).branchDeleted, true);
+    // A commit that reaches the branch after the worktree was listed stays.
+    const moved = worktree('feat-moved');
+    const later = git(repo, 'commit-tree', `${moved.head}^{tree}`, '-p', moved.head, '-m', 'later');
+    const racing = (cmd, args, o) => {
+      const out = runCommand(cmd, args, o);
+      if (args[0] === 'worktree' && args[1] === 'remove') git(repo, 'update-ref', 'refs/heads/feat-moved', later);
+      return out;
+    };
+    const m = retire(racing, { checkout: repo, paths: [moved.wt], mergedHeads: new Set([moved.head]), confirmedHeads: new Set([moved.head]), useGh: false, cwd: root }).value.records[0];
+    assert.equal(m.branchDeleted, false, m.branchNote);
+    assert.equal(git(repo, 'rev-parse', 'feat-moved'), later);
   });
 
   test('parsers: worktree list and status classes', () => {
