@@ -17,3 +17,5 @@ The listed pull requests are merged, in order, into a `train/` branch cut from t
 - deleting any branch it did not make itself.
 
 `--dry-run` builds the train locally and pushes and merges nothing. `--retire` removes worktrees of merged heads with the [retire](../retire/README.md) rules. **Known defect:** it does so only when the run is interrupted; after a run that ends normally nothing is retired, so run `retire.mjs` afterwards.
+
+`git` and `gh` are started by absolute path from `PATH`, never from the current folder or the repository.

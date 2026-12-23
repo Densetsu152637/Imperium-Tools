@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findProgram } from '../find-program.mjs';
 
 /** The value when it is a string, else ''. */
 export const str = (v) => (typeof v === 'string' ? v : '');
@@ -34,4 +35,15 @@ export function isMain(metaUrl) {
   } catch {
     return false;
   }
+}
+
+/**
+ * The absolute path of a program such as git or gh, never one in the current folder or in `folders` (the repository
+ * worked on). Throws when there is none, so call it inside the runner's own error handling.
+ */
+export function programPath(name, folders = []) {
+  const file = process.platform === 'win32' ? `${name}.exe` : name;
+  const found = findProgram((folder, join) => [join(folder, file)], { env: process.env, untrusted: [process.cwd(), ...folders.filter(Boolean)] });
+  if (!found) throw new Error(`${name} was not found on PATH outside the current folder and the repository`);
+  return found;
 }

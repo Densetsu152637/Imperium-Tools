@@ -7,3 +7,5 @@ A failed fetch (offline) falls back to the remote-tracking `<remote>/<base>` whe
 `node fresh-base.mjs check --path <worktree> --base-sha <sha>` warns when `base_sha` is not an ancestor of HEAD; it never denies or rebases.
 
 Exit 0 for a result or a warning, 2 for a usage or git error.
+
+`git` and `gh` are started by absolute path from `PATH`, never from the current folder or the repository.
