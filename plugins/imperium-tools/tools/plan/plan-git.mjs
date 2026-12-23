@@ -23,34 +23,56 @@ export function filesAt(live, commit, isAll = false) {
   return ok(new Map(rows.map(([, id, name]) => [name.slice(inside.length + 1), id]).filter(([name]) => isAll || isPlanFile(name))));
 }
 
-/** Run git log and read which plan files each commit changed against its first parent: [{ sha, changed: Map<name, { before, after }> }]. Both are blob IDs, or undefined where there is no file. */
-export function changesIn(live, input, ...args) {
-  const { top, inside } = homeOf(live);
-  const log = gitWith(top, { input }, 'log', '--first-parent', '--diff-merges=first-parent', '--format=%x01%H', '--raw', '--no-abbrev', '--no-renames', '-z', ...args, '--', `:(top,literal)${inside}`);
-  if (!log.ok) return log;
-  const blob = (id) => (/^0+$/.test(id) ? undefined : id);
-  return ok(log.value.split('\x01').slice(1).map((part) => {
-    const rows = [...part.matchAll(/:\d+ \d+ ([0-9a-f]+) ([0-9a-f]+) [A-Z]\d*\0([^\0]+)/g)].map(([, before, after, name]) => [name.slice(inside.length + 1), { before: blob(before), after: blob(after) }]);
-    return { sha: /^[0-9a-f]+/.exec(part)[0], changed: new Map(rows.filter(([name]) => isPlanFile(name))) };
-  }));
-}
-
-/** What one commit changed: Map<name, { before, after }>. */
-export function changesOf(live, commit) {
-  const read = changesIn(live, '', '--no-walk', commit);
-  return read.ok ? ok(read.value[0]?.changed ?? new Map()) : read;
+export const batchesOf = (live) => `refs/plan/batches/${live.name}/`;
+/**
+ * What the repository knows by itself: { batches: [{ n, ref, sha }], base }. batches are those with a ref, oldest first; base is
+ * the commit of the target branch, or null.
+ */
+export function refsNow(live) {
+  const bases = [`refs/remotes/origin/${live.base}`, `refs/heads/${live.base}`];
+  const listed = git(live.worktree, 'for-each-ref', '--format=%(refname) %(objectname)', batchesOf(live), ...bases);
+  if (!listed.ok) return listed;
+  const refs = new Map(listed.value.split(/\r?\n/).filter(Boolean).map((l) => l.split(' ')));
+  const batches = [...refs].filter(([ref]) => ref.startsWith(batchesOf(live))).map(([ref, sha]) => ({ n: Number(ref.slice(batchesOf(live).length)), ref, sha })).sort((a, b) => a.n - b.n);
+  return ok({ batches, base: bases.map((ref) => refs.get(ref)).find(Boolean) ?? null });
 }
 
 /**
- * What happened to the plan files on the way from one commit to another, along the first parents, so that a merged pull
- * request is one step: Map<name, [blob ID after each step, or undefined where the file was deleted]>.
+ * Remove refs of batches that lead to nothing, as after a power cut: with one of them Git cannot even fetch. Returns how many.
  */
-export function filesAlong(live, from, to) {
-  const steps = changesIn(live, '', '--reverse', `${from}..${to}`);
-  if (!steps.ok) return steps;
-  const out = new Map();
-  for (const { changed } of steps.value) for (const [name, { after }] of changed) out.set(name, [...(out.get(name) ?? []), after]);
-  return ok(out);
+export function dropDamagedBatches(live) {
+  const folder = path.join(repositoryAround(live.worktree)?.commonDir ?? '', batchesOf(live));
+  const files = (attempt(() => fs.readdirSync(folder)).value ?? []).filter((n) => /^\d+$/.test(n)).map((n) => path.join(folder, n));
+  const empty = files.filter((file) => { const text = attempt(() => fs.readFileSync(file, 'utf8')); return text.ok && !/^[0-9a-f]{40,64}\s*$/.test(text.value); });
+  for (const file of empty) attempt(() => fs.rmSync(file));
+  const { batches } = refsNow(live).value ?? { batches: [] };
+  const found = batches.length ? gitWith(live.worktree, { input: batches.map((b) => `${b.sha}\n`).join('') }, 'cat-file', '--batch-check') : ok('');
+  const lost = found.ok ? batches.filter((b) => found.value.includes(`${b.sha} missing`)) : [];
+  for (const { ref } of lost) git(live.worktree, 'update-ref', '-d', ref);
+  return empty.length + lost.length;
+}
+
+/**
+ * The commits of our batches: those with a ref, and the earlier ones in the same pull request. A batch has the one before it as
+ * its second parent. What cannot be read is left out: then `publish` asks more, and never less.
+ */
+export function ownCommits(live, batches) {
+  const own = batches.map((b) => b.sha);
+  const read = own.length ? gitWith(live.worktree, { input: `${own.join('\n')}\n^HEAD\n` }, 'rev-list', '--parents', '--stdin') : ok('');
+  const parents = new Map((read.value ?? '').split(/\r?\n/).map((l) => l.split(' ')).map(([sha, ...of]) => [sha, of]));
+  for (let i = 0; i < own.length; i += 1) {
+    const before = parents.get(own[i])?.[1];
+    if (before && !own.includes(before)) own.push(before);
+  }
+  return own;
+}
+
+/** Did one of these commits bring a plan file to this content? Returns (name, blob ID or undefined for a deletion) -> boolean. */
+export function broughtBy(live, commits) {
+  const { top, inside } = homeOf(live);
+  const log = commits.length ? gitWith(top, { input: `${commits.join('\n')}\n` }, 'log', '--no-walk=unsorted', '--stdin', '--diff-merges=first-parent', '--format=', '--raw', '--no-abbrev', '--no-renames', '-z', '--', `:(top,literal)${inside}`) : ok('');
+  const brought = new Set([...(log.value ?? '').matchAll(/:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\0([^\0]+)/g)].map(([, id, name]) => `${/^0+$/.test(id) ? undefined : id} ${name}`));
+  return (name, id) => brought.has(`${id} ${inside}/${name}`);
 }
 
 /** Is commit a the same as b, or under it? */
@@ -112,10 +134,10 @@ export function judgeFiles(live, files, contents) {
   return ok({ ...read.value, wrong: checkPlan(read.value).find((x) => x.level === 'error')?.message ?? null });
 }
 
-/** What a plan file is called for people: the ID of its node, or its name. Nothing that is no ID gets into the answer. */
+/** What a plan file is called for people: the ID of its node, or its name if that ID belongs to another file. Nothing that is no ID gets into the answer. */
 export function labelOf(name, ...contents) {
   if (!name.startsWith('nodes/')) return name;
-  const id = contents.filter(Boolean).map((bytes) => attempt(() => JSON.parse(bytes.toString('utf8')).id)).find((r) => r.ok && typeof r.value === 'string' && ID_RE.test(r.value));
+  const id = contents.filter(Boolean).map((bytes) => attempt(() => JSON.parse(bytes.toString('utf8')).id)).find((r) => r.ok && typeof r.value === 'string' && ID_RE.test(r.value) && name === `nodes/${slug(r.value)}.json`);
   return id?.value ?? name.slice(6, -5).replace(/[^A-Za-z0-9._-]/g, '?').slice(0, 60);
 }
 

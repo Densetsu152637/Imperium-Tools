@@ -1,5 +1,6 @@
 ---
 section: Fixed
 ---
-- `publish` says when the target branch was rewritten by a forced push, instead of claiming that a node changed on both sides, and warns against taking one side for all nodes. In a shallow clone it says that history is missing and how to fetch it.
+- `publish`: an edit that you had discarded no longer comes back into the live plan, whatever happens to pull requests, branches and files on GitHub.
+- `publish` no longer claims that a node changed on both sides after a forced push or in a shallow clone. It shows what differs from the last publish.
 - `update` names `claim renew` and `--evidence` only in a conflict of a command that had `--evidence`.

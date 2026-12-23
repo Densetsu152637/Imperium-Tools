@@ -3,8 +3,7 @@
 import path from 'node:path';
 import { readHistory } from './history.mjs';
 import { differing } from './merge3.mjs';
-import { refsNow } from './memory.mjs';
-import { filesAt, filesOnDisk, strangersIn } from './plan-git.mjs';
+import { filesAt, filesOnDisk, refsNow, strangersIn } from './plan-git.mjs';
 import { holdPublishLock } from './publish.mjs';
 import { err, idCompare, ok, usageErr } from './result.mjs';
 import { readPlanDir, stringify, withLock } from './store.mjs';

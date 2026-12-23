@@ -32,6 +32,9 @@ export const note = (w, id, text) => good(w.root('set', id, '--note', text));
 /** Everything that must not move when publish stops: files, HEAD, refs here and there. */
 export const state = (w) => [filesIn(w.plan), git(w.liveDir, 'rev-parse', 'HEAD'), refs(w), git(w.remote, 'for-each-ref'), w.gh().pulls];
 
+/** The arguments that answer what publish asked. */
+export const answerTo = (r, take) => [...[take].flat().flatMap((t) => ['--take', t]), '--digest', r.data.digest];
+
 /** gh for `publish`: repo view, pr list, pr create, pr edit. Its state is a file: { visibility, pulls, calls, broken }. */
 export function fakeGh(file) {
   const load = () => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -79,6 +82,16 @@ export function makePublishWorld(t, nodes) {
     setGh: (change) => fs.writeFileSync(w.ghFile, JSON.stringify({ ...w.gh(), ...change })),
     publish: (args = [], opts = {}) => run(['publish', ...args, '--json', '--plan', '@roadmap', '--as', 'root'], { env: w.env, cwd: w.code, ...inProcess, ...opts }),
     good(args, opts) { const r = w.publish(args, opts); assert.ok(r.ok, r.error); return JSON.parse(r.value); },
+    /** Publish has to stop with a question about exactly these IDs, and change nothing. Returns { error, data }. */
+    asks(...ids) {
+      const before = state(w);
+      const r = w.publish();
+      assert.deepEqual([r.exit, r.data?.code, r.data?.ids], [5, 'publish-conflict', ids], r.error ?? r.value);
+      assert.deepEqual(state(w), before);
+      return r;
+    },
+    /** Let publish ask, and answer: 'main', or ['main=A', 'live=B']. */
+    answer: (take, opts) => w.good(answerTo(w.publish(), take), opts),
     /** Names below the plan folder at a commit, with blob IDs. */
     at: (repo, commit) => Object.fromEntries(git(repo, 'ls-tree', '-r', commit, '--', 'docs/roadmap/').split('\n').filter(Boolean).map((l) => l.split(/\s+/)).map(([, , id, name]) => [name.slice(13), id])),
     onDisk: () => Object.fromEntries([...['plan.json', 'policy.json'].filter((f) => fs.existsSync(path.join(w.plan, f))), ...fs.readdirSync(path.join(w.plan, 'nodes')).map((f) => `nodes/${f}`)].map((f) => [f, blobId(path.join(w.plan, f))])),
@@ -102,22 +115,22 @@ export function makePublishWorld(t, nodes) {
     }),
   });
   /** A publish in a process of its own. `act` is JavaScript that runs at `step`. */
-  const script = (step, act) => `import { run } from ${JSON.stringify(pathToFileURL(NEW).href)};
+  const script = (step, act, args) => `import { run } from ${JSON.stringify(pathToFileURL(NEW).href)};
 import { fakeGh } from ${JSON.stringify(new URL('./publish-helpers.mjs', import.meta.url).href)};
-const r = run(['publish', '--json', '--plan', '@roadmap', '--as', 'root'], { github: fakeGh(${JSON.stringify(w.ghFile)}), originOf: () => ({ ok: true, value: ${JSON.stringify(w.origin)} }), onStep: (name) => { if (name === ${JSON.stringify(step)}) { ${act} } } });
+const r = run(${JSON.stringify(['publish', ...args, '--json', '--plan', '@roadmap', '--as', 'root'])}, { github: fakeGh(${JSON.stringify(w.ghFile)}), originOf: () => ({ ok: true, value: ${JSON.stringify(w.origin)} }), onStep: (name) => { if (name === ${JSON.stringify(step)}) { ${act} } } });
 process.stdout.write(JSON.stringify({ ok: r.ok, error: r.error ?? null }));`;
-  const nodeArgs = (step, act) => ['--input-type=module', '--eval', script(step, act)];
+  const nodeArgs = (step, act, args = []) => ['--input-type=module', '--eval', script(step, act, args)];
   /** Kill a publisher at a step. The locks it leaves are made older than the 30 seconds after which they are taken over. */
-  w.killAt = (step) => {
-    const r = spawnSync(process.execPath, nodeArgs(step, "process.kill(process.pid, 'SIGKILL'); for (;;);"), { cwd: w.code, env: w.env, encoding: 'utf8' });
+  w.killAt = (step, args) => {
+    const r = spawnSync(process.execPath, nodeArgs(step, "process.kill(process.pid, 'SIGKILL'); for (;;);", args), { cwd: w.code, env: w.env, encoding: 'utf8' });
     const old = new Date(Date.now() - 60000);
     const state = w.env.IMPERIUM_PLAN_STATE_DIR;
     const locks = [path.join(w.plan, '.plan.lock'), ...fs.readdirSync(state).filter((x) => x.endsWith('.lock')).map((x) => path.join(state, x))].filter((f) => fs.existsSync(f));
     for (const f of locks) fs.utimesSync(f, old, old);
     return { stdout: r.stdout, stderr: r.stderr, locks: locks.length };
   };
-  w.startPublish = (more = {}, pauseMs = 4000) => new Promise((resolve) => {
-    const child = spawn(process.execPath, nodeArgs('fetched', `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${pauseMs});`), { cwd: w.code, env: { ...w.env, ...more } });
+  w.startPublish = (more = {}, pauseMs = 4000, args = []) => new Promise((resolve) => {
+    const child = spawn(process.execPath, nodeArgs('fetched', `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${pauseMs});`, args), { cwd: w.code, env: { ...w.env, ...more } });
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
     child.on('close', () => resolve(JSON.parse(out)));
@@ -135,11 +148,13 @@ export async function killRounds(t, steps) {
     await t.test(step, () => {
       note(w, 'A', `mine ${i}`);
       w.editUp('B', { title: `theirs ${i}` });
-      const killed = w.killAt(step);
+      const args = answerTo(w.asks('B'), 'main');
+      const killed = w.killAt(step, args);
       assert.equal(killed.stdout, '', killed.stderr);
       assert.ok(killed.locks >= 1, 'it held its lock when it died');
       note(w, 'C', `after the crash ${i}`);
-      const r = w.good();
+      const again = w.publish(); // if it died before HEAD had moved, but after it had written B, there is nothing left to ask
+      const r = again.ok ? JSON.parse(again.value) : w.good(answerTo(again, 'main'));
       const lines = (id) => JSON.parse(w.file(id)).notes.split('\n');
       assert.deepEqual([JSON.parse(w.file('B')).title, lines('A').length, lines('A').at(-1), lines('C').length, lines('C').at(-1)], [`theirs ${i}`, i + 1, `mine ${i}`, i + 1, `after the crash ${i}`]);
       assert.deepEqual([w.at(w.repo, r.commit), tip(w), w.gh().pulls.length, r.nodes.changed], [w.onDisk(), r.commit, i + 1, ['A', 'C']]);
