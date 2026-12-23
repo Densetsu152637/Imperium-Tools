@@ -9,6 +9,7 @@ Standalone tools for working with AI coding agents: small programs with a clear 
 | `plan` | a dependency graph of work, with checks, views and task selection | [plan tool](plugins/imperium-tools/tools/plan/README.md) |
 | `usage` | token usage of a Claude Code session and its subagents | `usage-report.mjs --help` |
 | `changelog` | changelog fragments assembled into a release section | [assembler](plugins/imperium-tools/tools/changelog-assemble/README.md) |
+| `docs` | search a project's documents by section, and check them for stale values and deleted paths | [docs tool](plugins/imperium-tools/tools/docs/README.md) |
 
 Each runs only when you call its skill (Claude Code: `/imperium-tools:plan`; Codex: `$` with the skill name) or run the script with Node 24 or later.
 
