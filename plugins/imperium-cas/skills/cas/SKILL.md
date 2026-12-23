@@ -1,6 +1,6 @@
 ---
 name: cas
-description: Exact algebra and calculus. Use when an answer depends on simplifying, solving, differentiating, integrating, a limit, a series, a matrix or whether two formulas are equal.
+description: Exact calculator for algebra and calculus. Load it before you give, derive or check any exact result - simplify, solve, factor, derivative, integral, limit, series, matrix, or whether two formulas are equal - also when it looks easy, and instead of working it out by hand or writing a SymPy or Python script.
 ---
 
 # Exact maths
