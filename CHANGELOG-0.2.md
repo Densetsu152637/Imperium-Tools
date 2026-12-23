@@ -36,7 +36,7 @@ Several people and agents can now work from one plan at once. The everyday flow 
 
 - **It asks about changes made by others.** `publish` lists them node by node and field by field, reverts included, and stops. Answer with `--take main` (take their version) or `--take live` (keep yours, which the next pull request writes over theirs), and add the `--digest` that the list printed. To answer for single nodes, write `--take main=<ID,...>` or `--take live=<ID,...>`. It asks about harmless changes too.
 - **`--take base=` is gone.** It is now `--take main=`. Change any script that uses it.
-- A pull request that stays open for a long time no longer makes `publish` slower.
+- Abandoned pull requests no longer pile up records in your repository.
 
 #### Fixed
 
