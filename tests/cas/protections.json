@@ -353,14 +353,14 @@
   },
   {
     "id": "P14",
-    "protection": "a worker left by its front ends at its CPU limit",
+    "protection": "no worker outlives the front",
     "systems": [
       "macos"
     ],
-    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/limits_posix.py",
-    "remove": "resource.setrlimit(resource.RLIMIT_CPU, (soft, hard))",
-    "with": "pass",
-    "test": "test_lockdown.py::test_a_killed_front_leaves_no_worker"
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "    threading.Thread(target=watch, daemon=True).start()\n",
+    "with": "",
+    "test": "test_lockdown.py::test_a_killed_front_leaves_no_idle_worker"
   },
   {
     "id": "P15",
@@ -416,5 +416,118 @@
     "remove": "body.append((RETURN, 0, 0, REFUSE))  # every other command",
     "with": "body.append((RETURN, 0, 0, ALLOW))",
     "test": "test_lockdown.py::test_the_filter_allows_only_the_narrowed_descriptor_commands"
+  },
+  {
+    "id": "P17",
+    "protection": "narrowed futex operations",
+    "systems": [
+      "linux"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "body += [(JUMP_EQUAL, 0, 1, operation), (RETURN, 0, 0, REFUSE)]",
+    "with": "body += [(JUMP_EQUAL, 0, 1, operation), (RETURN, 0, 0, ALLOW)]",
+    "test": "test_lockdown.py::test_the_filter_refuses_priority_futex_operations"
+  },
+  {
+    "id": "P17",
+    "protection": "affinity of the own process only",
+    "systems": [
+      "linux"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "own = [pid] if call == \"tgkill\" else [pid, 0]",
+    "with": "own = [pid] if call == \"tgkill\" else [pid, 0, os.getppid()]",
+    "test": "test_lockdown.py::test_the_filter_ties_affinity_to_the_own_process"
+  },
+  {
+    "id": "P18",
+    "protection": "consent before setup",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/setup.mjs",
+    "remove": "if (!yes) return",
+    "with": "if (false) return",
+    "test": "cas.test.mjs::without the yes nothing is changed and without an environment nothing runs"
+  },
+  {
+    "id": "P19",
+    "protection": "only what the lock hashes name",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/setup.mjs",
+    "remove": "'--frozen', ",
+    "with": "",
+    "test": "cas.test.mjs::uv gets exactly the expected arguments and environment"
+  },
+  {
+    "id": "P20",
+    "protection": "filtered environment for uv",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/programs.mjs",
+    "remove": "  ...only(env, platform === 'win32' ? [...PASSED_TO_UV",
+    "with": "  ...env,\n  ...only(env, platform === 'win32' ? [...PASSED_TO_UV",
+    "test": "cas.test.mjs::uv gets exactly the expected arguments and environment"
+  },
+  {
+    "id": "P21",
+    "protection": "no program from the current folder",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/programs.mjs",
+    "remove": " || inside(file, cwd)",
+    "with": "",
+    "test": "cas.test.mjs::a program of the current folder is never started"
+  },
+  {
+    "id": "P22",
+    "protection": "no network path or device as a file",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/main.mjs",
+    "remove": "if (!local(given) || !local(resolve(given))) throw",
+    "with": "if (false) throw",
+    "test": "cas.test.mjs::a network path or device name is refused before it is opened"
+  },
+  {
+    "id": "P23",
+    "protection": "character set on the command line",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/main.mjs",
+    "remove": "!texts.every((text) => SET.test(text) && text.length <= MAX_LENGTH + 1) || ",
+    "with": "",
+    "test": "cas.test.mjs::the direct form needs the set and the right mark, and starts nothing else"
+  },
+  {
+    "id": "P24",
+    "protection": "direct form only with its mark",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/main.mjs",
+    "remove": "if (check !== mark(name, found.positional, signed, words)) throw",
+    "with": "if (false) throw",
+    "test": "cas.test.mjs::the mark is checked"
   }
 ]

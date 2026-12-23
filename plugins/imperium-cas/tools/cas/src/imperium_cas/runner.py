@@ -11,6 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .pool import (
+    REQUIRED,
     BrokerSpawner,
     Limits,
     Pool,
@@ -42,7 +43,7 @@ def standalone_spawner(outer: str | None = None) -> Spawner:
     if outer == "broker":
         return BrokerSpawner()
     if outer == "seatbelt":  # no second sandbox inside one: the probe must still be denied
-        return PosixSpawner(required={"rlimits", "probe"})
+        return PosixSpawner(required=REQUIRED["darwin"] - {"seatbelt"})
     if sys.platform != "win32":
         return PosixSpawner()
     return WindowsSpawner(env={name: os.environ[name] for name in PASSED_ON if name in os.environ})

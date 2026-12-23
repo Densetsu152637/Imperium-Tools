@@ -13,6 +13,11 @@ import sys
 
 from imperium_cas import lockdown, worker
 
+# Looked up before the lock: the filter lets no `uname` or library load through.
+if sys.platform.startswith("linux"):
+    FUTEX = {"x86_64": 202, "aarch64": 98}.get(lockdown.machine())
+    LIBC = __import__("ctypes").CDLL(None, use_errno=True)
+
 STEPS = {
     "parent_death": "parent_death",
     "landlock": "landlock_files",
@@ -94,6 +99,19 @@ def attempt(action: str, request: dict) -> None:
             os.kill(request["pid"], 0)
 
 
+def narrowed(action: str, request: dict) -> dict:
+    """Linux: an operation or a target the filter does not allow."""
+    import ctypes
+
+    if action == "other_affinity":
+        os.sched_getaffinity(request["pid"])
+        return {"ok": True, "denied": False}
+    word = ctypes.c_uint32(0)
+    # 8: try to take a priority-inheritance lock that nobody holds.
+    done = LIBC.syscall(FUTEX, ctypes.byref(word), 8 | 128, 0, None, None, 0)
+    return {"ok": True, "denied": done != 0 and ctypes.get_errno() == lockdown.EPERM}
+
+
 def probe(request: dict) -> dict:
     if "tool" in request:  # the front sent a calculation: answer like a worker would
         return {"ok": True, "text": "reached", "latex": "", "kind": "expression"}
@@ -119,6 +137,8 @@ def probe(request: dict) -> dict:
                 pass  # the kernel answered, so the filter let it through
             passed.append(command)
         return {"ok": True, "passed": passed}
+    if action in ("priority_futex", "other_affinity"):
+        return narrowed(action, request)
     if action == "memory":
         chunks = []
         while len(chunks) < 192:  # 3 GiB: stop there if no limit does
@@ -144,7 +164,8 @@ def main() -> None:
         if option == "--processor":
             lockdown.machine = lambda name=value: name
         else:
-            setattr(lockdown, STEPS[value], lambda *args: False)
+            mac_watch = value == "parent_death" and sys.platform == "darwin"
+            setattr(lockdown, "watch_parent" if mac_watch else STEPS[value], lambda *args: False)
     worker.install_audit_hook = no_hook
     worker.run(probe, argv)
 
