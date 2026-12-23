@@ -78,6 +78,11 @@ test('sync refuses a value it could only half replace', (t) => {
   write(root, { 'a.md': 'max 1,000 items\n', 'docs.config.json': config({ facts: { big: { source: source('BIG'), copies: [{ file: 'a.md', pattern: 'max (\\d+)' }] } } }) });
   refused(root, /only part of a value/, '--allow-dirty');
   assert.equal(read(root, 'a.md'), 'max 1,000 items\n');
+  for (const text of ['max 1 000 items\n', 'max 8-10 items\n']) {
+    write(root, { 'a.md': text });
+    refused(root, /only part of a value/, '--allow-dirty');
+    assert.equal(read(root, 'a.md'), text);
+  }
 });
 
 test('sync does not rewrite text that is not UTF-8', (t) => {

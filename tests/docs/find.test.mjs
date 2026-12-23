@@ -60,6 +60,24 @@ test('outline lists headings with line and size, and leaves out code, comments a
   );
 });
 
+test('an outline of a folder that is too long leaves out the deepest headings first, and says so', (t) => {
+  const page = (name) => `# ${name}\n\n## ${name} part\n\n### ${name} detail\n\ntext\n`;
+  const root = project(t, { 'a.md': page('Alpha'), 'b.md': page('Beta') });
+  const fitted = docs(root, 'outline', '--limit', '4').out;
+  assert.match(fitted, /a\.md:1 {2}# Alpha/);
+  assert.match(fitted, /b\.md:3 {2}## Beta part/);
+  assert.doesNotMatch(fitted, /detail/);
+  assert.match(fitted, /\[cut: 2 of 6 headings, those below level 2; name a file or folder, or --limit 6 shows all\]/);
+  const one = docs(root, 'outline', '--limit', '1').out;
+  assert.match(one, /a\.md:1 {2}# Alpha/);
+  assert.match(one, /\[cut: 5 of 6 headings, those below level 1 or past the first 1; name a file or folder, or --limit 6 shows all\]/);
+  assert.match(docs(root, 'outline', 'a.md', '--limit', '2').out, /\[cut: 1 more headings; --limit 3 shows all\]/);
+});
+
+test('the usage text shows that outline takes a file or folder only if wanted', (t) => {
+  assert.match(docs(fixture(t), '--help').out, /outline \[<file\|folder>\]/);
+});
+
 test('outline reads reStructuredText headings and skips literal blocks', (t) => {
   const out = docs(fixture(t), 'outline', 'docs/notes.rst').out;
   assert.equal(out, 'docs/notes.rst:1  # Kitchen  (19 lines)\ndocs/notes.rst:6  ## Cleaning  (14 lines)\ndocs/notes.rst:11  ### Ovens  (9 lines)\n');

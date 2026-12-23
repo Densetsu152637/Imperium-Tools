@@ -1,20 +1,21 @@
 // Two questions about a value matched in a file: is the match the whole value, and is it inside a comment?
 import path from 'node:path';
 
-const DIGIT_GOES_ON = /^(?:\p{N}|[.,_'\u00a0\u202f](?=\p{N})|[eExX][+-]?(?=[0-9A-Fa-f]))/u;
+const DIGIT_GOES_ON = /^(?:\p{N}|(?:[.,_' \u00a0\u202f]| ?(?:[-~\u2012\u2013]|\.\.) ?)(?=\p{N})|[eExX][+-]?(?=[0-9A-Fa-f]))/u;
 const WORD_GOES_ON = /^(?:[\p{L}\p{N}_]|[.-](?=[\p{L}\p{N}]))/u;
-const DIGIT_CAME_BEFORE = /(?:\p{N}|\p{N}[.,_'\u00a0\u202f]|(?<![\p{L}\p{N}])-)$/u;
+const DIGIT_CAME_BEFORE = /(?:\p{N}|\p{N}(?:[.,_' \u00a0\u202f]| ?(?:[-~\u2012\u2013]|\.\.) ?)|(?<![\p{L}\p{N}])-)$/u;
 const WORD_CAME_BEFORE = /(?:[\p{L}\p{N}_]|[\p{L}\p{N}_][.-])$/u;
 
 /**
- * Whether `text.slice(start, end)` is only a part of a longer number or word, as `8` is of `8.0` and `1` of `1,000`. A
+ * Whether `text.slice(start, end)` is only a part of a longer number, range or word, as `8` is of `8.0` or `8-10` and
+ * `1` of `1,000` or `1 000`. A
  * unit after a number (`8ms`) and a letter before it (`v8`) do not make it longer.
  */
 export const isPart = (text, start, end) => {
   const value = text.slice(start, end);
   if (value === '') return true;
-  const before = text.slice(Math.max(0, start - 3), start);
-  const after = text.slice(end, end + 3);
+  const before = text.slice(Math.max(0, start - 5), start);
+  const after = text.slice(end, end + 5);
   const version = /\d\.\d/.test(value) && /^[-+][\p{L}\p{N}]/u.test(after);
   const right = /\p{N}$/u.test(value) ? DIGIT_GOES_ON.test(after) : /[\p{L}_]$/u.test(value) && WORD_GOES_ON.test(after);
   const left = /^\p{N}/u.test(value) ? DIGIT_CAME_BEFORE.test(before) : /^[\p{L}_]/u.test(value) && WORD_CAME_BEFORE.test(before);
