@@ -1,0 +1,2 @@
+# An empty project file, so that a sgconfig.yml of the searched repository is never read.
+ruleDirs: []

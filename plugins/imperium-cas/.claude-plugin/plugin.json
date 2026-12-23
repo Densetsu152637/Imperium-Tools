@@ -1,0 +1,11 @@
+{
+  "name": "imperium-cas",
+  "displayName": "Imperium CAS",
+  "version": "0.3.0",
+  "description": "Exact maths for agents as a command-line tool: simplify, solve, calculus, matrices and checks of equality, each call in a locked worker.",
+  "author": { "name": "Nicholas Bisset" },
+  "homepage": "https://github.com/Densetsu152637/Imperium-Tools",
+  "repository": "https://github.com/Densetsu152637/Imperium-Tools",
+  "license": "SEE LICENSE IN LICENSE",
+  "keywords": ["maths", "computer-algebra", "command-line"]
+}

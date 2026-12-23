@@ -7,7 +7,7 @@ import { RIGHTS_EXIT } from './claims.mjs';
 import { err, ok, usageErr } from './result.mjs';
 
 export const TABLE = Object.freeze({
-  show: 'any', list: 'any', ready: 'any', revision: 'any', oversplit: 'any', check: 'any', render: 'any', view: 'any', history: 'any',
+  show: 'any', status: 'any', list: 'any', ready: 'any', revision: 'any', oversplit: 'any', check: 'any', render: 'any', view: 'any', history: 'any',
   sync: 'any', 'gate show': 'any', 'repo show': 'any', 'external list': 'any', 'external link': 'any', 'external refresh': 'any', repair: 'any', 'claim list': 'any', 'live list': 'any',
   update: 'claim', 'claim renew': 'claim', 'claim end': 'claim', 'claim release': 'claim',
   init: 'root', add: 'root', set: 'root', dep: 'root', merge: 'root', split: 'root', 'move-to-issue': 'root', complete: 'root', accept: 'root', 'import-md': 'root',

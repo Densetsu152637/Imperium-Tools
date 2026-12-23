@@ -1,0 +1,6 @@
+# The tool's settings, for the tests that live outside its folder.
+extend = "../../plugins/imperium-cas/tools/cas/pyproject.toml"
+src = [".", "../../plugins/imperium-cas/tools/cas/src"]
+
+[lint.per-file-ignores]
+"**" = ["S101", "S311"]

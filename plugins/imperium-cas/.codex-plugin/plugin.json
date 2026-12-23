@@ -1,0 +1,6 @@
+{
+  "name": "imperium-cas",
+  "version": "0.3.0",
+  "description": "Exact maths for agents as a command-line tool: simplify, solve, calculus, matrices and checks of equality, each call in a locked worker.",
+  "skills": "./skills/"
+}

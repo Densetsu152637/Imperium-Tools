@@ -13,13 +13,16 @@ export const GROUP_RE = /^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,59}$/;
 export const REF_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9][0-9]*$/;
 
 const NODE_KEYS = ['id', 'title', 'group', 'kind', 'status', 'size', 'security', 'securityReason', 'blockedReason', 'repos', 'paths', 'depends', 'acceptance', 'aliases', 'issues', 'prs', 'notes'];
-const OPTIONAL_NODE_KEYS = ['owner', 'source'];
+const OPTIONAL_NODE_KEYS = ['owner', 'source', 'requested'];
 const SET_KEYS = ['repos', 'paths', 'depends', 'aliases', 'issues', 'prs'];
 const isStr = (v) => typeof v === 'string';
 const strList = (v) => Array.isArray(v) && v.every(isStr);
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isAcceptance = (a) => isObj(a) && isStr(a.text) && Boolean(a.text.trim()) && typeof a.done === 'boolean' && isStr(a.origin) && ID_RE.test(a.origin) && ['evidence', 'unmet'].every((k) => !(k in a) || isStr(a[k]))
   && (!('reported' in a) || (isObj(a.reported) && ['text', 'by', 'at'].every((k) => isStr(a.reported[k]))));
+
+/** A real calendar day as YYYY-MM-DD. */
+export const isDay = (v) => isStr(v) && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().startsWith(v);
 
 /** A node with every field present; `fields` overrides the defaults. */
 export function newNode(fields) {
@@ -63,6 +66,7 @@ export function validateNode(n) {
   }
   if (!isStr(n.notes)) m.push('notes must be a string');
   if ('owner' in n && !isStr(n.owner)) m.push('owner must be a string');
+  if ('requested' in n && !isDay(n.requested)) m.push('requested must be a date, YYYY-MM-DD');
   if ('source' in n && (!isObj(n.source) || !isStr(n.source.ref) || !isStr(n.source.status) || !Number.isInteger(n.source.rowLine) || !Number.isInteger(n.source.bodyLine))) {
     m.push('source must have ref, status, rowLine and bodyLine');
   }

@@ -1,0 +1,570 @@
+[
+  {
+    "id": "P1",
+    "protection": "names are checked",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/build.py",
+    "remove": "if not isinstance(name, str) or not is_identifier(name):",
+    "with": "if not isinstance(name, str):",
+    "test": "test_protections.py::test_a_name_that_is_not_an_identifier_is_refused"
+  },
+  {
+    "id": "P1",
+    "protection": "fixed function table",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/parse.py",
+    "remove": "function = FUNCTIONS.get(name)\n",
+    "with": "function = FUNCTIONS.get(name, FUNCTIONS[\"sin\"])\n",
+    "test": "test_protections.py::test_a_function_outside_the_table_is_refused"
+  },
+  {
+    "id": "P2",
+    "protection": "size guard",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/build.py",
+    "remove": "            check(root, expand=expand)\n",
+    "with": "",
+    "test": "test_protections.py::test_a_function_refuses_what_the_guard_refuses"
+  },
+  {
+    "id": "P2",
+    "protection": "expansion estimate",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/build.py",
+    "remove": "if self.max_terms is not None:",
+    "with": "if False:",
+    "test": "test_protections.py::test_an_expansion_over_the_estimate_is_refused"
+  },
+  {
+    "id": "P2",
+    "protection": "output cap",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/format.py",
+    "remove": "if size > OUTPUT_CAP:",
+    "with": "if False:",
+    "test": "test_protections.py::test_a_result_over_the_output_cap_is_refused"
+  },
+  {
+    "id": "P3",
+    "protection": "audit hook",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/worker.py",
+    "remove": "sys.addaudithook(hook)",
+    "with": "del hook",
+    "test": "test_audit_hook.py::test_forbidden_events_end_the_worker_with_refused[open]"
+  },
+  {
+    "id": "P4",
+    "protection": "no generated code inside SymPy",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/nocodegen.py",
+    "remove": "    rings.MonomialOps = MonomialOps\n",
+    "with": "",
+    "test": "test_audit_hook.py::test_a_new_polynomial_ring_generates_no_code_under_the_hook"
+  },
+  {
+    "id": "P5",
+    "protection": "a worker answers one call",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/worker.py",
+    "remove": "        answer(handler, stdin, stdout)\n",
+    "with": "        answer(handler, stdin, stdout)\n        answer(handler, stdin, stdout)\n",
+    "test": "test_protections.py::test_a_worker_answers_one_request_only"
+  },
+  {
+    "id": "P8",
+    "protection": "wall clock",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/pool.py",
+    "remove": "            if time.monotonic() >= run.deadline:\n                run.stop(\"wall clock\")",
+    "with": "            if False:\n                run.stop(\"wall clock\")",
+    "test": "test_protections.py::test_a_worker_that_hangs_is_stopped_at_the_wall_clock"
+  },
+  {
+    "id": "P6",
+    "protection": "CPU limit",
+    "systems": [
+      "linux",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/limits_posix.py",
+    "remove": "resource.setrlimit(resource.RLIMIT_CPU, (soft, hard))",
+    "with": "pass",
+    "test": "test_lockdown.py::test_the_cpu_limit_ends_a_worker_without_the_front_polling"
+  },
+  {
+    "id": "P6",
+    "protection": "CPU limit",
+    "systems": [
+      "windows"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/limits_windows.py",
+    "remove": "        LIMIT_PROCESS_TIME\n        | ",
+    "with": "        ",
+    "test": "test_lockdown.py::test_the_cpu_limit_ends_a_worker_without_the_front_polling"
+  },
+  {
+    "id": "P7",
+    "protection": "memory limit",
+    "systems": [
+      "linux"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/limits_posix.py",
+    "remove": "resource.setrlimit(resource.RLIMIT_AS, (limit, limit))",
+    "with": "pass",
+    "test": "test_lockdown.py::test_the_memory_limit_ends_a_worker_without_the_front_polling"
+  },
+  {
+    "id": "P7",
+    "protection": "memory limit",
+    "systems": [
+      "windows"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/limits_windows.py",
+    "remove": "        | LIMIT_PROCESS_MEMORY\n",
+    "with": "",
+    "test": "test_lockdown.py::test_the_memory_limit_ends_a_worker_without_the_front_polling"
+  },
+  {
+    "id": "P7",
+    "protection": "memory polled by the front",
+    "systems": [
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/pool.py",
+    "remove": "if used[0] > run.memory_limit:",
+    "with": "if False:",
+    "test": "test_lockdown.py::test_the_front_poll_ends_a_worker_over_its_memory"
+  },
+  {
+    "id": "P9",
+    "protection": "empty environment",
+    "systems": [
+      "linux",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/pool.py",
+    "remove": "self.env = {} if env is None else dict(env)",
+    "with": "self.env = dict(os.environ) if env is None else dict(env)",
+    "test": "test_lockdown.py::test_the_real_spawner_gives_the_worker_the_production_environment"
+  },
+  {
+    "id": "P9",
+    "protection": "empty environment",
+    "systems": [
+      "windows"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/runner.py",
+    "remove": "{name: os.environ[name] for name in PASSED_ON if name in os.environ}",
+    "with": "dict(os.environ)",
+    "test": "test_lockdown.py::test_the_real_spawner_gives_the_worker_the_production_environment"
+  },
+  {
+    "id": "P10",
+    "protection": "no other program",
+    "systems": [
+      "linux"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/landlock.py",
+    "remove": "        apply(exec_roots())\n",
+    "with": "        exec_roots()\n",
+    "test": "test_landlock.py::test_execve_is_refused_for_the_front_and_its_children"
+  },
+  {
+    "id": "P10",
+    "protection": "no other program",
+    "systems": [
+      "windows"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/limits_windows.py",
+    "remove": "        | LIMIT_ACTIVE_PROCESS\n",
+    "with": "",
+    "test": "test_lockdown.py::test_the_windows_job_holds_one_process_and_no_desktop"
+  },
+  {
+    "id": "P10",
+    "protection": "no other program",
+    "systems": [
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "return sandbox_init(PROFILE, 0, ctypes.byref(message)) == 0",
+    "with": "return True",
+    "test": "test_lockdown.py::test_seatbelt_refuses_to_reach_out[process]"
+  },
+  {
+    "id": "P11",
+    "protection": "no network",
+    "systems": [
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "return sandbox_init(PROFILE, 0, ctypes.byref(message)) == 0",
+    "with": "return True",
+    "test": "test_lockdown.py::test_seatbelt_refuses_to_reach_out[connect]"
+  },
+  {
+    "id": "P11",
+    "protection": "no network",
+    "systems": [
+      "linux"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "return libc.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.byref(loaded), 0, 0) == 0",
+    "with": "return True",
+    "test": "test_lockdown.py::test_the_filter_ends_a_worker_that_reaches_out[socket]"
+  },
+  {
+    "id": "P12",
+    "protection": "no change to files (Seatbelt)",
+    "systems": [
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "return sandbox_init(PROFILE, 0, ctypes.byref(message)) == 0",
+    "with": "return True",
+    "test": "test_lockdown.py::test_the_lock_refuses_every_change_to_a_file[delete]"
+  },
+  {
+    "id": "P12",
+    "protection": "no change to files (Landlock)",
+    "systems": [
+      "linux"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "landlock.syscall(landlock.SYS_RESTRICT_SELF, ruleset, ctypes.c_uint32(0))",
+    "with": "pass",
+    "test": "test_lockdown.py::test_landlock_alone_refuses_files"
+  },
+  {
+    "id": "P12",
+    "protection": "no change to files (seccomp)",
+    "systems": [
+      "linux"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "return libc.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.byref(loaded), 0, 0) == 0",
+    "with": "return True",
+    "test": "test_lockdown.py::test_the_filter_alone_refuses_files_and_chmod"
+  },
+  {
+    "id": "P12",
+    "protection": "no change to files (low integrity)",
+    "systems": [
+      "windows"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "LOW_INTEGRITY = \"S-1-16-4096\"",
+    "with": "LOW_INTEGRITY = \"S-1-16-8192\"",
+    "test": "test_lockdown.py::test_the_lock_refuses_every_change_to_a_file[delete]"
+  },
+  {
+    "id": "P13",
+    "protection": "no new descriptor or process",
+    "systems": [
+      "linux",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "resource.setrlimit(kind, (0, 0))",
+    "with": "pass",
+    "test": "test_lockdown.py::test_no_new_descriptor_process_or_file_growth"
+  },
+  {
+    "id": "P13",
+    "protection": "no core files",
+    "systems": [
+      "linux",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/limits_posix.py",
+    "remove": "resource.setrlimit(resource.RLIMIT_CORE, (0, 0))",
+    "with": "pass",
+    "test": "test_lockdown.py::test_no_new_descriptor_process_or_file_growth"
+  },
+  {
+    "id": "P13",
+    "protection": "no desktop access",
+    "systems": [
+      "windows"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/limits_windows.py",
+    "remove": "            restrict_ui(self.job)\n",
+    "with": "",
+    "test": "test_lockdown.py::test_the_windows_job_holds_one_process_and_no_desktop"
+  },
+  {
+    "id": "P14",
+    "protection": "no worker outlives the front",
+    "systems": [
+      "linux"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "    if libc.prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0:\n        return False\n",
+    "with": "",
+    "test": "test_lockdown.py::test_a_killed_front_leaves_no_worker"
+  },
+  {
+    "id": "P14",
+    "protection": "no worker outlives the front",
+    "systems": [
+      "windows"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/limits_windows.py",
+    "remove": "        | LIMIT_KILL_ON_JOB_CLOSE\n",
+    "with": "",
+    "test": "test_lockdown.py::test_a_killed_front_leaves_no_worker"
+  },
+  {
+    "id": "P14",
+    "protection": "no worker outlives the front",
+    "systems": [
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "    threading.Thread(target=watch, daemon=True).start()\n",
+    "with": "",
+    "test": "test_lockdown.py::test_a_killed_front_leaves_no_idle_worker"
+  },
+  {
+    "id": "P15",
+    "protection": "a missing step stops the call (linux)",
+    "systems": [
+      "linux"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/pool.py",
+    "remove": "run.missing = missing_protections(ready, required_of(self.spawner))",
+    "with": "run.missing = []",
+    "test": "test_lockdown.py::test_a_worker_without_a_step_gets_no_request[seccomp]"
+  },
+  {
+    "id": "P15",
+    "protection": "a missing step stops the call (macos)",
+    "systems": [
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/pool.py",
+    "remove": "run.missing = missing_protections(ready, required_of(self.spawner))",
+    "with": "run.missing = []",
+    "test": "test_lockdown.py::test_a_worker_without_a_step_gets_no_request[seatbelt]"
+  },
+  {
+    "id": "P15",
+    "protection": "a missing step stops the call (windows)",
+    "systems": [
+      "windows"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/pool.py",
+    "remove": "run.missing = missing_protections(ready, required_of(self.spawner))",
+    "with": "run.missing = []",
+    "test": "test_lockdown.py::test_a_worker_without_a_step_gets_no_request[low_integrity]"
+  },
+  {
+    "id": "P16",
+    "protection": "no call without the front's rule",
+    "systems": [
+      "linux"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/cli.py",
+    "remove": "return unprotected([\"front landlock\"])",
+    "with": "pass",
+    "test": "test_lockdown.py::test_without_the_front_rule_nothing_is_read"
+  },
+  {
+    "id": "P17",
+    "protection": "narrowed descriptor commands",
+    "systems": [
+      "linux"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "body.append((RETURN, 0, 0, REFUSE))  # every other command",
+    "with": "body.append((RETURN, 0, 0, ALLOW))",
+    "test": "test_lockdown.py::test_the_filter_allows_only_the_narrowed_descriptor_commands"
+  },
+  {
+    "id": "P17",
+    "protection": "narrowed futex operations",
+    "systems": [
+      "linux"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "body += [(JUMP_EQUAL, 0, 1, operation), (RETURN, 0, 0, REFUSE)]",
+    "with": "body += [(JUMP_EQUAL, 0, 1, operation), (RETURN, 0, 0, ALLOW)]",
+    "test": "test_lockdown.py::test_the_filter_refuses_priority_futex_operations"
+  },
+  {
+    "id": "P17",
+    "protection": "affinity of the own process only",
+    "systems": [
+      "linux"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "own = [pid] if call == \"tgkill\" else [pid, 0]",
+    "with": "own = [pid] if call == \"tgkill\" else [pid, 0, os.getppid()]",
+    "test": "test_lockdown.py::test_the_filter_ties_affinity_to_the_own_process"
+  },
+  {
+    "id": "P18",
+    "protection": "consent before setup",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/setup.mjs",
+    "remove": "if (!yes) return",
+    "with": "if (false) return",
+    "test": "cas.test.mjs::without the yes nothing is changed and without an environment nothing runs"
+  },
+  {
+    "id": "P19",
+    "protection": "only what the lock hashes name",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/setup.mjs",
+    "remove": "'--frozen', ",
+    "with": "",
+    "test": "cas.test.mjs::uv gets exactly the expected arguments and environment"
+  },
+  {
+    "id": "P20",
+    "protection": "filtered environment for uv",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/programs.mjs",
+    "remove": "  ...only(env, platform === 'win32' ? [...PASSED_TO_UV",
+    "with": "  ...env,\n  ...only(env, platform === 'win32' ? [...PASSED_TO_UV",
+    "test": "cas.test.mjs::uv gets exactly the expected arguments and environment"
+  },
+  {
+    "id": "P21",
+    "protection": "no program from the current folder",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/programs.mjs",
+    "remove": " || (cwd !== null && inside(file, cwd))",
+    "with": "",
+    "test": "cas.test.mjs::a program of the current folder is never started"
+  },
+  {
+    "id": "P22",
+    "protection": "no network path or device as a file",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/main.mjs",
+    "remove": "if (!local(given) || !local(resolve(given))) throw",
+    "with": "if (false) throw",
+    "test": "cas.test.mjs::a network path or device name is refused before it is opened"
+  },
+  {
+    "id": "P23",
+    "protection": "character set on the command line",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/main.mjs",
+    "remove": "!texts.every((text) => SET.test(text) && text.length <= MAX_LENGTH + 1) || ",
+    "with": "",
+    "test": "cas.test.mjs::the direct form needs the set and the right mark, and starts nothing else"
+  },
+  {
+    "id": "P24",
+    "protection": "direct form only with its mark",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/main.mjs",
+    "remove": "if (check !== mark(name, found.positional, signed, words)) throw",
+    "with": "if (false) throw",
+    "test": "cas.test.mjs::the mark is checked"
+  },
+  {
+    "id": "P25",
+    "protection": "only one call passes the hook",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/hook.mjs",
+    "remove": "const deny = (reason) => ({ permissionDecision: 'deny', permissionDecisionReason: reason });",
+    "with": "const deny = () => null;",
+    "test": "hook.test.mjs::bash: a hostile line never starts the marker"
+  },
+  {
+    "id": "P25",
+    "protection": "only one call passes the hook",
+    "systems": [
+      "windows"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/hook.mjs",
+    "remove": "const deny = (reason) => ({ permissionDecision: 'deny', permissionDecisionReason: reason });",
+    "with": "const deny = () => null;",
+    "test": "hook.test.mjs::PowerShell: a hostile line never starts the marker"
+  },
+  {
+    "id": "P26",
+    "protection": "no calculation outlives the command",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/parent.py",
+    "remove": "os._exit(1)",
+    "with": "pass",
+    "test": "test_parent.py::test_killing_the_parent_ends_the_front"
+  }
+]

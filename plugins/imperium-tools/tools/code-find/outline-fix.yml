@@ -1,0 +1,344 @@
+# Declarations the built-in TypeScript and JavaScript outline rules of ast-grep 0.51.4 leave out: an `export const`
+# without a semicolon, abstract classes and generator functions.
+---
+id: fix-export-decl-TypeScript
+language: TypeScript
+role: item
+symbolType: constant
+rule:
+  all:
+    - kind: variable_declarator
+    - has:
+        field: name
+        kind: identifier
+        pattern: $NAME
+    - inside:
+        kind: lexical_declaration
+        inside:
+          kind: export_statement
+          stopBy: neighbor
+        stopBy: neighbor
+    - not:
+        inside:
+          regex: ';$'
+          kind: export_statement
+          stopBy: end
+name: $NAME
+isExported: true
+---
+id: fix-export-decl-Tsx
+language: Tsx
+role: item
+symbolType: constant
+rule:
+  all:
+    - kind: variable_declarator
+    - has:
+        field: name
+        kind: identifier
+        pattern: $NAME
+    - inside:
+        kind: lexical_declaration
+        inside:
+          kind: export_statement
+          stopBy: neighbor
+        stopBy: neighbor
+    - not:
+        inside:
+          regex: ';$'
+          kind: export_statement
+          stopBy: end
+name: $NAME
+isExported: true
+---
+id: fix-export-decl-JavaScript
+language: JavaScript
+role: item
+symbolType: constant
+rule:
+  all:
+    - kind: variable_declarator
+    - has:
+        field: name
+        kind: identifier
+        pattern: $NAME
+    - inside:
+        kind: lexical_declaration
+        inside:
+          kind: export_statement
+          stopBy: neighbor
+        stopBy: neighbor
+    - not:
+        inside:
+          regex: ';$'
+          kind: export_statement
+          stopBy: end
+name: $NAME
+isExported: true
+---
+id: fix-exported-abstract-TypeScript
+language: TypeScript
+role: item
+symbolType: class
+rule:
+  all:
+    - kind: abstract_class_declaration
+    - has:
+        field: name
+        pattern: $NAME
+    - inside:
+        kind: export_statement
+        stopBy: neighbor
+name: $NAME
+isExported: true
+---
+id: fix-local-abstract-TypeScript
+language: TypeScript
+role: item
+symbolType: class
+rule:
+  all:
+    - kind: abstract_class_declaration
+    - has:
+        field: name
+        pattern: $NAME
+    - not:
+        inside:
+          kind: export_statement
+          stopBy: neighbor
+name: $NAME
+isExported: false
+---
+id: fix-exported-abstract-Tsx
+language: Tsx
+role: item
+symbolType: class
+rule:
+  all:
+    - kind: abstract_class_declaration
+    - has:
+        field: name
+        pattern: $NAME
+    - inside:
+        kind: export_statement
+        stopBy: neighbor
+name: $NAME
+isExported: true
+---
+id: fix-local-abstract-Tsx
+language: Tsx
+role: item
+symbolType: class
+rule:
+  all:
+    - kind: abstract_class_declaration
+    - has:
+        field: name
+        pattern: $NAME
+    - not:
+        inside:
+          kind: export_statement
+          stopBy: neighbor
+name: $NAME
+isExported: false
+---
+id: fix-exported-generator-TypeScript
+language: TypeScript
+role: item
+symbolType: function
+rule:
+  all:
+    - kind: generator_function_declaration
+    - has:
+        field: name
+        pattern: $NAME
+    - inside:
+        kind: export_statement
+        stopBy: neighbor
+name: $NAME
+isExported: true
+---
+id: fix-local-generator-TypeScript
+language: TypeScript
+role: item
+symbolType: function
+rule:
+  all:
+    - kind: generator_function_declaration
+    - has:
+        field: name
+        pattern: $NAME
+    - not:
+        inside:
+          kind: export_statement
+          stopBy: neighbor
+name: $NAME
+isExported: false
+---
+id: fix-exported-generator-Tsx
+language: Tsx
+role: item
+symbolType: function
+rule:
+  all:
+    - kind: generator_function_declaration
+    - has:
+        field: name
+        pattern: $NAME
+    - inside:
+        kind: export_statement
+        stopBy: neighbor
+name: $NAME
+isExported: true
+---
+id: fix-local-generator-Tsx
+language: Tsx
+role: item
+symbolType: function
+rule:
+  all:
+    - kind: generator_function_declaration
+    - has:
+        field: name
+        pattern: $NAME
+    - not:
+        inside:
+          kind: export_statement
+          stopBy: neighbor
+name: $NAME
+isExported: false
+---
+id: fix-exported-generator-JavaScript
+language: JavaScript
+role: item
+symbolType: function
+rule:
+  all:
+    - kind: generator_function_declaration
+    - has:
+        field: name
+        pattern: $NAME
+    - inside:
+        kind: export_statement
+        stopBy: neighbor
+name: $NAME
+isExported: true
+---
+id: fix-local-generator-JavaScript
+language: JavaScript
+role: item
+symbolType: function
+rule:
+  all:
+    - kind: generator_function_declaration
+    - has:
+        field: name
+        pattern: $NAME
+    - not:
+        inside:
+          kind: export_statement
+          stopBy: neighbor
+name: $NAME
+isExported: false
+---
+id: fix-member-method-definition-TypeScript
+language: TypeScript
+role: member
+parentRuleIds: [fix-exported-abstract-TypeScript, fix-local-abstract-TypeScript]
+symbolType: method
+rule:
+  all:
+    - kind: method_definition
+    - has:
+        field: name
+        pattern: $NAME
+    - inside:
+        kind: class_body
+        inside:
+          kind: abstract_class_declaration
+name: $NAME
+---
+id: fix-member-abstract-method-signature-TypeScript
+language: TypeScript
+role: member
+parentRuleIds: [fix-exported-abstract-TypeScript, fix-local-abstract-TypeScript]
+symbolType: method
+rule:
+  all:
+    - kind: abstract_method_signature
+    - has:
+        field: name
+        pattern: $NAME
+    - inside:
+        kind: class_body
+        inside:
+          kind: abstract_class_declaration
+name: $NAME
+---
+id: fix-member-public-field-definition-TypeScript
+language: TypeScript
+role: member
+parentRuleIds: [fix-exported-abstract-TypeScript, fix-local-abstract-TypeScript]
+symbolType: field
+rule:
+  all:
+    - kind: public_field_definition
+    - has:
+        field: name
+        pattern: $NAME
+    - inside:
+        kind: class_body
+        inside:
+          kind: abstract_class_declaration
+name: $NAME
+---
+id: fix-member-method-definition-Tsx
+language: Tsx
+role: member
+parentRuleIds: [fix-exported-abstract-Tsx, fix-local-abstract-Tsx]
+symbolType: method
+rule:
+  all:
+    - kind: method_definition
+    - has:
+        field: name
+        pattern: $NAME
+    - inside:
+        kind: class_body
+        inside:
+          kind: abstract_class_declaration
+name: $NAME
+---
+id: fix-member-abstract-method-signature-Tsx
+language: Tsx
+role: member
+parentRuleIds: [fix-exported-abstract-Tsx, fix-local-abstract-Tsx]
+symbolType: method
+rule:
+  all:
+    - kind: abstract_method_signature
+    - has:
+        field: name
+        pattern: $NAME
+    - inside:
+        kind: class_body
+        inside:
+          kind: abstract_class_declaration
+name: $NAME
+---
+id: fix-member-public-field-definition-Tsx
+language: Tsx
+role: member
+parentRuleIds: [fix-exported-abstract-Tsx, fix-local-abstract-Tsx]
+symbolType: field
+rule:
+  all:
+    - kind: public_field_definition
+    - has:
+        field: name
+        pattern: $NAME
+    - inside:
+        kind: class_body
+        inside:
+          kind: abstract_class_declaration
+name: $NAME

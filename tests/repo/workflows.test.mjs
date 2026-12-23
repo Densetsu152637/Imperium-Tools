@@ -23,7 +23,8 @@ test('every action is pinned to a full commit SHA', () => {
   for (const workflow of [ci, release]) {
     const uses = [...workflow.matchAll(/\buses:\s*(\S+)/g)].map((match) => match[1]);
     assert.ok(uses.length > 0);
-    for (const action of uses) assert.match(action, /^actions\/[\w-]+@[0-9a-f]{40}$/);
+    // One action from outside actions/: setup-uv, for the python job, at this commit only.
+    for (const action of uses) assert.match(action, /^(actions\/[\w-]+@[0-9a-f]{40}|astral-sh\/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951)$/);
   }
 });
 
@@ -76,6 +77,9 @@ test('each job runs its check', () => {
   ]) {
     assert.ok(lines(release).includes(command), command);
   }
+  assert.deepEqual(lines(jobBlock('node')), ['node .github/fetch-ast-grep.mjs', 'node --test "tests/**/*.test.mjs"']);
+  assert.match(jobBlock('node'), /\n          IMPERIUM_REQUIRE_AST_GREP: '1'\n/);
+  assert.doesNotMatch(jobBlock('node'), /continue-on-error|\n {8}if:/);
 });
 
 test('the tests run on the systems the scope decides', () => {

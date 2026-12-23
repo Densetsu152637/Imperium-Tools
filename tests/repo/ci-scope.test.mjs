@@ -62,3 +62,9 @@ test('the command line writes the outputs of both lanes and fails the gate close
   for (const NEEDS of ['', 'not json', '{}', 'null']) assert.equal(run('gate', { NEEDS }).status, 1, NEEDS);
   for (const command of ['nope', 'constructor']) assert.equal(run(command, {}).status, 2, command);
 });
+
+test('the gate fails when the python job is missing or skipped', () => {
+  const others = Object.fromEntries(Object.entries(green).filter(([name]) => name !== 'python'));
+  assert.deepEqual(checkGate({ needs: needsOf(others) }), { ok: false, error: ['python: missing'] });
+  assert.ok(!checkGate({ needs: needsOf({ ...others, python: 'skipped' }) }).ok);
+});

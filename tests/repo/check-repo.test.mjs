@@ -1,5 +1,6 @@
 // The repository checks. Each test breaks a valid temporary repository in one way and expects that rule's message.
 // Strings that the private-data rule rejects are built from pieces, so that this file passes the rule itself.
+import '../quiet-git.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -379,6 +380,36 @@ test('release notes are the version block and nothing after it', () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('one agent-started skill and one hook file, both in the calculator plugin; every other one is refused', () => {
+  const cas = 'plugins/imperium-cas';
+  const skill = `${cas}/skills/cas/SKILL.md`;
+  const hooks = `${cas}/hooks/hooks.json`;
+  const listed = validFiles();
+  listed[CLAUDE_MARKET].plugins.push({ name: 'imperium-cas', source: `./${cas}` });
+  listed[CODEX_MARKET].plugins.push({ name: 'imperium-cas', source: { source: 'local', path: `./${cas}` }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } });
+  const base = {
+    [CLAUDE_MARKET]: listed[CLAUDE_MARKET],
+    [CODEX_MARKET]: listed[CODEX_MARKET],
+    [`${cas}/.claude-plugin/plugin.json`]: { name: 'imperium-cas', version: '1.2.3' },
+    [`${cas}/.codex-plugin/plugin.json`]: { name: 'imperium-cas', version: '1.2.3', skills: './skills/' },
+    [`${cas}/LICENSE`]: 'A made-up licence.\n',
+    [skill]: '---\nname: cas\n---\nText.\n',
+    [`${cas}/skills/cas/agents/openai.yaml`]: 'policy:\n  allow_implicit_invocation: true\n',
+    [hooks]: { hooks: { PreToolUse: [] } },
+  };
+  assert.equal(check(base).ok, true, JSON.stringify(check(base).error));
+  const refused = (change) => {
+    const result = check({ ...base, ...change });
+    assert.ok(!result.ok, JSON.stringify(Object.keys(change)));
+    return result.error.join('\n');
+  };
+  assert.match(refused({ [`${cas}/skills/other/SKILL.md`]: '---\nname: other\n---\n' }), /skills run only when called/);
+  assert.match(refused({ [SKILL]: '---\nname: hello\n---\n' }), /skills run only when called/);
+  assert.match(refused({ [`${PLUGIN}/hooks/hooks.json`]: { hooks: { PreToolUse: [] } } }), /nothing automatic/);
+  assert.match(refused({ [`${cas}/hooks/more.json`]: { hooks: { PreToolUse: [] } } }), /nothing automatic/);
+  assert.match(refused({ [hooks]: { hooks: { PreToolUse: [], SessionStart: [] } } }), /only PreToolUse/);
 });
 
 test('the command line: clean is 0, wrong usage is 2, problems are 1', () => {

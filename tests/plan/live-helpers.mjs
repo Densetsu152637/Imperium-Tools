@@ -1,4 +1,5 @@
 // A plan repository, a code repository with worktrees, and real processes started in them (not a test file).
+import '../quiet-git.mjs';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';

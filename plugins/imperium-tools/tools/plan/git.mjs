@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { programPath } from '../lib/helpers.mjs';
 import { attempt, err, ok } from './result.mjs';
 import { clean } from './text.mjs';
 
@@ -19,7 +20,7 @@ export const gitEnv = (from = process.env) => Object.fromEntries(Object.entries(
  */
 export function gitWith(cwd, { input = '', indexFile, timeout = 60000, isBytes = false, noLazyFetch = false }, ...args) {
   try {
-    return ok(execFileSync('git', ['-C', cwd, ...args], {
+    return ok(execFileSync(programPath('git'), ['-C', cwd, ...args], {
       env: { ...gitEnv(), GIT_TERMINAL_PROMPT: '0', ...(noLazyFetch ? { GIT_NO_LAZY_FETCH: '1' } : {}), ...(indexFile ? { GIT_INDEX_FILE: indexFile } : {}) },
       input: Buffer.from(input), encoding: isBytes ? 'buffer' : 'utf8', windowsHide: true, timeout, maxBuffer: 1 << 28, stdio: ['pipe', 'pipe', 'pipe'],
     }));

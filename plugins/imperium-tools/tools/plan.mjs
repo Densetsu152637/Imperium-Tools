@@ -9,13 +9,14 @@
 //   repair [--keep-current --note <why>]      look at, or give up, a change that was interrupted
 //   init --title <t>                          start a plan in <dir>
 //   add <ID> --title <t> [--group g --kind k --size s --status s --repo r --path p --depends A,B --accept text
-//                         --security --reason r --notes n]    (--repo, --path and --accept repeat)
+//                         --security --reason r --notes n --requested YYYY-MM-DD]    (--repo, --path and --accept repeat)
 //   set <ID> <field> <value>... [--pr o/r#N --issue o/r#N --accept text --check n --uncheck n --note text --force]
 //   dep add|rm <ID> <DEP>...
 //   merge <A> <B>... --as <A>                 union the nodes into one (pending nodes only; refuses cycles and security mixes)
 //   split <ID> --part <NEW>=<n,n> [--part-title <NEW>=<title>]... --if-node <rev>
 //   move-to-issue <ID> <owner/repo#N>         the node becomes an issue; dependents get a note
-//   sync [--repo r] [--apply] [--overlaps] [--max-seconds n]   compare the plan with GitHub; writes only with --apply
+//   sync [--repo r] [--apply] [--overlaps] [--releases] [--max-seconds n]   compare the plan with GitHub; writes only with --apply
+//   status                                    per group: left, merged, released in which version, waiting on the owner
 //   sync --accept-history <owner/repo> <branch>          accept a gap in the history of a base
 //   complete <ID> --prs <ref,...> | --revert-cleared <ref or sha> --note <why>   confirm the node's pull requests
 //   accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes|no [--reason <why>]   judge the merged work
@@ -63,9 +64,10 @@ import { notAllowed, readRole, rightOf } from './plan/rights.mjs';
 import { isEcosystemRoadmap, parseEcosystemRoadmap } from './plan/roadmap-import.mjs';
 import { graphRevision, needsNode, parseGuards } from './plan/revision.mjs';
 import { SCHEMA_VERSION } from './plan/schema.mjs';
+import { formatStatus, planStatus } from './plan/status.mjs';
 import { checkGuards, editing, editingNode, loadSnapshot, reading, readingLocked, readOneNode, saveAndReport } from './plan/snapshot.mjs';
 import { cloneState, commitChanges, planPaths, planRevision, readPlanDir, sortKeys, stringify, withLock } from './plan/store.mjs';
-import { acceptCommand, completeCommand, readyWithFacts, syncCommand } from './plan/sync.mjs';
+import { acceptCommand, completeCommand, known, readyWithFacts, syncCommand } from './plan/sync.mjs';
 import { forgetTransaction, hasTransaction, inspectTransaction, sweepTemps } from './plan/transaction.mjs';
 import { buildModel } from './plan/view/model.mjs';
 import { viewPage } from './plan/view/page.mjs';
@@ -73,8 +75,8 @@ import { checkTarget } from './plan/view/target.mjs';
 import { adoptCommand, unpublished, verifyHistory } from './plan/verify.mjs';
 import { VERSION } from './plan/version.mjs';
 
-const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|sync|complete|accept|update|claim|live|publish|history|gate|repo|external|revision|show|list|ready|oversplit|check|repair|render|view|import-md --plan <dir or @name> [--json] [--if-node <revision>] [--if-graph <revision>] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
-const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps', 'keep-current', 'branch-copy', 'all', 'no-push', 'allow-public', 'dry-run', 'verify']);
+const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|sync|status|complete|accept|update|claim|live|publish|history|gate|repo|external|revision|show|list|ready|oversplit|check|repair|render|view|import-md --plan <dir or @name> [--json] [--if-node <revision>] [--if-graph <revision>] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
+const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps', 'keep-current', 'branch-copy', 'all', 'no-push', 'allow-public', 'dry-run', 'verify', 'releases']);
 /**
  * Flags that take a value, each with what the value names. 'number' marks a flag that names a node's items by their
  * position. Positions move when a node is split, merged or edited, so `run` refuses such a flag without --if-node, whatever
@@ -83,7 +85,7 @@ const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'forc
 export const VALUE_FLAGS = Object.freeze({
   'if-revision': 'plain', 'if-node': 'plain', 'if-graph': 'plain', plan: 'plain', title: 'plain', group: 'plain',
   kind: 'plain', size: 'plain', status: 'plain', repo: 'plain', path: 'plain', depends: 'plain', accept: 'plain',
-  notes: 'plain', note: 'plain', reason: 'plain', pr: 'plain', issue: 'plain', as: 'plain', 'part-title': 'plain',
+  notes: 'plain', requested: 'plain', note: 'plain', reason: 'plain', pr: 'plain', issue: 'plain', as: 'plain', 'part-title': 'plain',
   out: 'plain', node: 'plain', 'source-ref': 'plain', 'alias-map': 'plain', 'made-at': 'plain', 'made-from': 'plain',
   'accept-history': 'plain', prs: 'plain', 'revert-cleared': 'plain', 'title-covered': 'plain',
   'max-seconds': 'plain', worktree: 'plain', branch: 'plain', holder: 'plain', token: 'plain', held: 'plain',
@@ -93,7 +95,7 @@ export const VALUE_FLAGS = Object.freeze({
 
 /** Flags that only some commands know; anywhere else they are a usage error, so a slip is not silently ignored. */
 const FLAG_COMMANDS = {
-  holds: ['list', 'ready'], force: ['view', 'set', 'claim'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync'], overlaps: ['sync'], 'max-seconds': ['sync'], 'keep-current': ['repair'],
+  holds: ['list', 'ready'], force: ['view', 'set', 'claim'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync'], overlaps: ['sync'], 'max-seconds': ['sync'], releases: ['sync'], requested: ['add'], 'keep-current': ['repair'],
   worktree: ['claim'], branch: ['claim', 'external'], holder: ['claim'], token: ['claim'], held: ['claim'], free: ['claim'], all: ['claim'],
   name: ['live'], dir: ['live'], base: ['live'], actor: ['history'], since: ['history'], evidence: ['update'],
   take: ['publish'], discard: ['publish'], 'no-push': ['publish'], 'allow-public': ['publish'], digest: ['publish'], from: ['live'], 'dry-run': ['live'], verify: ['history'], 'accept-history': ['sync'],
@@ -221,7 +223,7 @@ const COMMANDS = {
   },
   add: (ctx, [, id], f) => editing(ctx, (s) => addNode(s, {
     id, title: one(f, 'title'), group: one(f, 'group'), kind: one(f, 'kind'), size: one(f, 'size'), status: one(f, 'status'),
-    security: f.security === true, reason: one(f, 'reason'), repos: csv(f, 'repo'), paths: f.path ?? [], depends: csv(f, 'depends'), accept: f.accept ?? [], notes: one(f, 'notes') ?? '',
+    security: f.security === true, reason: one(f, 'reason'), repos: csv(f, 'repo'), paths: f.path ?? [], depends: csv(f, 'depends'), accept: f.accept ?? [], notes: one(f, 'notes') ?? '', requested: one(f, 'requested'),
   })),
   set(ctx, [, id, ...rest], f) {
     if (rest.length % 2) return usageErr('set takes <ID> then pairs of <field> <value>');
@@ -326,6 +328,17 @@ const COMMANDS = {
     if (!ready.ok) return ready;
     const { rows, lines } = selectRows(state, ready.value.rows, f);
     return ok({ text: rows.length ? pad(lines) : 'nothing is ready', data: rows.map((n) => n.id), notes: [...repoNotes(state, f), ...ready.value.notes] });
+  }),
+  status: (ctx) => reading(ctx, (state) => {
+    const found = known(ctx, state);
+    if (!found.ok) return found;
+    const data = planStatus(state, found.value.facts);
+    const { repos } = found.value;
+    const notes = [...repos.found].map(([key, name]) => {
+      const at = found.value.facts.repos[key]?.fetchedAt;
+      return at ? `${name} as GitHub showed it at ${at}` : `nothing is known about ${name}; run sync --releases`;
+    });
+    return ok({ text: formatStatus(data, pad), data, notes });
   }),
   repo(ctx, [, action, ...names]) {
     if (action === 'show') return reading(ctx, (state) => {

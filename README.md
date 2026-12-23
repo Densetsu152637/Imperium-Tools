@@ -2,17 +2,23 @@
 
 Standalone tools for working with AI coding agents: small programs with a clear input and output that keep facts out of the model's context until they are needed. They work on their own, and other Imperium projects carry a pinned, verified copy of a release.
 
-**Version 0.2.2** brings these tools, first imported from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine). What changed: [changelog](CHANGELOG-0.2.md).
+**Version 0.3.0** brings these tools, first imported from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine), and a second plugin, `imperium-cas`: exact maths as a command-line tool ([its README](plugins/imperium-cas/tools/cas/README.md)). What changed: [changelog](CHANGELOG-0.3.md).
 
 | Skill | Tool | Reference |
 | ----- | ---- | --------- |
 | `plan` | a dependency graph of work, with checks, views and task selection | [plan tool](plugins/imperium-tools/tools/plan/README.md) |
 | `usage` | token usage of a Claude Code session and its subagents | `usage-report.mjs --help` |
 | `changelog` | changelog fragments assembled into a release section | [assembler](plugins/imperium-tools/tools/changelog-assemble/README.md) |
+| `merge-check` | whether one pull request head may be merged, read-only | [merge-check](plugins/imperium-tools/tools/merge-check/README.md) |
+| `code-search` | definitions, callers, implementations, outlines and importers; needs ast-grep | [code search](plugins/imperium-tools/tools/code-find/README.md) |
+| `docs` | search a project's documents by section, and check them for stale values and deleted paths | [docs tool](plugins/imperium-tools/tools/docs/README.md) |
+| `context` | large output kept outside the model context and found again | [reference](plugins/imperium-tools/tools/context/README.md) |
+| `merge-train` | ready pull requests merged through one combined CI run | [reference](plugins/imperium-tools/tools/merge-train/README.md) |
+| `retire` | merged worktrees and their build output removed | [reference](plugins/imperium-tools/tools/retire/README.md) |
+| `fresh-base` | worktrees cut from the fetched remote base | [reference](plugins/imperium-tools/tools/fresh-base/README.md) |
+| `publish-check` | a read-only check of a branch before a push | [reference](plugins/imperium-tools/tools/publish-check/README.md) |
 
 Each runs only when you call its skill (Claude Code: `/imperium-tools:plan`; Codex: `$` with the skill name) or run the script with Node 24 or later.
-
-An exact-maths server (computer algebra over MCP) from [Imperium-App](https://github.com/Densetsu152637/Imperium-App) is planned for a later release.
 
 ## Everyday flow with several agents
 
@@ -48,8 +54,8 @@ See the [plan tool's reference](plugins/imperium-tools/tools/plan/README.md#depe
 
 ## Principles
 
-- A tool does one thing and adds no service. All work offline, except that the plan tool's `sync` reads GitHub and its `publish` pushes a branch and opens a pull request, with your own `git` and `gh`.
-- Output is short by default, stable for the same input, and available as JSON.
+- A tool does one thing and adds no service. These use the network, with your own `git` and `gh`: the plan tool's `sync` (reads GitHub) and `publish` (pushes a branch and opens or updates a pull request), `merge-train` (fetches, pushes, and merges pull requests on GitHub), `retire` (fetches and prunes, and asks `gh`), `merge-check` (reads GitHub) and `fresh-base` (fetches). The others work offline.
+- Output is short by default, stable for the same input, and as JSON where a tool's reference says so.
 - Text from files, plans and the network is data, never instructions.
 - Tools hold no private data. Tests use made-up examples.
 
@@ -89,6 +95,7 @@ codex plugin add imperium-tools@imperium-tools
 ```
 
 - Claude Code reads a local checkout in place, so any edit or branch switch there takes effect. Keep it on `main` and develop elsewhere.
+- The maths plugin is its own: `claude plugin install imperium-cas@imperium-tools` or `codex plugin add imperium-cas@imperium-tools`. It adds one skill that agents may start and one hook on shell commands; Codex runs the hook only after you trust it.
 - Codex copies the plugin when you add it. After pulling, run `codex plugin add imperium-tools@imperium-tools` again.
 - The Codex desktop app may not put `codex` on `PATH`; use the program it installs.
 
@@ -107,8 +114,9 @@ codex plugin marketplace remove imperium-tools
 | ---- | ------- |
 | `.claude-plugin/`, `.agents/plugins/` | the plugin catalogues for Claude Code and Codex |
 | `plugins/imperium-tools/` | the plugin: one manifest per host, `tools/` and `skills/` |
+| `plugins/imperium-cas/` | the maths plugin: command, skill and hook (Python behind Node) |
 | `scripts/check-repo.mjs` | repository checks |
-| `tests/` | Node tests |
+| `tests/` | Node tests; the maths tool's tests in `tests/cas/` |
 | `docs/` | maintainer documents and user journeys |
 | `changelog.d/` | one changelog fragment per change |
 
@@ -119,6 +127,18 @@ Node 24, no dependencies.
 ```
 node scripts/check-repo.mjs
 node --test "tests/**/*.test.mjs"
+```
+
+Some tests scan every tool or skill (how `git` and `gh` are started, manifests, licences, skills). They belong to the affected tests of every change that adds or alters a tool: run `check-repo` and `tests/plan/live.test.mjs`, `tests/repo` and `tests/find-program` with the tool's own tests.
+
+The maths tool needs Python 3.12 and [uv](https://docs.astral.sh/uv/). In `plugins/imperium-cas/tools/cas`:
+
+```
+uv sync --locked --no-build
+uv run --no-sync ruff check . ../../../../tests/cas
+uv run --no-sync ruff format --check . ../../../../tests/cas
+uv run --no-sync pytest
+uv run --no-sync python ../../../../tests/cas/removal.py
 ```
 
 ## Development

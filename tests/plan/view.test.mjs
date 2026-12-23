@@ -1,4 +1,5 @@
 // Tests for the page that `plan.mjs view` writes (`node --test tests/plan`). All plans are made up.
+import '../quiet-git.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';

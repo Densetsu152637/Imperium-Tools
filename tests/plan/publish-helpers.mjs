@@ -1,4 +1,5 @@
 // A live plan with a remote repository and an invented GitHub that other processes can share (not a test file).
+import '../quiet-git.mjs';
 import assert from 'node:assert/strict';
 import childProcess, { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -21,7 +22,7 @@ function blobId(file) {
 }
 let gitStarts = 0;
 const { execFileSync } = childProcess;
-childProcess.execFileSync = (file, ...rest) => { if (file === 'git') gitStarts += 1; return execFileSync(file, ...rest); };
+childProcess.execFileSync = (file, ...rest) => { if (/(^|[\\/])git(\.exe)?$/i.test(file)) gitStarts += 1; return execFileSync(file, ...rest); };
 syncBuiltinESMExports();
 /** How many Git processes this process has started, those of the tool included. */
 export const gitCount = () => gitStarts;

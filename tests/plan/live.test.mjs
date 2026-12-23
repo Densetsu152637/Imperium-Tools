@@ -1,4 +1,5 @@
 // One live plan for all worktrees and hosts, and who may do what there. Numbers in the names are the acceptance checks.
+import '../quiet-git.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -92,9 +93,13 @@ test('variables with which Git points a hook at its repository never reach a git
   assert.deepEqual(gitEnv(kept), kept);
   // Every place that starts one of them uses that environment.
   const calls = fs.readdirSync(TOOLS, { recursive: true }).filter((f) => f.endsWith('.mjs')).map((f) => fs.readFileSync(path.join(TOOLS, f), 'utf8')).filter((s) => s.includes('node:child_process'))
-    .flatMap((s) => s.split(/(?:execFileSync|spawnSync|execFile|spawn)\((?=')/).slice(1));
-  assert.ok(calls.length >= 3);
-  for (const call of calls) assert.match(call.slice(0, 400), /^'(git|gh)', (args|\['-C', cwd, \.\.\.args\]), \{[^;]*\bgitEnv\(\)/);
+    .flatMap((s) => {
+      // By absolute path only: none is started by its bare name.
+      assert.doesNotMatch(s, /(?:execFileSync|spawnSync|execFile|spawn)\(['"](git|gh)['"]/);
+      return s.split(/(?:execFileSync|spawnSync|execFile|spawn)\((?=programPath\('|found\.value)/).slice(1);
+    });
+  assert.ok(calls.length >= 4);
+  for (const call of calls) assert.match(call.slice(0, 400), /^(programPath\('(git|gh)'\)|found\.value), (args|\['-C', (cwd|root), \.\.\.args\]|\['-c', 'core\.quotepath=off', \.\.\.args\]), \{[^;]*\bgitEnv\(\)/);
 });
 
 test('run from a hook of another repository, every command works on the plan it names and leaves that repository alone', (t) => {
@@ -479,7 +484,7 @@ test('a flag that takes a value declares whether it names items by number, and a
   // A new flag has to be put into one of these two groups here as well, on purpose.
   const numbered = ['check', 'evidence', 'met', 'part', 'uncheck', 'unmet'];
   const plain = ['accept', 'accept-history', 'actor', 'alias-map', 'as', 'base', 'blocked', 'branch', 'depends', 'digest', 'dir', 'discard', 'free', 'from', 'group', 'held', 'holder', 'if-graph', 'if-node', 'if-revision', 'issue', 'kind', 'made-at', 'made-from', 'max-seconds', 'name',
-    'node', 'note', 'notes', 'out', 'part-title', 'path', 'plan', 'pr', 'prs', 'reason', 'repo', 'revert-cleared', 'since', 'size', 'source-ref', 'status', 'take', 'title', 'title-covered', 'token', 'worktree'].filter((f) => f !== 'blocked');
+    'node', 'note', 'notes', 'out', 'part-title', 'path', 'plan', 'pr', 'prs', 'reason', 'repo', 'requested', 'revert-cleared', 'since', 'size', 'source-ref', 'status', 'take', 'title', 'title-covered', 'token', 'worktree'].filter((f) => f !== 'blocked');
   assert.deepEqual(Object.keys(VALUE_FLAGS).sort(), [...numbered, ...plain].sort());
   for (const [flag, kind] of Object.entries(VALUE_FLAGS)) assert.equal(kind, numbered.includes(flag) ? 'number' : 'plain', flag);
 });
