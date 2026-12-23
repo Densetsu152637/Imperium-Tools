@@ -23,6 +23,28 @@ const MAX_TOTAL = 16 * 1024 * 1024;
 const OLD_MS = 24 * 60 * 60 * 1000;
 const SHA_RE = /^[0-9a-f]{40,64}$/;
 
+/** Git in the checkout of another repository: a partial clone must not fetch what it lacks. */
+const readWith = (checkout, options, ...args) => gitWith(checkout, { ...options, noLazyFetch: true }, ...args);
+function readGit(checkout, ...args) {
+  const r = readWith(checkout, {}, ...args);
+  return r.ok ? ok(r.value.replace(/\r?\n$/, '')) : r;
+}
+const sameDecl = (a, b) => ['repo', 'path', 'branch'].every((k) => a?.[k] === b[k]);
+
+/** Whether a checkout comes from the declared repository: an error when GitHub says otherwise, `unchecked` when nothing does. */
+function originOf(checkout, decl) {
+  const url = readGit(checkout, 'config', '--get', 'remote.origin.url');
+  const home = url.ok ? normalUrl(url.value) : '';
+  if (!home.startsWith('github.com/')) return ok({ unchecked: `the origin of ${checkout} is not on GitHub, so it is not checked to be ${decl.repo}` });
+  return home === `github.com/${decl.repo.toLowerCase()}` ? ok({}) : err(`${checkout} comes from ${home}, not from ${decl.repo}`);
+}
+
+/** How old the facts are: a linked checkout is as new as its commit, not as the moment it was read. */
+const factsText = (source, now) => [
+  ...(source.fromLink ? [`commit of ${source.committedAt.slice(0, 10)}`] : []),
+  ...(source.live ? [] : [`read ${age(source.readAt, now)}`]),
+].join(', ');
+
 /** Local IDs, aliases, moved IDs and dependencies of a plan. */
 const namesIn = ({ plan, nodes }) => [...nodes.values()].flatMap((n) => [n.id, ...n.aliases, ...n.depends])
   .concat(plan.moves.flatMap((m) => [m.id, ...(m.aliases ?? [])]));
@@ -82,11 +104,11 @@ function parsePlan(planText, files, at) {
 /** The plan at the counted branch of a linked checkout: the remote-tracking branch, else the local one. */
 function fromCheckout(checkout, decl, now) {
   const refs = [`refs/remotes/origin/${decl.branch}`, `refs/heads/${decl.branch}`];
-  const found = refs.map((ref) => git(checkout, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`)).find((r) => r.ok && SHA_RE.test(r.value));
+  const found = refs.map((ref) => readGit(checkout, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`)).find((r) => r.ok && SHA_RE.test(r.value));
   if (!found) return err(`the linked checkout has no branch ${decl.branch}`);
   const commit = found.value;
   const folder = decl.path === '.' ? '' : `${decl.path}/`;
-  const list = git(checkout, 'ls-tree', '-r', '-l', '-z', '--full-tree', commit, '--', `${folder}plan.json`, `${folder}nodes`);
+  const list = readGit(checkout, 'ls-tree', '-r', '-l', '-z', '--full-tree', commit, '--', `${folder}plan.json`, `${folder}nodes`);
   if (!list.ok) return err(`git cannot list the plan: ${list.error}`);
   const entries = list.value.split('\0').flatMap((line) => {
     const m = /^100(?:644|755) blob ([0-9a-f]+) +(\d+)\t(.*)$/s.exec(line);
@@ -97,7 +119,7 @@ function fromCheckout(checkout, decl, now) {
   if (!planEntry) return err(`${decl.branch} has no plan.json in ${decl.path}`);
   const wanted = [planEntry, ...nodeEntries];
   if (nodeEntries.length > MAX_NODES || planEntry.size > MAX_PLAN_FILE || nodeEntries.some((e) => e.size > MAX_FILE) || wanted.reduce((t, e) => t + e.size, 0) > MAX_TOTAL) return err('the plan is larger than this tool reads');
-  const blobs = gitWith(checkout, { input: wanted.map((e) => `${e.sha}\n`).join(''), isBytes: true }, 'cat-file', '--batch');
+  const blobs = readWith(checkout, { input: wanted.map((e) => `${e.sha}\n`).join(''), isBytes: true }, 'cat-file', '--batch');
   if (!blobs.ok) return err(`git cannot read the plan: ${blobs.error}`);
   const texts = [];
   let at = 0;
@@ -107,8 +129,8 @@ function fromCheckout(checkout, decl, now) {
     texts.push(blobs.value.toString('utf8', head, head + e.size));
     at = head + e.size + 1;
   }
-  const dated = git(checkout, 'show', '-s', '--format=%cI', commit);
-  return parsePlan(texts[0], texts.slice(1), { commit, committedAt: dated.ok ? dated.value : '', readAt: now.toISOString() });
+  const dated = readGit(checkout, 'show', '-s', '--format=%cI', commit);
+  return parsePlan(texts[0], texts.slice(1), { commit, committedAt: dated.ok ? dated.value : '', readAt: now.toISOString(), fromLink: true });
 }
 
 const QUERY = `query($owner:String!,$name:String!,$plan:String!,$nodes:String!){repository(owner:$owner,name:$name){
@@ -143,12 +165,19 @@ function fromGitHub(run, decl, now) {
 function sourceOf(ctx, store, name) {
   const decl = ctx.plan.externalPlans[name];
   const stored = store.facts[name];
-  const kept = stored && ['repo', 'path', 'branch'].every((k) => stored.decl?.[k] === decl[k]) && Array.isArray(stored.nodes) ? stored : null;
   const link = store.links[name];
-  const live = link ? fromCheckout(link, decl, ctx.now) : null;
-  if (live?.ok) return ok(live.value);
+  const linked = link && sameDecl(link.decl, decl) ? link.path : null;
+  const kept = stored && sameDecl(stored.decl, decl) && Array.isArray(stored.nodes) ? stored : null;
+  let live = null;
+  if (linked) {
+    const origin = originOf(linked, decl);
+    live = origin.ok ? fromCheckout(linked, decl, ctx.now) : origin;
+    if (live.ok) return ok({ ...live.value, live: true, unchecked: origin.value.unchecked });
+  }
   if (kept) return ok({ ...kept, note: live ? `plan ${name}: ${live.error}; stored facts are used` : '' });
-  return err(live ? live.error : `no facts yet; run external link ${name} <checkout> or external refresh ${name}`);
+  if (live) return err(live.error);
+  if (link || stored) return err(`the link or stored facts of ${name} were made for another declaration; run external link ${name} <checkout> or external refresh ${name}`);
+  return err(`no facts yet; run external link ${name} <checkout> or external refresh ${name}`);
 }
 
 /** "facts of engine read 3 days ago" for stored facts older than a day. */
@@ -171,13 +200,13 @@ export function resolveExternal(ctx, plan, nodes) {
     if (!out.sources.has(name)) {
       const source = store.ok ? sourceOf({ ...ctx, plan }, store.value, name) : store;
       out.sources.set(name, source);
-      if (source.ok) out.notes.push(...[source.value.note, oldNote(name, source.value, ctx.now)].filter(Boolean));
+      if (source.ok) out.notes.push(...[source.value.note, source.value.unchecked && `plan ${name}: ${source.value.unchecked}`, oldNote(name, source.value, ctx.now)].filter(Boolean));
     }
     const source = out.sources.get(name);
     const seen = { ref, plan: name, id, title: '', status: 'unknown', facts: '', renamed: '' };
     out.info.set(ref, seen);
     if (!source.ok) { out.why.set(ref, source.error); continue; }
-    seen.facts = `read ${age(source.value.readAt, ctx.now)}`;
+    seen.facts = factsText(source.value, ctx.now);
     const node = source.value.nodes.find((n) => n.id === id) ?? source.value.nodes.find((n) => n.aliases.includes(id));
     if (!node) {
       const move = source.value.moved.find((m) => m.ids.includes(id));
@@ -289,8 +318,9 @@ function list(ctx, plan) {
   if (!store.ok) return store;
   const rows = Object.entries(plan.externalPlans ?? {}).sort(([a], [b]) => idCompare(a, b)).map(([name, d]) => {
     const source = sourceOf({ ...ctx, plan }, store.value, name);
-    const facts = source.ok ? `${source.value.nodes.length} node(s) at ${source.value.commit.slice(0, 12)}, read ${age(source.value.readAt, ctx.now)}` : source.error;
-    return { name, ...d, link: store.value.links[name] ?? '', facts };
+    const facts = source.ok ? `${source.value.nodes.length} node(s) at ${source.value.commit.slice(0, 12)}, ${factsText(source.value, ctx.now)}` : source.error;
+    const at = store.value.links[name];
+    return { name, ...d, link: at && sameDecl(at.decl, d) ? at.path : '', facts };
   });
   const text = rows.map((r) => `${r.name}  ${r.repo}  ${r.path}  ${r.branch}  ${r.link ? 'linked' : 'not linked'}  ${r.facts}`).join('\n');
   return ok({ text: text || 'no other plans', data: rows });
@@ -303,14 +333,14 @@ function link(ctx, plan, name, checkout) {
   const folder = path.resolve(ctx.cwd, checkout);
   const top = git(folder, 'rev-parse', '--git-dir');
   if (!top.ok) return err(`${folder} is not a Git checkout`);
-  const url = git(folder, 'config', '--get', 'remote.origin.url');
-  const home = url.ok ? normalUrl(url.value) : '';
-  if (home.startsWith('github.com/') && home !== `github.com/${decl.repo.toLowerCase()}`) return err(`${folder} comes from ${home}, not from ${decl.repo}`);
+  const origin = originOf(folder, decl);
+  if (!origin.ok) return origin;
   const store = readStore(ctx);
   if (!store.ok) return store;
-  store.value.links[name] = realPath(folder);
+  const real = realPath(folder);
+  store.value.links[name] = { path: real, decl };
   const saved = writeStore(store.value);
-  return saved.ok ? ok({ text: `linked ${name} to ${store.value.links[name]} (on this machine only)`, data: { name, checkout: store.value.links[name] } }) : saved;
+  return saved.ok ? ok({ text: `linked ${name} to ${real} (on this machine only)`, data: { name, checkout: real }, notes: origin.value.unchecked ? [`warning: ${origin.value.unchecked}`] : [] }) : saved;
 }
 
 function refresh(ctx, plan, only) {
@@ -322,8 +352,12 @@ function refresh(ctx, plan, only) {
   const data = [];
   for (const name of only ? [only] : Object.keys(declared).sort(idCompare)) {
     const decl = declared[name];
-    const link_ = store.value.links[name];
-    const read = link_ ? fromCheckout(link_, decl, ctx.now) : fromGitHub(ctx.github ?? runGh, decl, ctx.now);
+    const at = store.value.links[name];
+    let read;
+    if (at && sameDecl(at.decl, decl)) {
+      const origin = originOf(at.path, decl);
+      read = origin.ok ? fromCheckout(at.path, decl, ctx.now) : origin;
+    } else read = fromGitHub(ctx.github ?? runGh, decl, ctx.now);
     if (read.ok) store.value.facts[name] = { ...read.value, decl };
     lines.push(read.ok ? `${name}: ${read.value.nodes.length} node(s) at ${read.value.commit.slice(0, 12)}` : `${name}: not read: ${read.error}`);
     data.push({ name, ok: read.ok, ...(read.ok ? { nodes: read.value.nodes.length, commit: read.value.commit } : { error: read.error }) });

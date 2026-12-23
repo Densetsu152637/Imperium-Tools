@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { makeTmp, rmTmp, TOOLS } from './helpers.mjs';
 
 const { run } = await import(pathToFileURL(path.join(TOOLS, 'plan.mjs')));
+const { waitsText } = await import(pathToFileURL(path.join(TOOLS, 'plan', 'view', 'client', 'list.mjs')));
 
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
@@ -164,12 +165,12 @@ test('show, list, render and view name the other plan, the title, the status and
   game.ok(...DECLARE);
   game.ok('external', 'link', 'engine', engine.root);
   game.ok('dep', 'add', 'level', 'engine:render');
-  const line = /engine:render "Renderer <b>\|x\|" \(plan engine, pending, facts read just now\)/;
+  const line = /engine:render "Renderer <b>\|x\|" \(plan engine, pending, facts commit of \d{4}-\d{2}-\d{2}\)/;
   assert.match(game.ok('show', 'level').value, line);
   assert.match(game.ok('list').value, line);
   game.ok('render');
   const md = fs.readFileSync(path.join(game.dir, 'render', 'plan.md'), 'utf8');
-  assert.match(md, /\| level \| engine:render \| engine \| Renderer &lt;b&gt;\\\|x\\\| \| pending \| read just now \|/);
+  assert.match(md, /\| level \| engine:render \| engine \| Renderer &lt;b&gt;\\\|x\\\| \| pending \| commit of \d{4}-\d{2}-\d{2} \|/);
   game.ok('view', '--out', path.join(tmp, 'page.html'));
   const page = fs.readFileSync(path.join(tmp, 'page.html'), 'utf8');
   assert.ok(!page.includes('<b>'));
@@ -195,4 +196,50 @@ test('import-md accepts a reference, and merge, split and move-to-issue keep it'
   game.ok('move-to-issue', 'level', 'acme/game#1');
   assert.deepEqual(deps('third'), ['engine:audio', 'engine:render']);
   assert.deepEqual(errors(game).filter((f) => f.level === 'error'), []);
+});
+
+test('a link and stored facts answer only for the declaration they were made with', (t) => {
+  const { game, engine } = fixture(t);
+  game.ok(...DECLARE);
+  game.ok('dep', 'add', 'level', 'engine:audio');
+  game.ok('external', 'link', 'engine', engine.root);
+  assert.equal(game.call(['external', 'refresh']).code, 0);
+  assert.deepEqual(JSON.parse(ready(game).value), ['level']);
+  game.ok('dep', 'rm', 'level', 'engine:audio');
+  game.ok('external', 'remove', 'engine');
+  game.ok('external', 'add', 'engine', '--repo', 'acme/other', '--path', 'docs/plan');
+  game.ok('dep', 'add', 'level', 'engine:audio');
+  const out = ready(game);
+  assert.deepEqual(JSON.parse(out.value), []);
+  assert.match(out.notes.join('\n'), /level waits for engine:audio: .*another declaration/);
+});
+
+test('the origin of a linked checkout is checked on every read; one without a GitHub origin is named as unchecked', (t) => {
+  const { game, engine } = fixture(t);
+  game.ok(...DECLARE);
+  game.ok('dep', 'add', 'level', 'engine:audio');
+  game.ok('external', 'link', 'engine', engine.root);
+  git(engine.root, 'remote', 'set-url', 'origin', 'https://github.com/acme/other.git');
+  const moved = ready(game);
+  assert.deepEqual(JSON.parse(moved.value), []);
+  assert.match(moved.notes.join('\n'), /not from acme\/engine/);
+
+  git(engine.root, 'remote', 'remove', 'origin');
+  assert.match(game.ok('external', 'link', 'engine', engine.root).notes.join('\n'), /not checked/);
+  const unchecked = ready(game);
+  assert.deepEqual(JSON.parse(unchecked.value), ['level']);
+  assert.match(unchecked.notes.join('\n'), /plan engine: .*not checked to be acme\/engine/);
+});
+
+test('view does not call a declared reference "not in this plan"', (t) => {
+  const { tmp, game, engine } = fixture(t);
+  game.ok(...DECLARE);
+  game.ok('external', 'link', 'engine', engine.root);
+  game.ok('dep', 'add', 'level', 'engine:render');
+  game.ok('view', '--out', path.join(tmp, 'page.html'));
+  const data = JSON.parse(/id="plan-data">(.*?)<\/script>/s.exec(fs.readFileSync(path.join(tmp, 'page.html'), 'utf8'))[1]);
+  const level = data.items.find((i) => i.id === 'level');
+  assert.match(level.outside['engine:render'].text, /plan engine, pending, facts commit of \d{4}-\d{2}-\d{2}/);
+  const ctx = { index: { byId: new Map(data.items.map((i) => [i.id, i])) } };
+  assert.equal(waitsText(ctx, level), 'an item in another plan');
 });

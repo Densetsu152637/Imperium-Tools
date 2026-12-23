@@ -29,7 +29,9 @@ function toItem(plan, node, { ready, waits, holds, info }) {
   const missing = node.depends.filter((id) => !holds.has(id) && !info.has(id)).sort(idCompare);
   const others = node.depends.filter((id) => info.has(id)).sort(idCompare).map((id) => describeRef(info.get(id)));
   const otherText = others.length ? `Other plans: ${others.join('; ')}.` : '';
+  const outside = Object.fromEntries(node.depends.filter((id) => info.has(id)).map((id) => [id, { text: describeRef(info.get(id)), done: info.get(id).status === 'done' }]));
   return {
+    ...(others.length ? { outside } : {}),
     id: node.id, title: node.title, state, status: node.status, group: node.group, kind: node.kind, size: node.size,
     repos: nodeRepos(plan, node), holds: holds.get(node.id), waits: own, gates: gatesHolding(plan, node).map((g) => g.id),
     depends: [...node.depends].sort(idCompare), reason: [state === 'waiting' ? waitingReason(plan, node, own, missing, others) : '', otherText].filter(Boolean).join(' '),
