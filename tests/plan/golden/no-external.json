@@ -93,7 +93,7 @@
  [
   "render",
   true,
-  "rendered plan.md, plan.mmd, plan.dot to <tmp>/plan\\render",
+  "rendered plan.md, plan.mmd, plan.dot to <tmp>/plan/render",
   0,
   []
  ],
