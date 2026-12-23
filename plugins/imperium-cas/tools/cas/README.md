@@ -25,6 +25,8 @@ Copied text is normalised (typographic minus, times, superscripts, pi) and shown
 
 A request is at most 1 MiB with 1 to 32 calculations, each in a new worker; the call ends within 100 s. Output is at most 24 KiB; a result that does not fit is left out whole (`cut`). Exit status: 0 all answered, 10 complete with at least one failed, 2 bad command line or request, 3 not set up, 4 a protection is missing and nothing was calculated, anything else a failure.
 
+Times on the hosted runners (median of 10): one direct call 1.6 to 2.1 s (Linux x86-64 2.1, arm64 1.8, Windows 2.0, macOS 1.6), a batch of 10 5.1 to 8.1 s (8.1, 5.1, 6.9, 7.4). Nearly all of it is start-up.
+
 `--outer broker|seatbelt|bwrap` names the confinement the caller says it has built around the command. Without a working broker, `--outer broker` calculates nothing; `seatbelt` and `bwrap` are not checked.
 
 ## Locks
