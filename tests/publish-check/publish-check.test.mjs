@@ -1,5 +1,6 @@
 // The publish check against real git repositories in a temporary folder: clean tree, reviewed head, claimed paths,
 // pointer against result file, PR body fields, and that nothing is pushed.
+import '../quiet-git.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';

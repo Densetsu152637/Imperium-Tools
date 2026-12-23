@@ -1,5 +1,6 @@
 // Fresh-base worktrees against real git repositories in a temporary folder: admission cuts from the fetched remote tip,
 // falls back offline to the remote-tracking base (else the local base) and records why, and the preflight warns (never denies) on a stale base_sha.
+import '../quiet-git.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';

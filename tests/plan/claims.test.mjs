@@ -1,5 +1,6 @@
 // The life of a claim and its store. S2.10 collects the checks that came over from the plan for `next`; their old numbers
 // are in the names.
+import '../quiet-git.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';

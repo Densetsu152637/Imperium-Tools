@@ -1,4 +1,5 @@
 // A made-up project in a temporary folder: a small program for a bakery's order book.
+import '../quiet-git.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

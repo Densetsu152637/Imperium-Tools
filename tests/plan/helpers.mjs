@@ -1,4 +1,5 @@
 // Shared test helpers (not a test file).
+import '../quiet-git.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

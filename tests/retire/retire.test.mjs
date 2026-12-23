@@ -1,6 +1,7 @@
 // The worktree retire step against real git repositories in a temporary folder: eager retirement of merged or pushed
 // worktrees with their build output, and every safety refusal (dirty, unpushed, ignored non-build files, locked,
 // current directory inside, primary checkout).
+import '../quiet-git.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
