@@ -84,6 +84,8 @@ describe('retire', () => {
 
   test('a squash-merged worktree is retired on its merged PR head, with -D', () => {
     const h = worktree('feat-h');
+    // A merged PR's head was pushed to it; without that the claim alone would not force-delete the branch.
+    git(h.wt, 'push', '-q', 'origin', 'feat-h');
     const r = cli(['--path', h.wt, '--merged-head', h.head]);
     assert.equal(r.code, 0, r.out);
     const rec = byName(r.json, 'feat-h');
@@ -183,6 +185,39 @@ describe('retire', () => {
     const { leftBehind } = byName(r.json, 'feat-link');
     if (fs.existsSync(j.wt)) assert.deepEqual(leftBehind?.links, ['node_modules/pkg', 'target/link']);
     else assert.equal(leftBehind, undefined);
+  });
+
+  test('a checkout given through a link is kept', () => {
+    const k = worktree('feat-kept');
+    const link = path.join(root, 'kept-link');
+    fs.symlinkSync(k.wt, link, 'junction');
+    const r = retire(runCommand, { checkout: repo, keep: [link], paths: [k.wt], mergedHeads: new Set([k.head]), useGh: false, cwd: root });
+    assert.equal(r.value.records[0].reason, 'the caller is working in it');
+    assert.ok(fs.existsSync(k.wt));
+  });
+
+  test('a branch is force-deleted only when its commits are on a remote or seen merged', () => {
+    const retireOne = (w, extra) => retire(runCommand, { checkout: repo, paths: [w.wt], mergedHeads: new Set([w.head]), useGh: false, cwd: root, ...extra }).value.records[0];
+    const exists = (name) => git(repo, 'branch', '--list', name) !== '';
+    const claimed = worktree('feat-claimed');
+    assert.equal(retireOne(claimed).branchDeleted, false);
+    assert.ok(exists('feat-claimed'));
+    const sent = worktree('feat-sent');
+    git(sent.wt, 'push', '-q', 'origin', 'feat-sent');
+    assert.equal(retireOne(sent).branchDeleted, true);
+    const seen = worktree('feat-seen');
+    assert.equal(retireOne(seen, { confirmedHeads: new Set([seen.head]) }).branchDeleted, true);
+    // A commit that reaches the branch after the worktree was listed stays.
+    const moved = worktree('feat-moved');
+    const later = git(repo, 'commit-tree', `${moved.head}^{tree}`, '-p', moved.head, '-m', 'later');
+    const racing = (cmd, args, o) => {
+      const out = runCommand(cmd, args, o);
+      if (args[0] === 'worktree' && args[1] === 'remove') git(repo, 'update-ref', 'refs/heads/feat-moved', later);
+      return out;
+    };
+    const m = retire(racing, { checkout: repo, paths: [moved.wt], mergedHeads: new Set([moved.head]), confirmedHeads: new Set([moved.head]), useGh: false, cwd: root }).value.records[0];
+    assert.equal(m.branchDeleted, false, m.branchNote);
+    assert.equal(git(repo, 'rev-parse', 'feat-moved'), later);
   });
 
   test('parsers: worktree list and status classes', () => {

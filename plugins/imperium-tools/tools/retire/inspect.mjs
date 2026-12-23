@@ -78,7 +78,7 @@ export function proveSafe(run, wt, opts) {
   return { ok: false, error: 'head is not merged or pushed' };
 }
 
-function mergedPrHead(run, wt, opts) {
+export function mergedPrHead(run, wt, opts) {
   if (!opts.useGh || !wt.branch) return false;
   const r = run('gh', ['pr', 'list', '--state', 'merged', '--head', wt.branch, '--json', 'headRefOid', '--jq', '.[].headRefOid'], { cwd: opts.repo });
   return r.ok && r.out.split(/\s+/).includes(wt.head);

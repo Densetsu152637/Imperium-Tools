@@ -90,7 +90,7 @@ export function retireMerged(st) {
   if (!o.retire || o.dryRun || heads.length === 0) return;
   try {
     // The checkout the train ran in stays, whatever its head is.
-    const r = retire(tryRun, { checkout: o.checkout, keep: [o.checkout], remote: o.remote, onlyHeads: new Set(heads), mergedHeads: new Set(heads), useGh: false });
+    const r = retire(tryRun, { checkout: o.checkout, keep: [o.checkout], remote: o.remote, onlyHeads: new Set(heads), mergedHeads: new Set(heads), confirmedHeads: new Set(heads), useGh: false });
     summary.retired = r.ok ? r.value : { error: r.error };
   } catch (e) {
     summary.retired = { error: e.message };

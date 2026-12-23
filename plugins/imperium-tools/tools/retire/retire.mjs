@@ -4,7 +4,7 @@
 // and it never forces a removal. git runs from the primary checkout, never from inside the worktree.
 import fs from 'node:fs';
 import path from 'node:path';
-import { classifyStatus, isInside, listWorktrees, proveSafe, samePath, shownMerged } from './inspect.mjs';
+import { classifyStatus, isInside, listWorktrees, mergedPrHead, proveSafe, samePath, shownMerged } from './inspect.mjs';
 
 const BUSY_RE = /permission denied|device or resource busy|being used by another process|resource temporarily unavailable/i;
 
@@ -38,23 +38,44 @@ function linksUnder(root, inside = '') {
   });
 }
 
+/** The path with every junction and symbolic link in it resolved, so two spellings of one folder compare equal. */
+function realPath(p) {
+  try { return fs.realpathSync.native(p); } catch { return path.resolve(p); }
+}
+
 /** Why a worktree may not be retired before looking at its files, or null. */
 function excluded(wt, opts) {
   if (wt.primary) return 'primary checkout';
   if (wt.locked) return 'locked';
   if (!wt.head) return 'no HEAD';
   if (!fs.existsSync(wt.path)) return 'missing directory (prune it with git worktree prune --dry-run first)';
-  if (isInside(opts.cwd, wt.path)) return 'the current directory is inside it; run the retire step from outside the worktree';
-  if (opts.keep?.some((p) => isInside(p, wt.path))) return 'the caller is working in it';
+  if (isInside(realPath(opts.cwd), realPath(wt.path))) return 'the current directory is inside it; run the retire step from outside the worktree';
+  if (opts.keep?.some((p) => isInside(realPath(p), realPath(wt.path)))) return 'the caller is working in it';
   return null;
 }
 
-/** Delete the branch after its worktree is gone: -d, then -D only when the head was proved safe by a merged PR or a push. */
-function deleteBranch(run, wt, repo, proof) {
+/**
+ * Delete the branch after its worktree is gone: -d, then -D only when its commits are shown to be elsewhere: a head
+ * the merge train saw merged, a fetched remote-tracking ref, or a merged PR gh reports. A head the caller only claims
+ * was merged (--merged-head) is not enough, nor is a branch that moved since the worktree was listed.
+ */
+function deleteBranch(run, wt, opts, proof) {
   if (!wt.branch) return { deleted: false, note: 'detached HEAD' };
-  if (run('git', ['branch', '-d', wt.branch], { cwd: repo }).ok) return { deleted: true, note: '-d' };
-  if (/merged PR|pushed/.test(proof) && run('git', ['branch', '-D', wt.branch], { cwd: repo }).ok) return { deleted: true, note: `-D (${proof}; head ${wt.head})` };
-  return { deleted: false, note: 'kept: git branch -d refused' };
+  const cwd = opts.repo;
+  if (run('git', ['branch', '-d', wt.branch], { cwd }).ok) return { deleted: true, note: '-d' };
+  const kept = { deleted: false, note: 'kept: git branch -d refused' };
+  if (!/merged PR|pushed/.test(proof)) return kept;
+  const tip = run('git', ['rev-parse', `refs/heads/${wt.branch}`], { cwd });
+  if (!tip.ok || tip.out.trim() !== wt.head) return { deleted: false, note: 'kept: the branch moved' };
+  const onRemote = () => {
+    const r = opts.remoteFresh ? run('git', ['branch', '-r', '--contains', wt.head], { cwd }) : null;
+    return Boolean(r?.ok && r.out.trim());
+  };
+  if (!opts.confirmedHeads?.has(wt.head) && !onRemote() && !mergedPrHead(run, wt, opts)) {
+    return { deleted: false, note: 'kept: its commits are not shown to be on a remote or merged' };
+  }
+  if (run('git', ['branch', '-D', wt.branch], { cwd }).ok) return { deleted: true, note: `-D (${proof}; head ${wt.head})` };
+  return kept;
 }
 
 /** Judge one worktree; with opts.dryRun false, retire it. Returns its record. */
@@ -79,7 +100,7 @@ export function retireWorktree(run, wt, opts) {
     const hint = BUSY_RE.test(rm.out) ? ' (a process or shell has its directory inside the worktree; close it and run the step from outside)' : '';
     return { ...record, status: 'retained', reason: `git worktree remove refused: ${rm.out.split('\n')[0]}${hint}` };
   }
-  const br = deleteBranch(run, wt, opts.repo, proof.value);
+  const br = deleteBranch(run, wt, opts, proof.value);
   // Git can leave a folder holding links behind and still succeed. It is reported, not deleted: a tool that follows
   // links would delete what they point to.
   const leftBehind = fs.existsSync(wt.path) ? { leftBehind: { path: wt.path, links: linksUnder(wt.path).sort() } } : {};

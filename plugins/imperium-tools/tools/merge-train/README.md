@@ -19,6 +19,6 @@ The listed pull requests are merged, in order, into a `train/` branch cut from t
 - merging when the base moved, or when a merge commit does not sit on the tested base;
 - deleting any branch it did not make itself.
 
-`--dry-run` builds the train locally and pushes and merges nothing. `--retire` removes, after the run, the worktrees of merged heads with the [retire](../retire/README.md) rules; the `--checkout` itself is kept.
+`--dry-run` builds the train locally and pushes and merges nothing. `--retire` removes, after the run, the worktrees of merged heads with the [retire](../retire/README.md) rules; the `--checkout` itself is kept. A worktree is matched by its head, so a clean one freshly cut from a merged head is removed too. A pull request counts as merged only once its merge commit is reported: where `gh pr merge` only queues it, the run stops and nothing of it is retired.
 
 `git` and `gh` are started by absolute path from `PATH`, never from the current folder or the repository.

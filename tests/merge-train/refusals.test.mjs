@@ -177,3 +177,21 @@ test('--retire retires after a run that ends normally, and keeps the checkout it
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a merge that is only queued is not merged, and nothing of it is retired', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'train-queue-')));
+  try {
+    const [main, train, open] = ['main', 'train', 'open'].map((n) => path.join(dir, n));
+    for (const folder of [main, train, open]) fs.mkdirSync(folder);
+    const worktrees = [main, train, open].map((p, i) => `worktree ${p}\nHEAD ${i === 2 ? 'H1' : 'S0'}\n`).join('\n');
+    const w = world({ mergeCommit: null, git: { worktree: worktrees }, extra: ['--retire', '--checkout', train] });
+    const s = await w.go();
+    assert.deepEqual(s.merged, []);
+    assert.deepEqual(s.mergedHeads, {});
+    assert.deepEqual(s.stopped.notMerged, [1]);
+    assert.equal(s.retired, null);
+    assert.equal(w.st.log.some((l) => /^git worktree (remove|list)/.test(l)), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
