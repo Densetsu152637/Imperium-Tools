@@ -1,6 +1,6 @@
 {
   "name": "imperium-tools",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Command-line tools for plans, usage reports and changelogs. No hooks and no background work.",
   "skills": "./skills/"
 }

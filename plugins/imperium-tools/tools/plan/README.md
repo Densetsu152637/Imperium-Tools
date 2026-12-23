@@ -60,6 +60,22 @@ Every command takes `--plan <dir>`. An edit either changes the plan or changes n
 | `view --out <file.html> [--made-at <text> --made-from <revision> --force]` | Write one interactive page for people. See [the page](#the-page). |
 | `import-md <plan.md> [--source-ref <ref> --alias-map <file>]` | Import a staged plan (a node table) or an ecosystem roadmap. Creates the plan if the folder has none. Refuses duplicate IDs, unknown statuses and invalid results before writing plan data. |
 
+## Dependencies on another repository's plan
+
+A node can wait for a node of the plan of another repository, here `engine`:
+
+```sh
+node plan.mjs external add engine --repo acme/engine --path docs/plans/engine --branch main --plan <dir>
+node plan.mjs dep add level-1 engine:renderer --plan <dir>
+node plan.mjs external link engine ../engine --plan <dir>    # on each machine, never committed
+node plan.mjs external refresh engine --plan <dir>           # or without a checkout: stores the facts, through gh
+node plan.mjs ready --plan <dir>
+```
+
+`external add` writes `externalPlans` into `plan.json`; `external list` and `external remove <name>` show and remove them. A linked checkout is read at its remote-tracking branch, else its local one, and is never fetched or written, so fetch it yourself. Without a link, `refresh` asks GitHub and the facts are kept on this machine; facts older than 24 hours are used and their age is said. Reading commands never use the network.
+
+The other node counts exactly as a local one does, under this plan's `policy.json`: a `done` node counts, and merged, confirmed work counts where the policy lists the branches (with `consumes: release` once released), for which `sync` reads that repository too. If the plan cannot be read or has no such node, the node waiting for it is not ready and is named with the reason. Everything read from the other plan is treated as data.
+
 ## Following work on GitHub
 
 GitHub shows what was merged. Only you decide what that means for the plan. So facts from GitHub never set a node to `done`, tick a check or let other work start by themselves.

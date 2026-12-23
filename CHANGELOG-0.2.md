@@ -1,5 +1,12 @@
 # Changelog 0.2
 
+### 0.2.2
+
+#### Added
+
+- **A node can depend on a node of another repository's plan.** `external add` declares that plan by repository, folder and branch, `dep add <ID> <name>:<node ID>` depends on one of its nodes, and `external link` or `external refresh` lets this machine read it. `ready` applies the same rule as for a local dependency and says "unknown", never "ready", when the other plan cannot be read. `check` reports missing nodes, aliases and cycles across plans; `show`, `list`, `render` and `view` name the other node.
+- A plan without other plans behaves as before. A copy of 0.2.1 or earlier cannot read a plan that uses such a dependency, so update every copy first.
+
 ### 0.2.0
 
 Several people and agents can now work from one plan at once. The everyday flow (claim, update, hand in, publish) is in the [README](README.md#everyday-flow-with-several-agents).
