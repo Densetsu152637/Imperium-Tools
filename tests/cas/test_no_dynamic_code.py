@@ -72,6 +72,7 @@ EXCEPTIONS = {
         "open",
     },  # the lock; `os.open` is what the probe must be refused
     "limits_macos.py": {"ctypes"},
+    "cli.py": {"os"},  # reading standard input without a buffer
     "limits_windows.py": {"ctypes"},
     "landlock.py": {"ctypes", "os", "open"},  # `os.open` of the interpreter and the roots
     # Handles to files (`os.fdopen`, `os.O_*`) and the environment value; `subprocess` only
@@ -84,6 +85,7 @@ EXCEPTIONS = {
 # Attributes starting with `_` that a module may use (R2), each a documented need.
 R2_EXCEPTIONS = {
     "worker.py": {"_exit"},  # the audit hook and every exit: no interpreter shutdown runs
+    "lockdown.py": {"_exit"},  # a worker without its front ends at once
     "pool.py": {"__name__"},  # an error is reported by its type's name, never its text
 }
 
@@ -101,7 +103,7 @@ EXTRA_IMPORTS = {
         "time",
         "concurrent.futures",
     },
-    "lockdown.py": {"ctypes", "ctypes.wintypes", "os", "resource", "sys"},
+    "lockdown.py": {"ctypes", "ctypes.wintypes", "os", "resource", "sys", "threading"},
     "limits_macos.py": {"ctypes", "sys"},
     "limits_windows.py": {"ctypes", "ctypes.wintypes", "sys"},
     "limits_posix.py": {"resource", "signal", "sys"},
@@ -116,7 +118,7 @@ EXTRA_IMPORTS = {
     "request.py": {"json"},
     "runner.py": {"os", "sys", "time", "concurrent.futures"},
     "output.py": {"json"},
-    "cli.py": {"sys"},
+    "cli.py": {"os", "sys", "threading"},
     "format.py": {"sympy"},
     "nocodegen.py": {"sympy.polys", "mpmath"},
 }

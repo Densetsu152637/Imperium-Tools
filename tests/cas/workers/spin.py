@@ -7,6 +7,7 @@ stands in for a worker stuck in C code that never runs the handler: only the har
 
 import signal
 import sys
+import threading
 
 from imperium_cas import worker
 
@@ -16,6 +17,8 @@ if sys.argv[1:2] == ["--ignore-xcpu"]:
 
 
 def spin(request: dict) -> dict:
+    if not request["spin"]:
+        threading.Event().wait()  # no CPU: only the front's end can end it
     count = 0
     while True:
         count += 1

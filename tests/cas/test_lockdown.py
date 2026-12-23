@@ -287,10 +287,19 @@ def alive(pid: int) -> bool:
 
 
 def test_a_killed_front_leaves_no_worker():
-    """Linux and Windows within a second; macOS through the CPU limit."""
-    cpu, within = (2, 2 + 2 + 3) if MAC else (60, 1)
+    """A busy worker."""
+    front_killed()
+
+
+def test_a_killed_front_leaves_no_idle_worker():
+    """One that uses no CPU, so that no CPU limit can end it."""
+    front_killed("idle")
+
+
+def front_killed(*kind):
+    cpu, within = 60, 1
     front = subprocess.Popen(  # noqa: S603 - a fixed interpreter and script
-        [BASE_PYTHON, "-B", str(HERE / "orphan.py"), str(cpu)],
+        [BASE_PYTHON, "-B", str(HERE / "orphan.py"), str(cpu), *kind],
         stdout=subprocess.PIPE,
         env=worker_env(),
     )
@@ -310,6 +319,41 @@ def test_a_killed_front_leaves_no_worker():
         front.stdout.close()
         if pid is not None and alive(pid):
             os.kill(pid, signal.SIGTERM)
+
+
+@pytest.mark.skipif(not LINUX, reason="the filter is Linux")
+def test_the_filter_refuses_priority_futex_operations():
+    reply, status = ask("priority_futex")
+    assert reply == {"ok": True, "denied": True}, (reply, status)
+    assert ask("priority_futex", ["seccomp"])[0] == {"ok": True, "denied": False}
+
+
+@pytest.mark.skipif(not LINUX, reason="the filter is Linux")
+def test_the_filter_ties_affinity_to_the_own_process():
+    reply, status = ask("other_affinity", pid=os.getpid())
+    assert reply is None and status == -SIGSYS, (reply, status)
+    assert ask("other_affinity", ["seccomp"], pid=os.getpid())[0] == {"ok": True, "denied": False}
+
+
+def test_a_worker_that_cannot_start_exits_4():
+    spawner = make_spawner("lock_probe.py")
+
+    def fail(limits):
+        raise OSError("cannot start")
+
+    spawner.spawn = fail
+    status_, out, err = run(["run"], runner.single_use_pools(spawner))
+    assert (status_, out) == (4, ""), err
+
+
+def test_standard_input_that_never_ends_is_given_up():
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, b"{")
+        with pytest.raises(cli.RequestError, match="did not end"):
+            cli.read_input(reader, 0.5)
+    finally:
+        os.close(writer)  # ends the reader's thread
 
 
 # --- A missing step: exit 4, no result ---

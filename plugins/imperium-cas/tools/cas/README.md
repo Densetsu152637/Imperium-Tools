@@ -26,7 +26,7 @@ The request is at most 1 MiB with 1 to 32 calculations. The output is at most 24
 Each worker locks itself after it has warmed up and before it reads the expression. If a step cannot be set up, nothing is calculated.
 
 - Linux (x86-64 and arm64, with Landlock and seccomp): no file can be opened or changed, no socket or process made, no signal sent to another process; the worker dies with its front.
-- macOS: a sandbox profile that denies everything. Memory is only polled by the front, so a worker can go over the limit for a moment. A worker can outlive a killed front: it then runs until its CPU limit, its memory unwatched, and one that uses no CPU is not ended.
+- macOS: a sandbox profile that denies everything. Memory is only polled by the front, so a worker can go over the limit for a moment. A worker ends with its front; one stuck inside C code ends at its CPU limit at the latest.
 - Windows: low integrity, and a job with one process, memory and CPU limits and no desktop access.
 
 **On Windows the workers can still read your files, send data over the network and write to the few folders marked low integrity.**
@@ -59,10 +59,11 @@ Each worker locks itself after it has warmed up and before it reads the expressi
 | P13 | no new descriptor or process | linux, macos |
 | P13 | no core files | linux, macos |
 | P13 | no desktop access | windows |
-| P14 | no worker outlives the front | linux, windows |
-| P14 | a worker left by its front ends at its CPU limit | macos |
+| P14 | no worker outlives the front | linux, windows, macos |
 | P15 | a missing step stops the call (linux) | linux |
 | P15 | a missing step stops the call (macos) | macos |
 | P15 | a missing step stops the call (windows) | windows |
 | P16 | no call without the front's rule | linux |
 | P17 | narrowed descriptor commands | linux |
+| P17 | narrowed futex operations | linux |
+| P17 | affinity of the own process only | linux |

@@ -122,11 +122,12 @@ class WorkerProcess(Protocol):
 SYSTEM = "linux" if sys.platform.startswith("linux") else sys.platform
 REQUIRED = {
     "linux": frozenset({"parent_death", "landlock", "seccomp", "rlimits", "probe"}),
-    "darwin": frozenset({"seatbelt", "rlimits", "probe"}),
+    "darwin": frozenset({"parent_death", "seatbelt", "rlimits", "probe"}),
     "win32": frozenset({"low_integrity", "probe"}),
 }
 # Linux kills a worker when the thread that started it ends (`PR_SET_PDEATHSIG`), so one thread
 # that lives as long as the front starts them all.
+SHARED_PROBE = "imperium-cas-probe"
 STARTER = ThreadPoolExecutor(1, thread_name_prefix="cas-starter")
 
 
@@ -180,6 +181,11 @@ class PosixSpawner:
     def probe(self) -> list[str]:
         """`--probe` and a file the worker's lock must keep it from changing. Without one (the
         front may not write) the workers report no proof."""
+        # `setup` leaves one in the environment folder, which a surrounding sandbox does not let
+        # anything write; the temporary one stands in where there is no setup.
+        shared = os.path.join(sys.prefix, SHARED_PROBE)
+        if os.path.isfile(shared):
+            return ["--probe", shared]
         with self.lock:
             if self.folder is None:
                 try:

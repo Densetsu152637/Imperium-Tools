@@ -17,6 +17,7 @@ step that cannot be set up returns `False`; the front then calculates nothing.
 import ctypes
 import os
 import sys
+import threading
 from ctypes import wintypes
 
 from . import landlock
@@ -35,6 +36,7 @@ EPERM = 1
 LOAD = 0x20  # BPF_LD | BPF_W | BPF_ABS
 JUMP_EQUAL = 0x15
 JUMP_AT_LEAST = 0x35
+AND = 0x54  # BPF_ALU | BPF_AND | BPF_K
 RETURN = 0x06
 ALLOW = 0x7FFF0000
 KILL = 0x80000000  # SECCOMP_RET_KILL_PROCESS
@@ -73,8 +75,6 @@ ALLOWED = {
         "sigaltstack": 131,
         "setrlimit": 160,
         "gettid": 186,
-        "futex": 202,
-        "sched_getaffinity": 204,
         "restart_syscall": 219,
         "clock_gettime": 228,
         "clock_getres": 229,
@@ -103,13 +103,11 @@ ALLOWED = {
         "fstat": 80,
         "exit": 93,
         "exit_group": 94,
-        "futex": 98,
         "set_robust_list": 99,
         "nanosleep": 101,
         "clock_gettime": 113,
         "clock_getres": 114,
         "clock_nanosleep": 115,
-        "sched_getaffinity": 123,
         "sched_yield": 124,
         "restart_syscall": 128,
         "sigaltstack": 132,
@@ -219,10 +217,15 @@ REFUSED = {
         452,
     ),
 }
-# Allowed only when the first argument is one of these: itself (and 0, "myself", for limits).
+# `futex` with any operation but the priority-inheritance ones, which name a thread by number.
+FUTEX = {"x86_64": 202, "aarch64": 98}
+FUTEX_PRIORITY = (6, 7, 8, 11, 12, 13)
+FUTEX_OPERATION = 0x7F  # without the private and clock flags
+# Allowed only when the first argument is one of these: itself (and 0, "myself", for limits and
+# affinity).
 OWN_PROCESS = {
-    "x86_64": {"tgkill": 234, "prlimit64": 302},
-    "aarch64": {"tgkill": 131, "prlimit64": 261},
+    "x86_64": {"tgkill": 234, "prlimit64": 302, "sched_getaffinity": 204},
+    "aarch64": {"tgkill": 131, "prlimit64": 261, "sched_getaffinity": 123},
 }
 
 # Allowed only with one of these commands (the second argument): `F_GETFD`, `F_SETFD`, `F_GETFL`.
@@ -269,6 +272,21 @@ def parent_death() -> bool:
     return os.getppid() == parent
 
 
+def watch_parent() -> bool:
+    """macOS has no parent-death signal: a thread ends the worker when its front is gone. A worker
+    stuck in C code keeps the thread waiting and ends at its CPU limit."""
+    parent = os.getppid()
+    tick = threading.Event()
+
+    def watch() -> None:
+        while parent != 1 and os.getppid() == parent:
+            tick.wait(0.2)
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
+    return True
+
+
 def landlock_files() -> bool:
     """Linux: every file right the kernel knows is handled, and none is allowed."""
     try:
@@ -302,7 +320,7 @@ def program(name: str, pid: int) -> list[tuple[int, int, int, int]]:
     if name == "x86_64":
         steps += [(JUMP_AT_LEAST, 0, 1, X32), (RETURN, 0, 0, KILL)]
     for call, number in OWN_PROCESS[name].items():
-        own = [pid, 0] if call == "prlimit64" else [pid]
+        own = [pid] if call == "tgkill" else [pid, 0]
         body = [(LOAD, 0, 0, 16)]  # the first argument's low half
         for value in own:
             body += [(JUMP_EQUAL, 0, 1, value), (RETURN, 0, 0, ALLOW)]
@@ -314,6 +332,11 @@ def program(name: str, pid: int) -> list[tuple[int, int, int, int]]:
             body += [(JUMP_EQUAL, 0, 1, command), (RETURN, 0, 0, ALLOW)]
         body.append((RETURN, 0, 0, REFUSE))  # every other command
         steps += [(JUMP_EQUAL, 0, len(body), number), *body]
+    body = [(LOAD, 0, 0, 24), (AND, 0, 0, FUTEX_OPERATION)]
+    for operation in FUTEX_PRIORITY:
+        body += [(JUMP_EQUAL, 0, 1, operation), (RETURN, 0, 0, REFUSE)]
+    body.append((RETURN, 0, 0, ALLOW))
+    steps += [(JUMP_EQUAL, 0, len(body), FUTEX[name]), *body]
     for number in ALLOWED[name].values():
         steps += [(JUMP_EQUAL, 0, 1, number), (RETURN, 0, 0, ALLOW)]
     for number in REFUSED[name]:
@@ -410,7 +433,7 @@ def lock() -> dict[str, bool]:
             "seccomp": seccomp(),
         }
     if sys.platform == "darwin":
-        return {"seatbelt": seatbelt()}
+        return {"parent_death": watch_parent(), "seatbelt": seatbelt()}
     return {"low_integrity": low_integrity()}
 
 

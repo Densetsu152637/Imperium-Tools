@@ -9,7 +9,9 @@ unhandled error ends Python with 1, and the output is written only once it is co
 It is a demand, not a permission: without it the command does not run.
 """
 
+import os
 import sys
+import threading
 
 from .output import dump, render
 from .request import MAX_BYTES, RequestError, parse_request
@@ -28,6 +30,7 @@ ANSWERED = 0
 BAD_REQUEST = 2
 UNPROTECTED = 4
 SOME_FAILED = 10
+READ_SECONDS = 10  # for the whole request on standard input
 USAGE = (
     "usage: python -m imperium_cas run [--json] [--latex] [--outer NAME] < request.json"
     " | status [--json] [--outer NAME] | functions [--json]"
@@ -117,8 +120,8 @@ def execute(
         return BAD_REQUEST, "", f"{exc}\n"
     replies = run_batch(calculations, pools, **batch)
     missing = {name for reply in replies for name in reply.get("missing", [])}
-    if outer == "broker" and any(reply.get("unstarted") for reply in replies):
-        missing.add("a broker that starts workers")
+    if any(reply.get("unstarted") for reply in replies):
+        missing.add("a broker that starts workers" if outer == "broker" else "a worker that starts")
     if missing:
         return unprotected(missing)
     out, failed = render(
@@ -136,8 +139,29 @@ def execute(
     return SOME_FAILED if failed else ANSWERED, out, ""
 
 
+def read_input(descriptor: int = 0, seconds: float = READ_SECONDS) -> bytes:
+    """The request: up to one byte over the limit, and only if it ends within `seconds`."""
+    done: list[bytes] = []
+
+    def read() -> None:
+        data = bytearray()
+        while len(data) <= MAX_BYTES:
+            chunk = os.read(descriptor, 65536)  # no buffer: nothing to lock at exit
+            if not chunk:
+                break
+            data += chunk
+        done.append(bytes(data[: MAX_BYTES + 1]))
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(seconds)
+    if not done:
+        raise RequestError("standard input did not end in time")
+    return done[0]
+
+
 def main(argv: list[str], confinement: str) -> int:
-    result, out, err = execute(argv, lambda: sys.stdin.buffer.read(MAX_BYTES + 1), confinement)
+    result, out, err = execute(argv, read_input, confinement)
     sys.stderr.write(err)
     sys.stdout.buffer.write(out.encode("utf-8", "backslashreplace"))
     sys.stdout.buffer.flush()

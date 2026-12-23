@@ -24,7 +24,7 @@ def main() -> None:
     proc = spawner.spawn(Limits(cpu_seconds=int(sys.argv[1])))
     read_frame(proc.stdout, REPLY_CAP)
     spawner.arm(proc)
-    proc.stdin.write(encode_frame({"spin": True}, REQUEST_CAP))
+    proc.stdin.write(encode_frame({"spin": sys.argv[2:] != ["idle"]}, REQUEST_CAP))
     proc.stdin.close()
     print(proc.pid, flush=True)
     time.sleep(600)

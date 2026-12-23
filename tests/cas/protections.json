@@ -353,14 +353,14 @@
   },
   {
     "id": "P14",
-    "protection": "a worker left by its front ends at its CPU limit",
+    "protection": "no worker outlives the front",
     "systems": [
       "macos"
     ],
-    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/limits_posix.py",
-    "remove": "resource.setrlimit(resource.RLIMIT_CPU, (soft, hard))",
-    "with": "pass",
-    "test": "test_lockdown.py::test_a_killed_front_leaves_no_worker"
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "    threading.Thread(target=watch, daemon=True).start()\n",
+    "with": "",
+    "test": "test_lockdown.py::test_a_killed_front_leaves_no_idle_worker"
   },
   {
     "id": "P15",
@@ -416,5 +416,27 @@
     "remove": "body.append((RETURN, 0, 0, REFUSE))  # every other command",
     "with": "body.append((RETURN, 0, 0, ALLOW))",
     "test": "test_lockdown.py::test_the_filter_allows_only_the_narrowed_descriptor_commands"
+  },
+  {
+    "id": "P17",
+    "protection": "narrowed futex operations",
+    "systems": [
+      "linux"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "body += [(JUMP_EQUAL, 0, 1, operation), (RETURN, 0, 0, REFUSE)]",
+    "with": "body += [(JUMP_EQUAL, 0, 1, operation), (RETURN, 0, 0, ALLOW)]",
+    "test": "test_lockdown.py::test_the_filter_refuses_priority_futex_operations"
+  },
+  {
+    "id": "P17",
+    "protection": "affinity of the own process only",
+    "systems": [
+      "linux"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "own = [pid] if call == \"tgkill\" else [pid, 0]",
+    "with": "own = [pid] if call == \"tgkill\" else [pid, 0, os.getppid()]",
+    "test": "test_lockdown.py::test_the_filter_ties_affinity_to_the_own_process"
   }
 ]
