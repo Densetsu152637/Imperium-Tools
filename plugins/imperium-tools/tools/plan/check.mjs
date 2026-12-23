@@ -1,8 +1,10 @@
 // plan check: schema, unknown dependencies, cycles, duplicate IDs, alias completeness and size sanity.
 // Findings are { level: 'error' | 'warning', code, id?, message }; errors make the command exit 1.
+import { howToDeclare, looksExternal, splitRef } from './external-ref.mjs';
 import { findCycle, findGateCycle } from './graph.mjs';
 import { unknownRepos } from './repos.mjs';
 import { idCompare } from './result.mjs';
+import { ID_RE } from './schema.mjs';
 
 /** How many acceptance items a minor set may carry before it reads as a larger node. */
 export const MINOR_SET_MAX_ITEMS = 6;
@@ -23,9 +25,15 @@ export function checkPlan({ plan, nodes, problems }) {
     if (!groups.has(n.group)) add('error', 'unknown-group', `${n.id}: group ${n.group} is not in plan.json`, n.id);
     for (const d of n.depends) {
       if (byId.has(d)) continue;
+      const other = splitRef(plan, d);
+      if (other) {
+        if (!ID_RE.test(other.id)) add('error', 'external-reference', `${n.id} depends on ${d}, which names no node ID after the colon`, n.id);
+        continue;
+      }
       const owner = nodes.find((o) => o.aliases.includes(d));
       if (owner) add('error', 'unknown-dependency', `${n.id} depends on ${d}, an alias; depend on ${owner.id}`, n.id);
       else if (moved.has(d)) add('error', 'unknown-dependency', `${n.id} depends on ${d}, which moved to ${moved.get(d)}; remove the dependency`, n.id);
+      else if (looksExternal(d, ID_RE)) add('error', 'unknown-dependency', `${n.id} depends on ${howToDeclare(d)}`, n.id);
       else add('error', 'unknown-dependency', `${n.id} depends on unknown node ${d}`, n.id);
     }
     for (const a of n.aliases) {

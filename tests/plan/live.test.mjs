@@ -337,7 +337,7 @@ test('an agent can report a blocker and lift its own, but not one of the coordin
 const EXAMPLES = {
   init: ['init', '--title', 'x'], add: ['add', 'D', '--title', 'D'], set: ['set', 'A', '--note', 'x'], dep: ['dep', 'add', 'B', 'A'], merge: ['merge', 'A', 'B', '--as', 'A'], split: ['split', 'A', '--part', 'X=1', '--if-node', '0123456789abcdef'],
   'move-to-issue': ['move-to-issue', 'B', 'o/r#1'], complete: ['complete', 'A', '--prs', 'o/r#1'], accept: ['accept', 'A', '--title-covered', 'yes'], 'import-md': ['import-md', 'x.md'],
-  'gate add': ['gate', 'add', 'G'], 'gate open': ['gate', 'open', 'G'], 'gate close': ['gate', 'close', 'G'], 'repo alias': ['repo', 'alias', 'o/r'], 'repo rm': ['repo', 'rm', 'o/r'],
+  'external add': ['external', 'add', 'x', '--repo', 'o/r', '--path', 'p'], 'external remove': ['external', 'remove', 'x'], 'gate add': ['gate', 'add', 'G'], 'gate open': ['gate', 'open', 'G'], 'gate close': ['gate', 'close', 'G'], 'repo alias': ['repo', 'alias', 'o/r'], 'repo rm': ['repo', 'rm', 'o/r'],
   'sync --apply': ['sync', '--apply'], 'sync --accept-history': ['sync', 'main', '--accept-history', 'o/r'], 'repair --keep-current': ['repair', '--keep-current', '--note', 'x'],
   'claim take': ['claim', 'take', 'A'], 'claim takeover': ['claim', 'takeover', 'A', '--note', 'x'], 'claim drop': ['claim', 'drop', 'A', '--note', 'x'], 'claim reconcile': ['claim', 'reconcile'], 'claim reset': ['claim', 'reset', '--note', 'x'],
   'live init': ['live', 'init', '--name', 'x', '--dir', 'y', '--base', 'main'], 'live adopt': ['live', 'adopt', '--from', 'x', '--dry-run'], publish: ['publish'], 'history --verify': ['history', '--verify'],

@@ -119,7 +119,14 @@ export function usable(plan, node, facts, policy, dependent = null) {
  * `bases` holds one branch for each repository of the node that its dependencies decide: one that contains all of them.
  */
 export function startable({ plan, nodes }, node, facts, policy) {
-  const verdicts = [...node.depends].sort(idCompare).map((id) => ({ id, ...usable(plan, nodes.get(id), facts, policy, node) }));
+  const outside = facts.external;
+  const judged = outside?.nodes.size ? { ...plan, delivery: { ...plan.delivery, ...outside.delivery } } : plan;
+  const verdict = (id) => {
+    const found = nodes.get(id) ?? outside?.nodes.get(id);
+    if (found) return usable(judged, found, facts, policy, node);
+    return { ...refusal('external-unknown', outside?.why.get(id) ?? 'nothing is known about it'), provisional: false, bases: [], external: [], notices: [] };
+  };
+  const verdicts = [...node.depends].sort(idCompare).map((id) => ({ id, ...verdict(id) }));
   const refused = verdicts.find((v) => !v.ok);
   const provisional = verdicts.filter((v) => v.provisional).map((v) => v.id);
   const notices = verdicts.flatMap((v) => v.notices.map((text) => ({ id: v.id, text })));

@@ -2,7 +2,7 @@
 
 Standalone tools for working with AI coding agents: small programs with a clear input and output that keep facts out of the model's context until they are needed. They work on their own, and other Imperium projects carry a pinned, verified copy of a release.
 
-**Version 0.2.1** brings these tools, first imported from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine). What changed: [changelog](CHANGELOG-0.2.md).
+**Version 0.2.2** brings these tools, first imported from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine). What changed: [changelog](CHANGELOG-0.2.md).
 
 | Skill | Tool | Reference |
 | ----- | ---- | --------- |
@@ -32,6 +32,19 @@ For each piece of work:
 5. **Publish** (coordinator): `publish` opens or updates one pull request with the plan changes. Merge it yourself. If others changed the plan on the target branch, it lists those changes first and waits for `--take main` or `--take live`.
 
 Limits: the roles prevent mistakes, not intent, so an agent that adds `--as root` or edits the plan files is not stopped. A claim belongs to a folder, not to a particular agent. Keep a live plan on a local disk, not on a network drive or a synced folder. Release 0.1.0 and older copies know nothing of claims or history. `sync`, `accept` and `publish` need GitHub; `publish` writes the whole plan to a public or internal repository only with `--allow-public`. The full rules are in the [plan tool](plugins/imperium-tools/tools/plan/README.md#one-live-plan-for-many-worktrees).
+
+## Dependencies across repositories
+
+A plan node can wait for a node of another repository's plan:
+
+```sh
+plan.mjs external add engine --repo acme/engine --path docs/plans/engine --plan <dir>
+plan.mjs dep add level-1 engine:renderer --plan <dir>
+plan.mjs external link engine ../engine --plan <dir>    # or: external refresh engine
+plan.mjs ready --plan <dir>
+```
+
+See the [plan tool's reference](plugins/imperium-tools/tools/plan/README.md#dependencies-on-another-repositorys-plan).
 
 ## Principles
 
