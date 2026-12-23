@@ -3,7 +3,7 @@
 //   node retire.mjs --path <worktree> [--path ...] [--merged-head <sha> ...] [options]   retire these now
 //   node retire.mjs --sweep --checkout <any checkout of the repo> [options]              backstop sweep
 // Options: --integration <ref> (default <remote>/HEAD, else <remote>/main), --remote <name> (default origin),
-//          --no-fetch, --no-gh, --dry-run.
+//          --no-fetch, --no-gh, --dry-run, --include-unmerged (a sweep also removes worktrees not shown as merged).
 // Prints a JSON record per worktree and the bytes freed. Exit 0: every named worktree retired (or, for a sweep, the
 // sweep ran); 1: a named worktree was retained; 2: usage or git error. Run it from outside the worktrees it removes.
 import { execFileSync } from 'node:child_process';
@@ -16,6 +16,7 @@ const OPTIONS = {
   path: { type: 'string', multiple: true }, 'merged-head': { type: 'string', multiple: true }, sweep: { type: 'boolean' },
   checkout: { type: 'string' }, integration: { type: 'string' }, remote: { type: 'string' },
   'no-fetch': { type: 'boolean' }, 'no-gh': { type: 'boolean' }, 'dry-run': { type: 'boolean' },
+  'include-unmerged': { type: 'boolean' },
 };
 
 /** Run a command; { ok, out } with stdout, or the error text. Never throws. */
@@ -50,7 +51,7 @@ export function main(argv, run = runCommand, cwd = process.cwd()) {
   if (v.sweep && paths?.length) return { code: 2, out: 'error: --sweep and --path do not mix' };
   const checkout = path.resolve(v.checkout ?? (paths ? paths[0] : cwd));
   const r = retire(run, {
-    checkout, cwd, paths: v.sweep ? null : paths, remote: v.remote, fetch: !v['no-fetch'], useGh: !v['no-gh'],
+    checkout, cwd, sweep: Boolean(v.sweep), includeUnmerged: Boolean(v['include-unmerged']), paths: v.sweep ? null : paths, remote: v.remote, fetch: !v['no-fetch'], useGh: !v['no-gh'],
     dryRun: Boolean(v['dry-run']), integration: integrationRef(run, v, checkout),
     mergedHeads: new Set(v['merged-head'] ?? []),
   });

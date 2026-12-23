@@ -1,5 +1,8 @@
 // The merge train's refusals that need no GitHub: preflight, admission, building a train, waiting and cleaning up.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { classify, parseArgs, run } from '../../plugins/imperium-tools/tools/merge-train.mjs';
 import { deleteTrain, retireMerged } from '../../plugins/imperium-tools/tools/merge-train/train.mjs';
@@ -7,7 +10,7 @@ import { deleteTrain, retireMerged } from '../../plugins/imperium-tools/tools/me
 const PR = { state: 'OPEN', isDraft: false, baseRefName: 'main', headRefOid: 'H1', isCrossRepository: false, author: { login: 'o' } };
 
 /** git and gh stand-ins for one pull request that would otherwise merge. */
-function world({ git = {}, admit = {}, reread = {}, merge = null, mergeCommit = { oid: 'M1' }, extra = [] } = {}) {
+function world({ git = {}, admit = {}, reread = {}, merge = null, mergeCommit = { oid: 'M1' }, extra = [], gate = ['--any-check'], runs = null } = {}) {
   const st = { base: 'B0', log: [], polls: 0 };
   const handle = (cmd, a) => {
     st.log.push([cmd, ...a].join(' '));
@@ -30,13 +33,16 @@ function world({ git = {}, admit = {}, reread = {}, merge = null, mergeCommit = 
       st.polls += 1;
       return JSON.stringify({ name: 'ci', status: 'completed', conclusion: 'success' });
     }
-    if (a[0] === 'api' && a[1].includes('/actions/runs')) return '';
+    if (a[0] === 'api' && a[1].includes('/actions/runs')) {
+      if (runs === 'fail') throw new Error('HTTP 502');
+      return runs ? JSON.stringify(runs) : '';
+    }
     return 'B0';
   };
   const tryRun = (cmd, a) => {
     try { return { ok: true, out: handle(cmd, a) }; } catch (e) { return { ok: false, out: e.message }; }
   };
-  const o = parseArgs(['--repo', 'o/n', '--base', 'main', '--checkout', '.', ...extra, '1']);
+  const o = parseArgs(['--repo', 'o/n', '--base', 'main', '--checkout', '.', ...gate, ...extra, '1']);
   return { st, go: () => run(o, { sh: handle, tryRun, sleep: async () => {} }) };
 }
 const changes = (st) => st.log.filter((l) => /^(git (push|merge |switch|reset|branch)|gh pr merge)/.test(l));
@@ -132,4 +138,42 @@ test('the base must be the merge commit after the last merge too', async () => {
 test('an infrastructure result is named as one', () => {
   const runs = [{ name: 'a', status: 'completed', conclusion: 'cancelled' }, { name: 'b', status: 'completed', conclusion: 'success' }];
   assert.match(classify(runs).reason, /^infrastructure result: a: cancelled/);
+});
+
+test('a run without a named gate is refused unless it is asked for, and a dry run needs neither', async () => {
+  const bare = world({ gate: [] });
+  await assert.rejects(bare.go(), /--require/);
+  assert.deepEqual(changes(bare.st), []);
+  assert.deepEqual((await world({ gate: ['--require', 'ci'] }).go()).merged, [1]);
+  assert.deepEqual((await world({ gate: ['--any-check'] }).go()).merged, [1]);
+  assert.deepEqual((await world({ gate: [], extra: ['--dry-run'] }).go()).wouldMerge, [1]);
+});
+
+test('a failed query for the workflow runs is an error, and nothing merges', async () => {
+  const w = world({ runs: 'fail' });
+  const s = await w.go();
+  assert.match(s.error ?? '', /could not list the workflow runs/);
+  assert.deepEqual(s.merged, []);
+  assert.equal(w.st.log.some((l) => l.startsWith('gh pr merge')), false);
+});
+
+test('a failed workflow run without a failed check stops the train', async () => {
+  const s = await world({ runs: { id: 1, name: 'wf', status: 'completed', conclusion: 'failure' } }).go();
+  assert.match(s.stopped?.reason ?? '', /unrecognised result: wf: failure/);
+  assert.deepEqual(s.merged, []);
+});
+
+test('--retire retires after a run that ends normally, and keeps the checkout it ran in', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'train-retire-')));
+  try {
+    const [main, train, done] = ['main', 'train', 'done'].map((n) => path.join(dir, n));
+    for (const folder of [main, train, done]) fs.mkdirSync(folder);
+    const worktrees = [main, train, done].map((p, i) => `worktree ${p}\nHEAD ${i ? 'H1' : 'S0'}\n`).join('\n');
+    const w = world({ git: { worktree: worktrees }, extra: ['--retire', '--checkout', train] });
+    const s = await w.go();
+    assert.deepEqual(s.merged, [1]);
+    assert.deepEqual(s.retired.records.map((r) => [path.basename(r.path), r.status]), [['train', 'retained'], ['done', 'retired']]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

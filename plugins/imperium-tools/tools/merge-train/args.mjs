@@ -17,6 +17,8 @@ preflight error.
   --grace-sec <n>       how long to wait for the first check run to appear (default 180)
   --require <name>      a check run that must be present and successful on the train head; repeatable
                         (for example --require "CI gate")
+  --any-check           merge without --require: one successful check is then enough (needed otherwise, unless
+                        --dry-run)
   --allow-author <login>  author whose PRs may join the train; repeatable (default: the repository owner)
   --allow-forks         also admit PRs from forks and from authors not allowed above; the summary then flags
                         that the train contains outside code
@@ -37,7 +39,7 @@ train was cut. Repositories using the train must not require branches to be up t
 
 /** Parse the command line into options; throws an Error with a usage message for bad input. */
 export function parseArgs(argv) {
-  const o = { remote: 'origin', timeoutMin: 90, pollSec: 20, graceSec: 180, dryRun: false, prs: [], require: [], allowAuthors: [], allowForks: false, retire: false };
+  const o = { remote: 'origin', timeoutMin: 90, pollSec: 20, graceSec: 180, dryRun: false, prs: [], require: [], allowAuthors: [], allowForks: false, anyCheck: false, retire: false };
   const num = (flag, v) => {
     const n = Number(v);
     if (!Number.isFinite(n) || n <= 0) throw new Error(`${flag} needs a positive number`);
@@ -60,6 +62,7 @@ export function parseArgs(argv) {
     else if (a === '--require') o.require.push(val());
     else if (a === '--allow-author') o.allowAuthors.push(val());
     else if (a === '--allow-forks') o.allowForks = true;
+    else if (a === '--any-check') o.anyCheck = true;
     else if (a === '--dry-run') o.dryRun = true;
     else if (a === '--retire') o.retire = true;
     else if (a === '--prs') o.prs.push(...val().split(',').filter(Boolean));

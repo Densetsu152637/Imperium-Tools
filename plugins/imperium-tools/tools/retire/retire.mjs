@@ -4,7 +4,7 @@
 // and it never forces a removal. git runs from the primary checkout, never from inside the worktree.
 import fs from 'node:fs';
 import path from 'node:path';
-import { classifyStatus, isInside, listWorktrees, proveSafe, samePath } from './inspect.mjs';
+import { classifyStatus, isInside, listWorktrees, proveSafe, samePath, shownMerged } from './inspect.mjs';
 
 const BUSY_RE = /permission denied|device or resource busy|being used by another process|resource temporarily unavailable/i;
 
@@ -27,6 +27,17 @@ export function sizeOf(p) {
   return total;
 }
 
+/** The junctions and symbolic links under a path, relative to it and never followed. */
+function linksUnder(root, inside = '') {
+  let entries = [];
+  try { entries = fs.readdirSync(path.join(root, inside), { withFileTypes: true }); } catch { return []; }
+  return entries.flatMap((e) => {
+    const rel = inside ? `${inside}/${e.name}` : e.name;
+    if (e.isSymbolicLink()) return [rel];
+    return e.isDirectory() ? linksUnder(root, rel) : [];
+  });
+}
+
 /** Why a worktree may not be retired before looking at its files, or null. */
 function excluded(wt, opts) {
   if (wt.primary) return 'primary checkout';
@@ -34,6 +45,7 @@ function excluded(wt, opts) {
   if (!wt.head) return 'no HEAD';
   if (!fs.existsSync(wt.path)) return 'missing directory (prune it with git worktree prune --dry-run first)';
   if (isInside(opts.cwd, wt.path)) return 'the current directory is inside it; run the retire step from outside the worktree';
+  if (opts.keep?.some((p) => isInside(p, wt.path))) return 'the caller is working in it';
   return null;
 }
 
@@ -56,6 +68,9 @@ export function retireWorktree(run, wt, opts) {
   if (files.other.length) return { ...base, status: 'retained', reason: `uncommitted or untracked work: ${files.other.slice(0, 5).join('; ')}` };
   const proof = proveSafe(run, wt, opts);
   if (!proof.ok) return { ...base, status: 'retained', reason: proof.error };
+  if (opts.sweep && !opts.includeUnmerged && !shownMerged(run, wt, opts)) {
+    return { ...base, status: 'retained', reason: `not shown as merged, only safe to remove (${proof.value}); --include-unmerged removes it` };
+  }
   const bytes = sizeOf(wt.path);
   const record = { ...base, proof: proof.value, buildOutput: files.build, bytes };
   if (opts.dryRun) return { ...record, status: 'would retire' };
@@ -65,7 +80,10 @@ export function retireWorktree(run, wt, opts) {
     return { ...record, status: 'retained', reason: `git worktree remove refused: ${rm.out.split('\n')[0]}${hint}` };
   }
   const br = deleteBranch(run, wt, opts.repo, proof.value);
-  return { ...record, status: 'retired', branchDeleted: br.deleted, branchNote: br.note };
+  // Git can leave a folder holding links behind and still succeed. It is reported, not deleted: a tool that follows
+  // links would delete what they point to.
+  const leftBehind = fs.existsSync(wt.path) ? { leftBehind: { path: wt.path, links: linksUnder(wt.path).sort() } } : {};
+  return { ...record, status: 'retired', branchDeleted: br.deleted, branchNote: br.note, ...leftBehind };
 }
 
 /** Fetch with --prune so remote-tracking refs are current; a failure means pushed-ness is not used as proof. */

@@ -134,6 +134,57 @@ describe('retire', () => {
     assert.ok(fs.existsSync(m.wt));
   });
 
+  test('a sweep removes merged worktrees and only lists pushed or freshly cut ones, unless asked', () => {
+    // Merged through a merge commit, merged by fast-forward, pushed but not merged, and freshly cut.
+    const merged = worktree('sweep-merged');
+    git(repo, 'merge', '-q', '--no-ff', '--no-edit', 'sweep-merged');
+    git(repo, 'push', '-q', 'origin', 'main');
+    const forwarded = worktree('sweep-ff');
+    git(repo, 'merge', '-q', '--ff-only', 'sweep-ff');
+    git(repo, 'push', '-q', 'origin', 'main');
+    const pushed = worktree('sweep-pushed');
+    git(pushed.wt, 'push', '-q', 'origin', 'sweep-pushed');
+    const fresh = path.join(root, 'sweep-fresh');
+    git(repo, 'worktree', 'add', '-q', '-b', 'sweep-fresh', fresh, 'main');
+    const older = path.join(root, 'sweep-older');
+    git(repo, 'worktree', 'add', '-q', '-b', 'sweep-older', older, `${merged.head}~1`);
+    const kept = cli(['--sweep', '--checkout', repo]);
+    assert.equal(byName(kept.json, 'sweep-merged').status, 'retired');
+    for (const name of ['sweep-ff', 'sweep-pushed', 'sweep-fresh', 'sweep-older']) {
+      assert.match(byName(kept.json, name).reason ?? '', /not shown as merged.*--include-unmerged/, name);
+      assert.ok(fs.existsSync(path.join(root, name)), name);
+    }
+    const all = cli(['--sweep', '--checkout', repo, '--include-unmerged']);
+    for (const name of ['sweep-ff', 'sweep-pushed', 'sweep-fresh', 'sweep-older']) assert.equal(byName(all.json, name).status, 'retired', name);
+  });
+
+  test('a head reached through a merge does not count when its branch never moved', () => {
+    const side = worktree('sweep-side');
+    git(repo, 'merge', '-q', '--no-ff', '--no-edit', 'sweep-side');
+    git(repo, 'push', '-q', 'origin', 'main');
+    const cut = path.join(root, 'sweep-cut');
+    git(repo, 'worktree', 'add', '-q', '-b', 'sweep-cut', cut, side.head);
+    const r = cli(['--sweep', '--checkout', repo]);
+    assert.match(byName(r.json, 'sweep-cut').reason ?? '', /not shown as merged/);
+    assert.ok(fs.existsSync(cut));
+  });
+
+  test('a junction or link inside a worktree is removed without the files it points to', () => {
+    const j = worktree('feat-link');
+    const outside = path.join(root, 'outside');
+    write(path.join(outside, 'keep.txt'), 'keep');
+    fs.symlinkSync(outside, path.join(j.wt, 'target', 'link'), 'junction');
+    fs.mkdirSync(path.join(j.wt, 'node_modules'));
+    fs.symlinkSync(outside, path.join(j.wt, 'node_modules', 'pkg'), 'junction');
+    const r = cli(['--path', j.wt, '--merged-head', j.head]);
+    assert.equal(byName(r.json, 'feat-link').status, 'retired', r.out);
+    assert.equal(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8'), 'keep');
+    // Some Git versions leave the folder with its links: then the record has to say so.
+    const { leftBehind } = byName(r.json, 'feat-link');
+    if (fs.existsSync(j.wt)) assert.deepEqual(leftBehind?.links, ['node_modules/pkg', 'target/link']);
+    else assert.equal(leftBehind, undefined);
+  });
+
   test('parsers: worktree list and status classes', () => {
     const list = parseWorktrees('worktree /r\nHEAD aa\nbranch refs/heads/main\n\nworktree /w\nHEAD bb\ndetached\nlocked why\n');
     assert.deepEqual(list.map((w) => [w.path, w.branch, w.locked, w.primary]), [['/r', 'main', false, true], ['/w', null, true, false]]);
