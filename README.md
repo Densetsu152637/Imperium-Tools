@@ -10,6 +10,11 @@ Standalone tools for working with AI coding agents: small programs with a clear 
 | `usage` | token usage of a Claude Code session and its subagents | `usage-report.mjs --help` |
 | `changelog` | changelog fragments assembled into a release section | [assembler](plugins/imperium-tools/tools/changelog-assemble/README.md) |
 | `code-search` | definitions, callers, implementations, outlines and importers; needs ast-grep | [code search](plugins/imperium-tools/tools/code-find/README.md) |
+| `context` | large output kept outside the model context and found again | [reference](plugins/imperium-tools/tools/context/README.md) |
+| `merge-train` | ready pull requests merged through one combined CI run | [reference](plugins/imperium-tools/tools/merge-train/README.md) |
+| `retire` | merged worktrees and their build output removed | [reference](plugins/imperium-tools/tools/retire/README.md) |
+| `fresh-base` | worktrees cut from the fetched remote base | [reference](plugins/imperium-tools/tools/fresh-base/README.md) |
+| `publish-check` | a read-only check of a branch before a push | [reference](plugins/imperium-tools/tools/publish-check/README.md) |
 
 Each runs only when you call its skill (Claude Code: `/imperium-tools:plan`; Codex: `$` with the skill name) or run the script with Node 24 or later.
 

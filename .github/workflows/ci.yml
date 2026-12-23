@@ -87,9 +87,38 @@ jobs:
           # The live code search tests fail, rather than skip, without ast-grep.
           IMPERIUM_REQUIRE_AST_GREP: '1'
         run: node --test "tests/**/*.test.mjs"
+  python:
+    # The CAS tests. Limits and confinement differ by system, so every run takes all three.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: plugins/imperium-cas/tools/cas
+    env:
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.14.0
+          enable-cache: false
+      - name: Install from the lock
+        run: uv sync --locked --no-build
+      - name: Lint
+        run: uv run --no-sync ruff check . ../../../../tests/cas
+      - name: Check the format
+        run: uv run --no-sync ruff format --check . ../../../../tests/cas
+      - name: Run the tests
+        run: uv run --no-sync pytest
   gate:
     # The one check that says the run is complete: it fails when any job did not succeed.
-    needs: [scope, repo, node]
+    needs: [scope, repo, node, python]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -9,6 +9,6 @@ test('the Codex manifest declares the folder that holds the skills', () => {
   const manifest = JSON.parse(readFileSync(new URL('.codex-plugin/plugin.json', plugin), 'utf8'));
   assert.equal(manifest.skills, './skills/');
   const skills = readdirSync(new URL(manifest.skills, plugin)).sort();
-  assert.deepEqual(skills, ['changelog', 'code-search', 'plan', 'usage']);
+  assert.deepEqual(skills, ['changelog', 'code-search', 'context', 'fresh-base', 'merge-train', 'plan', 'publish-check', 'retire', 'usage']);
   for (const skill of skills) assert.ok(existsSync(new URL(`${manifest.skills}${skill}/SKILL.md`, plugin)), skill);
 });
