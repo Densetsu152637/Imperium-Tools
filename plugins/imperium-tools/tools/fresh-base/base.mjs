@@ -66,7 +66,7 @@ export function admit(run, { repo, branch, path, base, remote, fetch = true, dry
 }
 
 /**
- * The leaf's preflight check. Returns { ok: true, warning: null } when base_sha is an ancestor of HEAD, else
+ * The preflight check of whoever works in the worktree. Returns { ok: true, warning: null } when base_sha is an ancestor of HEAD, else
  * { ok: true, warning } naming what to report. `ok` is false only for a usage problem; a stale base is a warning.
  * It runs only read-only git commands.
  */
