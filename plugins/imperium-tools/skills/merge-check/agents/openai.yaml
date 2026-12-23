@@ -1,0 +1,4 @@
+interface:
+  display_name: "Merge check"
+policy:
+  allow_implicit_invocation: false

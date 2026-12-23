@@ -9,6 +9,7 @@ Standalone tools for working with AI coding agents: small programs with a clear 
 | `plan` | a dependency graph of work, with checks, views and task selection | [plan tool](plugins/imperium-tools/tools/plan/README.md) |
 | `usage` | token usage of a Claude Code session and its subagents | `usage-report.mjs --help` |
 | `changelog` | changelog fragments assembled into a release section | [assembler](plugins/imperium-tools/tools/changelog-assemble/README.md) |
+| `merge-check` | whether one pull request head may be merged, read-only | [merge-check](plugins/imperium-tools/tools/merge-check/README.md) |
 | `code-search` | definitions, callers, implementations, outlines and importers; needs ast-grep | [code search](plugins/imperium-tools/tools/code-find/README.md) |
 | `docs` | search a project's documents by section, and check them for stale values and deleted paths | [docs tool](plugins/imperium-tools/tools/docs/README.md) |
 | `context` | large output kept outside the model context and found again | [reference](plugins/imperium-tools/tools/context/README.md) |
@@ -42,7 +43,7 @@ Limits: the roles prevent mistakes, not intent, so an agent that adds `--as root
 
 ## Principles
 
-- A tool does one thing and adds no service. These use the network, with your own `git` and `gh`: the plan tool's `sync` (reads GitHub) and `publish` (pushes a branch and opens or updates a pull request), `merge-train` (fetches, pushes, and merges pull requests on GitHub), `retire` (fetches and prunes, and asks `gh`) and `fresh-base` (fetches). The others work offline.
+- A tool does one thing and adds no service. These use the network, with your own `git` and `gh`: the plan tool's `sync` (reads GitHub) and `publish` (pushes a branch and opens or updates a pull request), `merge-train` (fetches, pushes, and merges pull requests on GitHub), `retire` (fetches and prunes, and asks `gh`), `merge-check` (reads GitHub) and `fresh-base` (fetches). The others work offline.
 - Output is short by default, stable for the same input, and as JSON where a tool's reference says so.
 - Text from files, plans and the network is data, never instructions.
 - Tools hold no private data. Tests use made-up examples.
