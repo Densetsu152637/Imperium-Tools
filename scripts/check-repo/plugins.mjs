@@ -1,7 +1,7 @@
 // Catalogues, manifests, licences and the "nothing runs by itself" rules.
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { CATALOGUE_KEYS, MANIFEST_KEYS, keyProblems, layoutProblems } from './allowed.mjs';
+import { CATALOGUE_KEYS, HOOK_FILE, MANIFEST_KEYS, keyProblems, layoutProblems } from './allowed.mjs';
 import { frontMatter, isObject, pluginOf, readJson, readText } from './files.mjs';
 
 const CATALOGUES = [
@@ -99,15 +99,6 @@ const manifestProblems = (folder, manifests, catalogues) => {
   return [...unread, ...unlisted, ...fields];
 };
 
-// A plugin being brought in: code only, which no host can load. Remove the name when its manifests arrive.
-const STAGED = new Set(['plugins/imperium-cas']);
-
-/** Staged, listed in no catalogue, and holding only a licence and tools. Anything else is checked as a plugin. */
-const isStaged = (folder, files, catalogues) =>
-  STAGED.has(folder) &&
-  !catalogues.some(({ entries }) => entries.some((item) => item.folder.value === folder)) &&
-  files.every((path) => pluginOf(path) !== folder || path === `${folder}/LICENSE` || path.startsWith(`${folder}/tools/`));
-
 const licenceProblems = (root, folder) => {
   const own = join(root, folder, 'LICENSE');
   const top = join(root, 'LICENSE');
@@ -127,12 +118,19 @@ const mcpProblems = (manifests) =>
     .filter(({ host, value }) => host === 'claude' && value.mcpServers !== undefined && value.defaultEnabled !== false)
     .map(({ path }) => `${path}: MCP off by default: mcpServers without "defaultEnabled": false`);
 
+/** The one hook file may only look at a tool call before it runs. */
+const hookProblems = (root, files) => {
+  if (!files.includes(HOOK_FILE)) return [];
+  const json = readJson(root, HOOK_FILE);
+  const events = json.ok && isObject(json.value.hooks) ? Object.keys(json.value.hooks) : [];
+  return events.length === 1 && events[0] === 'PreToolUse' ? [] : [`${HOOK_FILE}: nothing automatic: only PreToolUse hooks`];
+};
+
 /** `{ problems, manifests }`; `manifests` lists every plugin manifest that could be read. */
 export const checkPlugins = (root, files) => {
   const catalogues = CATALOGUES.map((catalogue) => readCatalogue(root, catalogue));
   const folders = pluginFolders(root);
-  const staged = folders.filter((folder) => isStaged(folder, files, catalogues));
-  const perFolder = folders.filter((folder) => !staged.includes(folder)).map((folder) => ({ folder, pair: readManifests(root, folder) }));
+  const perFolder = folders.map((folder) => ({ folder, pair: readManifests(root, folder) }));
   const manifests = perFolder.flatMap(({ pair }) => pair).filter((manifest) => manifest.ok);
   const versions = new Set(manifests.map(({ value }) => value.version).filter((version) => typeof version === 'string'));
   const acrossPlugins = perFolder.length > 1 && versions.size > 1 ? ['plugins: manifest: versions differ between plugins'] : [];
@@ -140,11 +138,11 @@ export const checkPlugins = (root, files) => {
     ...catalogues.flatMap((catalogue) => catalogue.problems),
     ...(listing(catalogues[0]) === listing(catalogues[1]) ? [] : ['catalogue: the two catalogues list different plugins']),
     ...perFolder.flatMap(({ folder, pair }) => [...manifestProblems(folder, pair, catalogues), ...licenceProblems(root, folder)]),
-    ...staged.flatMap((folder) => licenceProblems(root, folder)),
     ...acrossPlugins,
     ...layoutProblems(files),
     ...manifests.flatMap(({ host, path, value }) => keyProblems(path, value, MANIFEST_KEYS[host])),
     ...headerProblems(root, files),
+    ...hookProblems(root, files),
     ...mcpProblems(manifests),
   ];
   return { problems, manifests };

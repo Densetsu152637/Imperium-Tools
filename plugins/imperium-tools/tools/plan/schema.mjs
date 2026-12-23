@@ -1,5 +1,6 @@
 // Versioned schema of a plan directory: plan.json (the plan document) and nodes/<id-slug>.json (one file per node).
 // Validators return a list of messages; an empty list means valid. Unknown fields are refused so a typo is caught.
+import { externalProblems, looksExternal } from './external-ref.mjs';
 import { uniqSorted } from './result.mjs';
 
 export const SCHEMA_VERSION = 1;
@@ -51,7 +52,9 @@ export function validateNode(n) {
   else if (n.security === true && !n.securityReason.trim()) m.push('a security node needs a securityReason');
   if (!isStr(n.blockedReason)) m.push('blockedReason must be a string');
   for (const k of ['repos', 'paths']) if (!strList(n[k])) m.push(`${k} must be a list of strings`);
-  for (const k of ['depends', 'aliases']) if (!strList(n[k]) || !n[k].every((x) => ID_RE.test(x))) m.push(`${k} must be a list of valid IDs`);
+  // A dependency may name a node of another plan, `<name>:<id>`; `check` says whether the name is declared.
+  if (!strList(n.depends) || !n.depends.every((x) => ID_RE.test(x) || looksExternal(x, ID_RE))) m.push('depends must be a list of valid IDs');
+  if (!strList(n.aliases) || !n.aliases.every((x) => ID_RE.test(x))) m.push('aliases must be a list of valid IDs');
   for (const k of ['issues', 'prs']) if (!strList(n[k]) || !n[k].every((x) => REF_RE.test(x))) m.push(`${k} must be a list of owner/repo#N references`);
   if (!Array.isArray(n.acceptance)) m.push('acceptance must be a list');
   else {
@@ -108,6 +111,7 @@ export function validatePlanDoc(p) {
   if ('source' in p && (!isObj(p.source) || !isStr(p.source.ref) || !isStr(p.source.revision))) m.push('source must have ref and revision');
   if ('repoAliases' in p) m.push(...repoAliasProblems(p.repoAliases));
   if ('delivery' in p) m.push(...deliveryProblems(p.delivery));
+  if ('externalPlans' in p) m.push(...externalProblems(p.externalPlans));
   const list = (key, each) => {
     if (!Array.isArray(p[key])) { m.push(`${key} must be a list`); return; }
     const seen = new Set();

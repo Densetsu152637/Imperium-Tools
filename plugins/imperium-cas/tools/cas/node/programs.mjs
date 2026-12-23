@@ -19,7 +19,7 @@ export function findUv({ env, platform, cwd }) {
     if (!isAbsolute(folder) || (windows && !/^[A-Za-z]:/.test(folder))) continue;
     const file = join(folder, windows ? 'uv.exe' : 'uv');
     try {
-      if (!statSync(file).isFile() || inside(file, cwd)) continue;
+      if (!statSync(file).isFile() || (cwd !== null && inside(file, cwd))) continue;
       if (!windows) accessSync(file, constants.X_OK);
       return realpathSync(file);
     } catch {

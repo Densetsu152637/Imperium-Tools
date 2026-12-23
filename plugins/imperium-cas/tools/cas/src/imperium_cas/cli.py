@@ -14,6 +14,7 @@ import sys
 import threading
 
 from .output import dump, render
+from .parent import watch
 from .request import MAX_BYTES, RequestError, parse_request
 from .runner import (
     BROKER,
@@ -161,6 +162,7 @@ def read_input(descriptor: int = 0, seconds: float = READ_SECONDS) -> bytes:
 
 
 def main(argv: list[str], confinement: str) -> int:
+    watch()
     result, out, err = execute(argv, read_input, confinement)
     sys.stderr.write(err)
     sys.stdout.buffer.write(out.encode("utf-8", "backslashreplace"))

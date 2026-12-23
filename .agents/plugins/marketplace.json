@@ -7,6 +7,12 @@
       "source": { "source": "local", "path": "./plugins/imperium-tools" },
       "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
       "category": "Productivity"
+    },
+    {
+      "name": "imperium-cas",
+      "source": { "source": "local", "path": "./plugins/imperium-cas" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
     }
   ]
 }

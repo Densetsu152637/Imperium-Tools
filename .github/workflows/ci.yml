@@ -117,7 +117,7 @@ jobs:
       - name: Check that each protection's test notices its removal
         run: uv run --no-sync python ../../../../tests/cas/removal.py
       - name: Node entry tests
-        run: node --test ../../../../tests/cas/cas.test.mjs
+        run: node --test ../../../../tests/cas/cas.test.mjs ../../../../tests/cas/hook.test.mjs
       - name: Real setup, real calls and their times
         run: node ../../../../tests/cas/real.mjs
   gate:

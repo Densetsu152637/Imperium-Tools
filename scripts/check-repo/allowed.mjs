@@ -8,6 +8,10 @@ const HOST_FOLDERS = new Set(['.claude-plugin', '.codex-plugin']);
 
 // A nested object lists the keys allowed below that key; `null` allows the value as it is.
 const SHARED = { name: null, version: null, description: null };
+/** The two exceptions, both in the calculator's plugin: one skill an agent may start, and one hook file. */
+export const AGENT_SKILL = 'plugins/imperium-cas/skills/cas/SKILL.md';
+export const HOOK_FILE = 'plugins/imperium-cas/hooks/hooks.json';
+
 export const MANIFEST_KEYS = {
   claude: {
     ...SHARED,
@@ -56,5 +60,5 @@ const isAllowed = (parts) => {
 
 export const layoutProblems = (files) =>
   files
-    .filter((path) => pluginOf(path) && !isAllowed(path.slice(pluginOf(path).length + 1).split('/')))
+    .filter((path) => pluginOf(path) && path !== HOOK_FILE && !isAllowed(path.slice(pluginOf(path).length + 1).split('/')))
     .map((path) => `${path}: nothing automatic: not on the allowed list of plugin folders and files`);

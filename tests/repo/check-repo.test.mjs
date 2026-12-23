@@ -381,22 +381,34 @@ test('release notes are the version block and nothing after it', () => {
   }
 });
 
-test('a staged plugin is code only: any way for a host to load it makes it a plugin again', () => {
-  const staged = 'plugins/imperium-cas';
-  const base = { [`${staged}/LICENSE`]: 'A made-up licence.\n', [`${staged}/tools/cas/core.py`]: 'VALUE = 1\n' };
-  assert.ok(check(base).ok, JSON.stringify(check(base).error));
+test('one agent-started skill and one hook file, both in the calculator plugin; every other one is refused', () => {
+  const cas = 'plugins/imperium-cas';
+  const skill = `${cas}/skills/cas/SKILL.md`;
+  const hooks = `${cas}/hooks/hooks.json`;
+  const listed = validFiles();
+  listed[CLAUDE_MARKET].plugins.push({ name: 'imperium-cas', source: `./${cas}` });
+  listed[CODEX_MARKET].plugins.push({ name: 'imperium-cas', source: { source: 'local', path: `./${cas}` }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } });
+  const base = {
+    [CLAUDE_MARKET]: listed[CLAUDE_MARKET],
+    [CODEX_MARKET]: listed[CODEX_MARKET],
+    [`${cas}/.claude-plugin/plugin.json`]: { name: 'imperium-cas', version: '1.2.3' },
+    [`${cas}/.codex-plugin/plugin.json`]: { name: 'imperium-cas', version: '1.2.3', skills: './skills/' },
+    [`${cas}/LICENSE`]: 'A made-up licence.\n',
+    [skill]: '---\nname: cas\n---\nText.\n',
+    [`${cas}/skills/cas/agents/openai.yaml`]: 'policy:\n  allow_implicit_invocation: true\n',
+    [hooks]: { hooks: { PreToolUse: [] } },
+  };
+  assert.equal(check(base).ok, true, JSON.stringify(check(base).error));
   const refused = (change) => {
     const result = check({ ...base, ...change });
     assert.ok(!result.ok, JSON.stringify(Object.keys(change)));
     return result.error.join('\n');
   };
-  assert.match(refused({ [`${staged}/LICENSE`]: null }), /licence/);
-  assert.match(refused({ [`${staged}/skills/cas/SKILL.md`]: '---\nname: cas\n---\n' }), /manifest/);
-  assert.match(refused({ [`${staged}/.claude-plugin/plugin.json`]: { name: 'imperium-cas', version: '1.2.3' } }), /codex-plugin/);
-  assert.match(refused({ [`${staged}/README.md`]: 'Text.\n' }), /manifest/);
-  const listed = { name: 'sample', owner: { name: 'Sample' }, plugins: [{ name: 'sample', source: `./${PLUGIN}` }, { name: 'imperium-cas', source: `./${staged}` }] };
-  assert.match(refused({ [CLAUDE_MARKET]: listed }), /manifest/);
-  assert.match(check({ 'plugins/other/tools/a.py': 'VALUE = 1\n' }).error.join('\n'), /plugins\/other.*manifest/);
+  assert.match(refused({ [`${cas}/skills/other/SKILL.md`]: '---\nname: other\n---\n' }), /skills run only when called/);
+  assert.match(refused({ [SKILL]: '---\nname: hello\n---\n' }), /skills run only when called/);
+  assert.match(refused({ [`${PLUGIN}/hooks/hooks.json`]: { hooks: { PreToolUse: [] } } }), /nothing automatic/);
+  assert.match(refused({ [`${cas}/hooks/more.json`]: { hooks: { PreToolUse: [] } } }), /nothing automatic/);
+  assert.match(refused({ [hooks]: { hooks: { PreToolUse: [], SessionStart: [] } } }), /only PreToolUse/);
 });
 
 test('the command line: clean is 0, wrong usage is 2, problems are 1', () => {

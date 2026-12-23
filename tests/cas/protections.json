@@ -487,7 +487,7 @@
       "macos"
     ],
     "file": "plugins/imperium-cas/tools/cas/node/programs.mjs",
-    "remove": " || inside(file, cwd)",
+    "remove": " || (cwd !== null && inside(file, cwd))",
     "with": "",
     "test": "cas.test.mjs::a program of the current folder is never started"
   },
@@ -529,5 +529,42 @@
     "remove": "if (check !== mark(name, found.positional, signed, words)) throw",
     "with": "if (false) throw",
     "test": "cas.test.mjs::the mark is checked"
+  },
+  {
+    "id": "P25",
+    "protection": "only one call passes the hook",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/hook.mjs",
+    "remove": "const deny = (reason) => ({ permissionDecision: 'deny', permissionDecisionReason: reason });",
+    "with": "const deny = () => null;",
+    "test": "hook.test.mjs::bash: a hostile line never starts the marker"
+  },
+  {
+    "id": "P25",
+    "protection": "only one call passes the hook",
+    "systems": [
+      "windows"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/node/hook.mjs",
+    "remove": "const deny = (reason) => ({ permissionDecision: 'deny', permissionDecisionReason: reason });",
+    "with": "const deny = () => null;",
+    "test": "hook.test.mjs::PowerShell: a hostile line never starts the marker"
+  },
+  {
+    "id": "P26",
+    "protection": "no calculation outlives the command",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/parent.py",
+    "remove": "os._exit(1)",
+    "with": "pass",
+    "test": "test_parent.py::test_killing_the_parent_ends_the_front"
   }
 ]

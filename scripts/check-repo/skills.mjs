@@ -1,6 +1,7 @@
-// Skills run only when the user calls them, on both hosts.
+// Skills run only when the user calls them, on both hosts; the one exception is named in `allowed.mjs`.
 import { existsSync } from 'node:fs';
 import { join, posix } from 'node:path';
+import { AGENT_SKILL } from './allowed.mjs';
 import { frontMatter, pluginOf, readText } from './files.mjs';
 
 const CLAUDE_OFF = /^disable-model-invocation:\s*true\s*(#.*)?$/;
@@ -21,6 +22,7 @@ export const checkSkills = (root, files) =>
   files
     .filter((path) => pluginOf(path) && posix.basename(path).toLowerCase() === 'skill.md')
     .flatMap((path) => {
+      if (path === AGENT_SKILL) return [];
       if (posix.basename(path) !== 'SKILL.md') return [`${path}: skills run only when called: the file must be named SKILL.md`];
       const openai = `${posix.dirname(path)}/agents/openai.yaml`;
       const claude = frontMatter(readText(root, path)).some((line) => CLAUDE_OFF.test(line));

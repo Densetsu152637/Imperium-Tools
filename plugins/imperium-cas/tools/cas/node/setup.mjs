@@ -43,11 +43,29 @@ export function lock(path) {
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       const holder = Number(readFileSync(path, 'utf8'));
-      if (!holder || alive(holder)) return false;
-      rmSync(path, { force: true });
+      if (!holder || alive(holder) || !discard(path, holder)) return false;
     }
   }
   return false;
+}
+
+/** Removes the lock of a process that is gone. Only the holder of the second lock may: two callers that both
+ * read the old holder could otherwise remove each other's new lock. */
+function discard(path, holder) {
+  const take = `${path}.take`;
+  try {
+    closeSync(openSync(take, 'wx'));
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    return false;
+  }
+  try {
+    if (Number(readFileSync(path, 'utf8')) !== holder) return false;
+    rmSync(path, { force: true });
+    return true;
+  } finally {
+    rmSync(take, { force: true });
+  }
 }
 
 function build(io, uv, folder, files) {
@@ -78,7 +96,13 @@ function build(io, uv, folder, files) {
 export function setup(io, yes) {
   const root = toolFolder(io);
   if (!root) return io.err('no absolute folder for user data is set\n'), NOT_SET_UP;
+  // A finished environment is never built again: another call may be using it.
+  if (ready(io)) return io.out('already set up; run `remove` first to build it again\n'), 0;
   const uv = findUv(io);
+  if (!uv && findUv({ ...io, cwd: null })) {
+    io.err('uv was found only in or below the current folder, which is never used; run setup from another folder\n');
+    return NOT_SET_UP;
+  }
   const version = uv && io.spawn(uv, ['--version'], { cwd: dirname(uv), env: {}, encoding: 'utf8' }).stdout;
   if (!uv || !recentEnough(version ?? '')) {
     io.err(`uv ${MIN_UV.join('.')} or newer is needed: https://docs.astral.sh/uv/getting-started/installation/\n`);
@@ -91,6 +115,8 @@ export function setup(io, yes) {
   mkdirSync(root, { recursive: true });
   if (!lock(`${folder}.lock`)) return io.err('setup is already running\n'), NOT_SET_UP;
   try {
+    // Another setup may have finished between the look above and the lock.
+    if (ready(io)) return io.out('ready\n'), 0;
     mkdirSync(folder, { recursive: true });
     build(io, uv, folder, files);
     return io.out('ready\n'), 0;
@@ -111,7 +137,7 @@ export function remove(io) {
   } catch {
     names = [];
   }
-  const own = names.filter((name) => /^[0-9a-f]{64}(\.lock)?$/.test(name));
+  const own = names.filter((name) => /^[0-9a-f]{64}(\.lock(\.take)?)?$/.test(name));
   for (const name of own) rmSync(join(root, name), { recursive: true, force: true });
   io.out(own.length ? 'removed\n' : 'nothing to remove\n');
   return 0;
