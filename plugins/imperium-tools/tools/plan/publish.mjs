@@ -8,21 +8,22 @@ import path from 'node:path';
 import { git, gitWith } from './git.mjs';
 import { runGh } from './github.mjs';
 import { appendHistory, readHistory } from './history.mjs';
-import { batchesOf, memoryRef, readMemory, refsNow, writeMemory } from './memory.mjs';
-import { decide, differing, REASON, remember } from './merge3.mjs';
+import { batchesOf, memoryRef, readMemory, rebuildMemory, refsNow, writeMemory } from './memory.mjs';
+import { changedFields, decide, differing, expect, REASON, remember, versionsOf } from './merge3.mjs';
 import { resolveOrigin } from './origin.mjs';
-import { changesOf, commitFiles, contentsOf, filesAlong, filesAt, filesOnDisk, homeOf, isAncestor, judgeFiles, labelOf, strangersIn } from './plan-git.mjs';
+import { changesOf, commitFiles, contentsOf, fieldReader, filesAlong, filesAt, filesOnDisk, homeOf, isAncestor, judgeFiles, labelOf, strangersIn } from './plan-git.mjs';
 import { attempt, err, idCompare, ok, usageErr } from './result.mjs';
 import { nodeRevision } from './revision.mjs';
 import { stateDir } from './state.mjs';
 import { commitChanges, holdLock, nodeFile, slug, withLock } from './store.mjs';
-import { clean } from './text.mjs';
+import { clean, showPair } from './text.mjs';
 import { sweepTemps } from './transaction.mjs';
 
 const CONFLICT_EXIT = 5;
 const NETWORK_MS = 120000;
 /** Longest list of IDs in a pull request, in characters: Windows takes about 32,000 for a whole command line. */
 const MAX_LIST = 6000;
+const FIELD_RE = /^[A-Za-z]{1,40}$/;
 const last = (f, k) => f[k]?.at(-1);
 const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -44,7 +45,7 @@ function checkVisibility({ gh, repo, branch }, live, f) {
 }
 
 /** Before anything changes: may we push there, what does the target branch hold, and whose is the batch branch? */
-function lookAtRemote(ctx, f) {
+function lookAtRemote(ctx, f, memory) {
   const { live } = ctx;
   const where = (ctx.originOf ?? resolveOrigin)(live.worktree);
   if (!where.ok) return where;
@@ -62,15 +63,13 @@ function lookAtRemote(ctx, f) {
   const fetched = gitWith(live.worktree, { timeout: NETWORK_MS }, 'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', remote.where.fetch, `+refs/heads/${live.base}:refs/remotes/origin/${live.base}`);
   if (!fetched.ok) return err(`branch ${live.base} could not be fetched, so nothing was published: ${fetched.error}`);
   const tip = /^([0-9a-f]+)\t/.exec(listed.value)?.[1] ?? null;
-  const refs = refsNow(live);
-  const memory = refs.ok ? readMemory(live, refs.value) : refs;
-  if (!memory.ok) return memory;
-  if (tip && !memory.value.commits.includes(tip)) return err(`branch ${remote.branch} on origin ends in ${tip.slice(0, 12)}, and that is no batch that this repository remembers. Either somebody else pushed to the branch, or a pull request of an older batch was reopened. Nothing was published. Look at that commit, then delete or rename the branch`);
+  if (tip && !memory.commits.includes(tip)) return err(`branch ${remote.branch} on origin ends in ${tip.slice(0, 12)}, and that is no batch that this repository remembers. Either somebody else pushed to the branch, or a pull request of an older batch was reopened. Nothing was published. Look at that commit, then delete or rename the branch`);
   // The commit of an old pull request that was reopened may be gone here.
   const hasTip = () => !tip || git(live.worktree, 'cat-file', '-e', `${tip}^{commit}`).ok;
-  if (!hasTip()) gitWith(live.worktree, { timeout: NETWORK_MS }, 'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', remote.where.fetch, `refs/heads/${remote.branch}`);
-  if (!hasTip()) return err(`the end of branch ${remote.branch} could not be fetched, so nothing was published`);
-  return ok({ ...remote, tip, open: open.value, memory: memory.value });
+  const got = hasTip() ? ok('') : gitWith(live.worktree, { timeout: NETWORK_MS }, 'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', remote.where.fetch, `refs/heads/${remote.branch}`);
+  if (!got.ok) return err(`the end of branch ${remote.branch} could not be fetched, so nothing was published: ${got.error}`);
+  if (!hasTip()) return err(`the end of branch ${remote.branch} was fetched and still cannot be read, so nothing was published. This repository seems to be damaged; "git fsck" says more`);
+  return ok({ ...remote, tip, open: open.value });
 }
 
 /** Push one commit to the batch branch, after asking once more where that is and who can read it. onRefused runs if it has certainly not arrived. */
@@ -106,13 +105,13 @@ function readTakes(values = []) {
 /** What changed between two sides, by node ID: { changed, added, removed, files, fields: Map<ID, [field]>, bytes: Map<ID, Buffer> }. */
 function summarize(from, to, contents) {
   const out = { changed: [], added: [], removed: [], files: [], fields: new Map(), bytes: new Map() };
+  const read = fieldReader(contents);
   for (const name of differing(from, to)) {
     const [a, b] = [contents.get(from.get(name)), contents.get(to.get(name))];
     const id = labelOf(name, b, a);
     if (!name.startsWith('nodes/')) { out.files.push(name); continue; }
     (a && b ? out.changed : b ? out.added : out.removed).push(id);
-    const [x, y] = [a, b].map((bytes) => (bytes ? attempt(() => JSON.parse(bytes.toString('utf8'))).value ?? {} : {}));
-    out.fields.set(id, a && b ? [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => /^[A-Za-z]{1,40}$/.test(k) && JSON.stringify(x[k]) !== JSON.stringify(y[k])).sort() : [b ? 'added' : 'removed']);
+    out.fields.set(id, a && b ? changedFields(read(from.get(name)), read(to.get(name))).filter((k) => FIELD_RE.test(k)).sort() : [b ? 'added' : 'removed']);
     if (a) out.bytes.set(id, a);
   }
   for (const list of [out.changed, out.added, out.removed]) list.sort(idCompare);
@@ -163,19 +162,26 @@ function askAfterRewrite(live, ids) {
     : `${live.base} was rewritten (a forced push), so nobody can tell what happened there to: ${list}. They need not have changed on both sides. Nothing was changed. ${decide}`;
 }
 
-/** What root is asked, for each reason with the IDs that have it: Map<REASON, [ID]>. */
-function askRoot(live, asked) {
-  const [both, earlier, unclear] = [REASON.both, REASON.earlier, REASON.unclear].map((reason) => asked.get(reason) ?? []);
+/** What root is asked. conflicts: [{ id, reason, fields, live, base }], the last two as objects of fields, or null for no node. */
+function askRoot(live, conflicts) {
+  const of = (reason) => conflicts.filter((c) => c.reason === reason);
+  const [both, unclear] = [REASON.both, REASON.unclear].map((reason) => of(reason).map((c) => c.id));
+  const names = (list) => list.map((c) => c.id).join(', ');
+  const values = (list) => list.flatMap((c) => c.fields.map((k) => {
+    const [there, here] = showPair(c.base?.[k], c.live?.[k]);
+    return `\n  ${c.id} ${FIELD_RE.test(k) ? k : 'another field'}: on ${live.base} ${there} | live ${here}`;
+  })).join('');
   const decide = 'Decide for each: publish --take live=<ID,...> or --take base=<ID,...>';
   return [
     ...(unclear.length ? [askAfterRewrite(live, unclear)] : []),
     ...(both.length ? [`changed both in the live plan and on ${live.base}: ${both.join(', ')}. Nothing was changed. ${decide}`] : []),
-    ...(earlier.length ? [`${live.base} brings back ${earlier.join(', ')}: this is an earlier version of ours that was replaced or discarded. Nothing was changed. ${decide}`] : []),
+    ...[[REASON.earlier, (ids) => `${live.base} brings back ${ids}: this is an earlier version of ours that was replaced or discarded`], [REASON.field, (ids) => `${live.base} changed ${ids} in a field that an earlier version of ours had changed too, and that version was replaced or discarded. A part of it may be back`]]
+      .filter(([reason]) => of(reason).length).map(([reason, say]) => `${say(names(of(reason)))}. Nothing was changed. ${decide}${values(of(reason))}`),
   ].join('\n');
 }
 
 /** Steps under the plan lock: compare, check, commit, take in, move HEAD. Returns what there is to push. */
-function prepare(ctx, take, remote) {
+function prepare(ctx, take, remote, known) {
   const { live } = ctx;
   const step = ctx.onStep ?? (() => {});
   step('plan locked');
@@ -196,18 +202,23 @@ function prepare(ctx, take, remote) {
   const mainline = target === head.value ? ok(new Map()) : filesAlong(live, head.value, target);
   if (!mainline.ok) return mainline;
   const isRewritten = target !== head.value && !isAncestor(live, head.value, target);
-  const tip = remote?.tip ? changesOf(live, [remote.tip]) : ok([null]);
+  const tip = remote?.tip ? changesOf(live, remote.tip) : ok(null);
   if (!tip.ok) return tip;
   const sideOf = new Map([...take].map(([name, { side }]) => [name, side]));
-  const { merged, conflicts, takenIn } = decide({ ...sides, mainline: mainline.value, ours: remote?.memory.ours, take: sideOf, isRewritten });
-  const contents = contentsOf(live, [...sides.old.values(), ...sides.base.values(), ...sides.live.values()]);
+  const end = remote?.tip ? filesAt(live, remote.tip) : ok(null);
+  if (!end.ok) return end;
+  const contents = contentsOf(live, [...[sides.old, sides.base, sides.live, end.value ?? new Map()].flatMap((side) => [...side.values()]), ...[...mainline.value.values()].flat(), ...[...(tip.value?.values() ?? [])].flatMap((c) => [c.before, c.after])].filter(Boolean));
   if (!contents.ok) return contents;
+  const read = fieldReader(contents.value);
+  const atEnd = tip.value && new Map([...tip.value].map(([name, { before, after }]) => [name, { content: after, fields: changedFields(read(before), read(after)) }]));
+  const ours = atEnd && known.commits.at(-1) !== remote.tip ? expect(known.ours, atEnd) : known.ours;
+  const { merged, conflicts, takenIn } = decide({ ...sides, read, mainline: mainline.value, ours, take: sideOf, isRewritten });
   const label = (name) => labelOf(name, ...['live', 'base', 'old'].map((s) => contents.value.get(sides[s].get(name))));
   const stray = [...take].filter(([name, { id }]) => !['live', 'base', 'old'].some((s) => sides[s].has(name)) || label(name) !== id).map(([, { id }]) => clean(id, 60));
   if (stray.length) return err(`--take names no node ${stray.join(', ')}; an ID must be written exactly. Nothing was changed`);
   if (conflicts.size) {
-    const asked = new Map(Object.values(REASON).map((reason) => [reason, [...conflicts].filter(([, x]) => x === reason).map(([name]) => label(name)).sort(idCompare)]));
-    return { ...err(askRoot(live, asked)), exit: CONFLICT_EXIT, data: { code: 'publish-conflict', ids: [...asked.values()].flat().sort(idCompare) } };
+    const asked = [...conflicts].map(([name, c]) => ({ ...c, id: label(name), live: read(sides.live.get(name)), base: read(sides.base.get(name)) })).sort((a, b) => idCompare(a.id, b.id));
+    return { ...err(askRoot(live, asked)), exit: CONFLICT_EXIT, data: { code: 'publish-conflict', ids: asked.map((c) => c.id) } };
   }
   step('merged');
   const judged = judgeFiles(live, merged, contents.value);
@@ -216,7 +227,7 @@ function prepare(ctx, take, remote) {
   step('checked');
 
   const summary = summarize(sides.base, merged, contents.value);
-  const tipFiles = remote?.tip && remote.open ? filesAt(live, remote.tip).value : null;
+  const tipFiles = remote?.open ? end.value : null;
   // An open pull request that still shows edits which are gone by now needs a commit without them.
   const isStale = Boolean(tipFiles) && !isAncestor(live, remote.tip, target) && differing(tipFiles, merged).length > 0;
   let commit = null;
@@ -249,17 +260,17 @@ function prepare(ctx, take, remote) {
   // The memory moves together with HEAD and the batch, before the push, so that no content can arrive without being known.
   const zeros = '0'.repeat(head.value.length);
   const memoryNow = (isRefused) => writeMemory(live, {
-    commits: [...new Set([...remote.memory.commits, ...(commit ? [commit] : [])])],
-    ours: remember({ ours: remote.memory.ours, base: sides.base, mainline: mainline.value, tip: tip.value[0], batch: new Map(commit ? differing(sides.base, merged).map((name) => [name, merged.get(name)]) : []), isRefused, takenIn }),
+    commits: [...new Set([...known.commits, ...(commit ? [commit] : [])])],
+    ours: remote ? remember({ ours, old: sides.old, base: sides.base, read, mainline: mainline.value, tip: atEnd, batch: commit ? versionsOf({ files: merged, base: sides.base, over: end.value, read }) : new Map(), isRefused, takenIn }) : known.ours,
   });
-  const memory = remote ? memoryNow(false) : ok(null);
+  const memory = memoryNow(false);
   if (!memory.ok) return memory;
-  // As long as there is no memory, it has to be built from the batches, so they stay until then.
-  const gone = remote || refs.value.memory ? [...batches.filter((b) => b.sha !== commit).map((b) => b.ref), ...refs.value.old.keys()] : [];
+  // The newest batch always stays: it shows that there has to be a memory.
+  const gone = [...(isNew ? batches : batches.slice(0, -1)).map((b) => b.ref), ...refs.value.old.keys()];
   const moves = [
     'start', 'option no-deref', target === head.value ? `verify HEAD ${head.value}` : `update HEAD ${target} ${head.value}`,
     ...(isNew ? [`create ${batchesOf(live)}${(batches.at(-1)?.n ?? 0) + 1} ${commit}`] : []),
-    ...(memory.value ? [`update ${memoryRef(live)} ${memory.value} ${refs.value.memory ?? zeros}`] : []),
+    `update ${memoryRef(live)} ${memory.value} ${refs.value.memory ?? zeros}`,
     ...gone.map((ref) => `delete ${ref}`), 'prepare', 'commit', '',
   ];
   const moved = gitWith(live.worktree, { input: moves.join('\n') }, 'update-ref', '--stdin');
@@ -301,10 +312,13 @@ function runPublish(ctx, f) {
   return holdPublishLock(ctx, () => {
     const step = ctx.onStep ?? (() => {});
     step('publish locked');
-    const remote = f['no-push'] ? ok(null) : lookAtRemote(ctx, f);
+    const refs = refsNow(ctx.live);
+    const memory = refs.ok ? readMemory(ctx.live, refs.value) : refs;
+    if (!memory.ok) return memory;
+    const remote = f['no-push'] ? ok(null) : lookAtRemote(ctx, f, memory.value);
     if (!remote.ok) return remote;
     step('fetched');
-    const done = withLock(ctx.dir, () => prepare(ctx, take.value, remote.value), ctx);
+    const done = withLock(ctx.dir, () => prepare(ctx, take.value, remote.value, memory.value), ctx);
     if (!done.ok) return done;
     const { commit, target, summary, takenIn, strangers, onRefused } = done.value;
     step('plan released');
@@ -368,9 +382,15 @@ function discard(ctx, f) {
   }, ctx));
 }
 
+function rebuild(ctx) {
+  const made = rebuildMemory(ctx.live);
+  return made.ok ? ok({ text: `publish remembers ${count(made.value.versions, 'version')} again, from the batches that are still here (${made.value.batches}). It does not know what other batches held, and may ask more often than needed`, data: made.value }) : made;
+}
+
 export function publishCommand(ctx, pos, f) {
   if (!ctx.live) return err('only a live plan is published; give --plan @<name>');
   if (pos.length > 1) return usageErr('publish takes no arguments; it always publishes the whole live plan');
-  if (f.discard) return f.discard.length > 1 || f.take || f['no-push'] ? usageErr('--discard takes one node and stands alone') : discard(ctx, f);
+  if (f.discard) return f.discard.length > 1 || f.take || f['no-push'] || f['rebuild-memory'] ? usageErr('--discard takes one node and stands alone') : discard(ctx, f);
+  if (f['rebuild-memory']) return f.take || f['no-push'] ? usageErr('--rebuild-memory stands alone') : holdPublishLock(ctx, () => rebuild(ctx));
   return runPublish(ctx, f);
 }

@@ -23,23 +23,22 @@ export function filesAt(live, commit, isAll = false) {
   return ok(new Map(rows.map(([, id, name]) => [name.slice(inside.length + 1), id]).filter(([name]) => isAll || isPlanFile(name))));
 }
 
-/** Run git log and read which plan files each commit changed against its first parent: [{ sha, changed: Map<name, blob ID or undefined for a deletion> }]. */
-function changesIn(live, input, ...args) {
+/** Run git log and read which plan files each commit changed against its first parent: [{ sha, changed: Map<name, { before, after }> }]. Both are blob IDs, or undefined where there is no file. */
+export function changesIn(live, input, ...args) {
   const { top, inside } = homeOf(live);
   const log = gitWith(top, { input }, 'log', '--first-parent', '--diff-merges=first-parent', '--format=%x01%H', '--raw', '--no-abbrev', '--no-renames', '-z', ...args, '--', `:(top,literal)${inside}`);
   if (!log.ok) return log;
+  const blob = (id) => (/^0+$/.test(id) ? undefined : id);
   return ok(log.value.split('\x01').slice(1).map((part) => {
-    const rows = [...part.matchAll(/:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\0([^\0]+)/g)].map(([, id, name]) => [name.slice(inside.length + 1), /^0+$/.test(id) ? undefined : id]);
+    const rows = [...part.matchAll(/:\d+ \d+ ([0-9a-f]+) ([0-9a-f]+) [A-Z]\d*\0([^\0]+)/g)].map(([, before, after, name]) => [name.slice(inside.length + 1), { before: blob(before), after: blob(after) }]);
     return { sha: /^[0-9a-f]+/.exec(part)[0], changed: new Map(rows.filter(([name]) => isPlanFile(name))) };
   }));
 }
 
-/** What single commits changed, in the order given: [Map<name, blob ID or undefined for a deletion>]. */
-export function changesOf(live, commits) {
-  const read = changesIn(live, `${commits.join('\n')}\n`, '--no-walk=unsorted', '--stdin');
-  if (!read.ok) return read;
-  const changedBy = new Map(read.value.map((c) => [c.sha, c.changed]));
-  return ok(commits.map((sha) => changedBy.get(sha) ?? new Map()));
+/** What one commit changed: Map<name, { before, after }>. */
+export function changesOf(live, commit) {
+  const read = changesIn(live, '', '--no-walk', commit);
+  return read.ok ? ok(read.value[0]?.changed ?? new Map()) : read;
 }
 
 /**
@@ -50,7 +49,7 @@ export function filesAlong(live, from, to) {
   const steps = changesIn(live, '', '--reverse', `${from}..${to}`);
   if (!steps.ok) return steps;
   const out = new Map();
-  for (const { changed } of steps.value) for (const [name, id] of changed) out.set(name, [...(out.get(name) ?? []), id]);
+  for (const { changed } of steps.value) for (const [name, { after }] of changed) out.set(name, [...(out.get(name) ?? []), after]);
   return ok(out);
 }
 
@@ -88,6 +87,19 @@ export function contentsOf(live, ids) {
     }
     return out;
   });
+}
+
+/** Reads a content ID as an object of its fields, null for undefined. A file that is no JSON object counts as one field. */
+export function fieldReader(contents) {
+  const known = new Map();
+  return (id) => {
+    if (id === undefined) return null;
+    if (!known.has(id)) {
+      const { value } = attempt(() => JSON.parse(contents.get(id).toString('utf8')));
+      known.set(id, value && typeof value === 'object' && !Array.isArray(value) ? value : { id });
+    }
+    return known.get(id);
+  };
 }
 
 /** Read a plan from files that need not be on disk, and run `check` on it: { plan, nodes, problems, wrong: first error or null }. */

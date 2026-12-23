@@ -3,17 +3,23 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { decide, REASON, remember } from '../../plugins/imperium-tools/tools/plan/merge3.mjs';
+import { addVersion, changedFields, decide, expect, REASON, remember, versionsOf } from '../../plugins/imperium-tools/tools/plan/merge3.mjs';
 import { git, good } from './live-helpers.mjs';
 import { gitCount, makePublishWorld, note, refs, state, tip } from './publish-helpers.mjs';
 import { items, LONG } from './shared-helpers.mjs';
 
 const ABC = [{ id: 'A', acceptance: items('A', 2) }, { id: 'B' }, { id: 'C' }];
 
-const { both, earlier, unclear } = REASON;
+const { both, earlier, field, unclear } = REASON;
 const f = (v) => new Map([['f', v]]);
-/** What we ever pushed of the file f: '1 2' is at the end of our branch and still expected, '(1)' is not. */
-const oursOf = (text) => f(text.split(' ').filter(Boolean).map((x) => ({ content: x.replace(/[()]/g, '') === '-' ? undefined : x.replace(/[()]/g, ''), isOut: !x.startsWith('(') })));
+/** Contents of one field, or of two as 't/n'. */
+const read = (v) => (v === undefined ? null : v.includes('/') ? { id: 'f', t: v.split('/')[0], n: v.split('/')[1] } : { id: 'f', t: v });
+/** What we ever pushed of the file f: '1 2' is at the end of our branch and still expected, '(1)' is not. '1:n' changed n; without, t. */
+const oursOf = (text) => f(text.split(' ').filter(Boolean).map((x) => {
+  const [value, names = value === '-' ? 'id' : 't'] = x.replace(/[()]/g, '').split(':');
+  return { content: value === '-' ? undefined : value, fields: names.split('+'), out: x.startsWith('(') ? null : names.split('+') };
+}));
+const reasonOf = (r) => r.conflicts.get('f')?.reason;
 
 test('a file is taken from the side that changed; our own batch coming back is no conflict', () => {
   const m = (o) => new Map(Object.entries(o).filter(([, v]) => v));
@@ -24,13 +30,13 @@ test('a file is taken from the side that changed; our own batch coming back is n
     [[null, '1', null], '1'], [[null, null, '1'], '1', 'taken'], [['1', null, '1'], null], [['1', '1', null], null, 'taken'], [['1', null, '2'], undefined, 'conflict'], [['1', '2', null], undefined, 'conflict'], [[null, '1', '2'], undefined, 'conflict'],
   ];
   for (const [[o, l, b, k], want, kind] of cases) {
-    const r = decide({ old: m({ f: o }), live: m({ f: l }), base: m({ f: b }), ours: oursOf(k ?? '') });
+    const r = decide({ read, old: m({ f: o }), live: m({ f: l }), base: m({ f: b }), ours: oursOf(k ?? '') });
     const text = JSON.stringify([o, l, b, k]);
     assert.deepEqual([r.conflicts.size, r.takenIn.length], [kind === 'conflict' ? 1 : 0, kind === 'taken' ? 1 : 0], text);
     if (kind !== 'conflict') assert.equal(r.merged.get('f') ?? null, want, text);
   }
-  assert.equal(decide({ old: m({ f: '1' }), live: m({ f: '2' }), base: m({ f: '1' }), take: new Map([['f', 'base']]) }).merged.get('f'), '2'); // no conflict, so nothing to take; that is what --discard is for
-  for (const [side, want] of [['live', '2'], ['base', '3']]) assert.equal(decide({ old: m({ f: '1' }), live: m({ f: '2' }), base: m({ f: '3' }), take: new Map([['f', side]]) }).merged.get('f'), want);
+  assert.equal(decide({ read, old: m({ f: '1' }), live: m({ f: '2' }), base: m({ f: '1' }), take: new Map([['f', 'base']]) }).merged.get('f'), '2'); // no conflict, so nothing to take; that is what --discard is for
+  for (const [side, want] of [['live', '2'], ['base', '3']]) assert.equal(decide({ read, old: m({ f: '1' }), live: m({ f: '2' }), base: m({ f: '3' }), take: new Map([['f', side]]) }).merged.get('f'), want);
 });
 
 test('what the target branch went through decides whose content is the newer one', () => {
@@ -38,21 +44,29 @@ test('what the target branch went through decides whose content is the newer one
   const cases = [
     // old, live, contents on the target branch, ours -> merged, or the reason to ask
     ['0', '1', ['1', '0'], '1', '0'], // ours was merged and reverted, and nobody went on from it
-    ['0', '2', ['1', '0'], '1', both], // the same, but the live plan went on
+    ['0', '2', ['1', '0'], '1', field], // the same, but the live plan went on
     ['0', '2', ['1', '2'], '1 2', '2'], ['0', '3', ['1', '2'], '1 2', '3'], ['0', '0', ['1', '2'], '1 2', '0'], // all ours, one after the other
     ['0', '2', ['2', '1'], '1 2', earlier], ['0', '3', ['2', '1'], '1 2', earlier], // back to an earlier batch
     ['0', '1', ['1', null], '1', null], ['1', null, [null], '-', null], ['1', null, [null, '1'], '-', '1'], // deletions
     ['0', '1', ['5', '0'], '', both], ['0', '0', ['5', '0'], '', '0'],
-    ['0', '1', ['1', '2', '1', '5'], '2', '5'], // the target branch came back to the content of the live plan and went on
-    ['0', '1', ['1', '0', '2', '5'], '2', both], ['0', '1', ['2', '1', '5'], '2', '5'], // ours came after the content of the live plan, or before it
-    ['0', '0', ['1', '5'], '1', both], // ours was discarded here, merged there, and changed there by somebody
+    ['0', '1', ['1', '2', '1', '5'], '2', field], ['0', '1', ['1', '2', '1', '5'], '', '5'], // the target branch came back to the content of the live plan and went on
+    ['0', '1', ['1', '0', '2', '5'], '2', field], ['0', '1', ['2', '1', '5'], '2', field], // ours came after the content of the live plan, or before it
+    ['0', '0', ['1', '5'], '1', field], // ours was discarded here, merged there, and changed there by somebody
     // An earlier content of ours that is not expected any more is never taken in, whatever happened around it.
     ['0', '0', ['1'], '(1)', earlier], ['2', '2', ['1'], '(1) (2)', earlier], ['2', '3', ['1'], '(1) (2)', earlier], ['0', '0', ['5', '0', '1'], '(1)', earlier],
     ['0', '3', ['3', '1'], '(1) 3', earlier], ['0', '0', [null], '(-)', earlier], ['0', '3', ['1', '2'], '(1) 2', earlier], ['0', '1', ['1'], '(1)', '1'],
+    // Git merges line by line: a field of an earlier version comes back beside a change of somebody else.
+    ['0/a', '0/a', ['5/a', '5/b'], '0/b:n', field], ['5/a', '5/a', ['5/b'], '(0/b:n)', field], ['0/a', '0/a', ['5/a'], '(0/b:n)', '5/a'], ['0/b', '0/b', ['0/c'], '0/b:n', '0/c'],
+    ['0/b', '0/b', ['0/b', '5/b'], '(1/b:t)', field], ['0/a', '0/a', ['5/a', '5/b', '5/a'], '(0/b:n)', '5/a'], ['0/a', '0/a', ['0/b', '0/a', '5/a'], '(0/b:n)', '5/a'], ['0/a', '0/a', ['0/b', '5/a'], '(0/b:n)', both],
+    // Only what our branch changes can arrive; whoever puts our whole file there decides about the rest of it.
+    ['5/a', '5/a', ['0/b'], '0/b:n', earlier], ['0/a', '0/c', ['0/b'], '0/b:n', '0/c'], [null, '0/c', ['5/a', '0/b'], '0/b:id+t+n', earlier], ['0/a', '0/c', ['0/b', '1/a'], '0/b:n 1/a:t+n', '0/c'],
+    [null, '0/c', ['0/b'], '0/b:id+t+n', '0/c'], [null, '0/c', ['0/b', '1/a'], '0/b:id+t+n 1/a:id+t+n', '0/c'], [null, '0/c', ['0/b', '1/a'], '(9/z:n) 0/b:id+t+n 1/a:id+t+n', '0/c'], ['0/a', '0/c', [null, '1/a'], '- 1/a:t+n', '0/c'], ['0/a', '0/c', ['0/b', '5/d'], '0/b:n 5/d:n', earlier],
+    // What counts is the way since the target branch last had the live content, or since the old one.
+    ['0/a', '0/a', ['0/a', '0/b', '0/a', '5/a'], '(0/b:n)', '5/a'], ['0/a', '0/b', ['5/a', '0/b', '0/a'], '(0/c:n)', field], ['0/a', '1/a', ['0/b'], '(2/a:t)', both],
   ];
   for (const [o, l, values, ours, want] of cases) {
-    const r = decide({ old: side(o), live: side(l), base: side(values.at(-1)), mainline: f(values.map((v) => v ?? undefined)), ours: oursOf(ours) });
-    assert.equal(r.conflicts.get('f') ?? r.merged.get('f') ?? null, want, JSON.stringify([o, l, values, ours]));
+    const r = decide({ read, old: side(o), live: side(l), base: side(values.at(-1)), mainline: f(values.map((v) => v ?? undefined)), ours: oursOf(ours) });
+    assert.equal(reasonOf(r) ?? r.merged.get('f') ?? null, want, JSON.stringify([o, l, values, ours]));
   }
 });
 
@@ -129,18 +143,18 @@ test('after a rewrite of the target branch root decides wherever contents may ha
     // old, live, base, what the new line shows, ours -> merged, or the reason to ask
     ['0', '1', '0', [], '', '1'], ['1', '1', '0', ['0'], '', '0'], ['0', '0', '0', [], '1', '0'], ['0', '1', '1', ['1'], '1', '1'],
     ['0', '1', '0', [], '1', unclear], ['0', '0', '1', ['1'], '1', unclear], ['0', '0', '5', ['5'], '1', unclear],
-    ['0', '1', '0', ['1', '0'], '', unclear], ['0', '1', '5', ['5'], '', unclear], ['0', '0', '1', ['1'], '(1)', earlier], ['0', '0', '5', ['5'], '(1)', '5'], ['1', '2', '0', [], '(1)', unclear],
+    ['0', '1', '0', ['1', '0'], '', unclear], ['0', '1', '5', ['5'], '', unclear], ['0', '0', '1', ['1'], '(1)', earlier], ['0', '0', '5', ['5'], '(1)', field], ['1', '2', '0', [], '(1)', unclear],
   ];
   for (const [o, l, b, line, ours, want] of cases) {
-    const r = decide({ old: f(o), live: f(l), base: f(b), mainline: line.length ? f(line) : new Map(), ours: oursOf(ours), isRewritten: true });
-    assert.equal(r.conflicts.get('f') ?? r.merged.get('f'), want, JSON.stringify([o, l, b, line, ours]));
+    const r = decide({ read, old: f(o), live: f(l), base: f(b), mainline: line.length ? f(line) : new Map(), ours: oursOf(ours), isRewritten: true });
+    assert.equal(reasonOf(r) ?? r.merged.get('f'), want, JSON.stringify([o, l, b, line, ours]));
   }
   const r = { old: f('0'), live: f('1'), base: f('0'), ours: oursOf('1'), isRewritten: true };
-  assert.deepEqual(['live', 'base'].map((side) => decide({ ...r, take: f(side) }).merged.get('f')), ['1', '0']);
+  assert.deepEqual(['live', 'base'].map((side) => decide({ ...r, read, take: f(side) }).merged.get('f')), ['1', '0']);
 });
 
 test('every content that was pushed stays known; it is expected as long as it ends our branch and has not arrived', () => {
-  const text = (ours) => ours.get('f').map((x) => (x.isOut ? x.content ?? '-' : `(${x.content ?? '-'})`)).join(' ');
+  const text = (ours) => ours.get('f').map((x) => (x.out ? x.content ?? '-' : `(${x.content ?? '-'})`)).join(' ');
   const cases = [
     // ours, base, way of the target branch, end of our branch (null: gone), new batch, more -> ours
     ['1', '0', [], '1', undefined, {}, '1'], ['1', '0', [], null, undefined, {}, '(1)'], ['1', '1', ['1'], '1', undefined, {}, '(1)'], ['1', '5', ['1', '5'], '1', undefined, {}, '(1)'],
@@ -149,12 +163,34 @@ test('every content that was pushed stays known; it is expected as long as it en
     ['(1) (2)', '1', ['1'], null, undefined, { takenIn: ['f'] }, '(2)'], ['(1) (2)', '1', ['1'], null, undefined, { takenIn: ['g'] }, '(1) (2)'], ['-', '0', [], '-', '1', {}, '- 1'],
   ];
   const value = (x) => (x === '-' ? undefined : x);
+  const change = (x) => f({ content: value(x), fields: [x === '-' ? 'id' : 't'], out: [x === '-' ? 'id' : 't'] });
+  const after = (ours, base, line, tip, more = {}) => remember({ ours: oursOf(ours), old: f('0'), read, base: f(base), mainline: line.length ? f(line) : new Map(), tip: tip && change(tip), ...more });
   for (const [ours, base, line, tip, batch, more, want] of cases) {
-    const r = remember({ ours: oursOf(ours), base: f(base), mainline: line.length ? f(line) : new Map(), tip: tip && f(value(tip)), batch: batch && f(batch), ...more });
-    assert.equal(text(r), want, JSON.stringify([ours, base, line, tip, batch, more]));
+    assert.equal(text(after(ours, base, line, tip, { batch: batch && change(batch), ...more })), want, JSON.stringify([ours, base, line, tip, batch, more]));
   }
   // The end of our branch says nothing of a file that it does not change.
-  assert.equal(text(remember({ ours: oursOf('-'), base: f('0'), tip: new Map() })), '(-)');
+  assert.equal(text(after('-', '0', [], null, { tip: new Map() })), '(-)');
+});
+
+test('a version is expected with the fields that have not arrived, and not at all once somebody else was at them', () => {
+  const cases = [
+    // ours, old, way of the target branch, end of our branch -> fields that are still expected
+    ['1/b:t+n', '0/a', [], '1/b', 't+n'], ['0/b:n 1/b:t+n', '0/a', ['0/b'], '1/b', 't'], ['0/b:n', '0/a', ['5/a'], '0/b', 'n'], ['0/b:n', '0/a', ['0/c'], '0/b', ''],
+    ['0/b:n', '0/a', ['5/a', '5/b', '5/a'], '0/b', ''], ['0/b:n', '0/a', [undefined], '0/b', ''], ['0/b:id+t+n', undefined, ['0/b'], '0/b', ''], ['0/b:n', '0/a', ['0/c', '0/a'], '0/b', 'n'],
+    ['-', '0/a', ['5/a'], undefined, ''], ['-', '0/a', [], undefined, 'id'], ['-', '0/a', ['0/c', '0/a'], undefined, 'id'], ['1/b:t+n', '0/a', ['1/a', '0/a'], '1/b', ''], ['1/b:t+n -', '0/a', ['1/b', undefined], '1/b', ''],
+  ];
+  for (const [ours, old, line, tip, want] of cases) {
+    const next = remember({ ours: oursOf(ours), old: f(old), read, base: f(line.length ? line.at(-1) : old), mainline: line.length ? f(line) : new Map(), tip: f({ content: tip, fields: ['id', 't', 'n'] }) });
+    assert.equal(next.get('f').find((x) => x.content === tip).out?.join('+') ?? '', want, JSON.stringify([ours, old, line, tip]));
+  }
+  // The same content was pushed, or almost, on another target branch: what the end of our branch really changes counts.
+  assert.deepEqual(expect(oursOf('0/b:t+n (0/c:n)'), f({ content: '0/b', fields: ['n'] })).get('f').map((x) => x.out), [['n'], null]);
+  const versions = (over) => versionsOf({ files: f('1/a'), base: f('0/a'), over: over && f(over), read }).get('f');
+  assert.deepEqual([versions(null), versions('0/b')], [{ content: '1/a', fields: ['t'], out: ['t'] }, { content: '1/a', fields: ['t'], out: ['t', 'n'] }]);
+  const ours = oursOf('(0/b:n)');
+  addVersion(ours, 'f', { content: '0/b', fields: ['t'], out: null });
+  assert.deepEqual(ours.get('f'), [{ content: '0/b', fields: ['n', 't'], out: null }]);
+  assert.deepEqual([[null, null], [null, { id: 1, t: 2 }], [{ id: 1, t: 2 }, null], [{ id: 1, t: [1], n: 1 }, { id: 1, t: [1, 2] }]].map(([a, b]) => changedFields(a, b).join('+')), ['', 'id+t', 'id', 't+n']);
 });
 
 /** Files of nodes as they are on the target branch now, to put them back later. */
@@ -188,7 +224,7 @@ test('a revert and a deletion on the target branch stay, after a squash merge th
   w.good();
   w.squash({ keepBranch: true });
   assert.equal(w.good().commit, null);
-  assert.deepEqual(refs(w), []);
+  assert.equal(refs(w).length, 1); // the last batch stays, to show that there has to be a memory
   putBack(w, before);
   remove(w, 'D');
   note(w, 'B', 'something else');
@@ -258,7 +294,7 @@ test('a discarded edit that was merged and then changed by somebody is a conflic
   w.editUp('A', { title: 'theirs' });
   const stopped = w.publish();
   assert.deepEqual([stopped.exit, stopped.data], [5, { code: 'publish-conflict', ids: ['A'] }]);
-  assert.match(stopped.error, /^changed both in the live plan and on main: A\./);
+  assert.match(stopped.error, /^main changed A in a field that an earlier version of ours had changed too.*\n {2}A notes: on main "too early" \| live ""$/);
   assert.deepEqual([JSON.parse(w.file('A')).notes, JSON.parse(w.file('A')).title], ['', 'A']);
   assert.deepEqual(w.good(['--take', 'live=A']).nodes.changed, ['A']);
 });

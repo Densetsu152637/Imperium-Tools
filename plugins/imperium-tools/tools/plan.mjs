@@ -21,6 +21,7 @@
 //   accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes|no [--reason <why>]   judge the merged work
 //   live init --plan <dir> --name <n> --dir <new folder> --base <branch> | live list    one live copy for everybody: @<n>
 //   publish [--no-push] [--allow-public] [--take live=<ID,...>|base=<ID,...>] | publish --discard <ID> --note <why>
+//   publish --rebuild-memory                  if publish says that it lost what it remembers of its batches
 //   live adopt --from <folder> --dry-run                  what another copy of the plan holds that the live one does not
 //   claim take <ID> [--worktree <folder> --branch b --holder who] | claim takeover <ID> --note <why> | claim list [--all]
 //   claim drop <ID> --note <why> [--force]
@@ -71,7 +72,7 @@ import { adoptCommand, unpublished, verifyHistory } from './plan/verify.mjs';
 import { VERSION } from './plan/version.mjs';
 
 const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|sync|complete|accept|update|claim|live|publish|history|gate|repo|revision|show|list|ready|oversplit|check|repair|render|view|import-md --plan <dir or @name> [--json] [--if-node <revision>] [--if-graph <revision>] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
-const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps', 'keep-current', 'branch-copy', 'all', 'no-push', 'allow-public', 'dry-run', 'verify']);
+const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps', 'keep-current', 'branch-copy', 'all', 'no-push', 'allow-public', 'rebuild-memory', 'dry-run', 'verify']);
 /**
  * Flags that take a value, each with what the value names. 'number' marks a flag that names a node's items by their
  * position. Positions move when a node is split, merged or edited, so `run` refuses such a flag without --if-node, whatever
@@ -93,7 +94,7 @@ const FLAG_COMMANDS = {
   holds: ['list', 'ready'], force: ['view', 'set', 'claim'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync'], overlaps: ['sync'], 'max-seconds': ['sync'], 'keep-current': ['repair'],
   worktree: ['claim'], branch: ['claim'], holder: ['claim'], token: ['claim'], held: ['claim'], free: ['claim'], all: ['claim'],
   name: ['live'], dir: ['live'], base: ['live'], actor: ['history'], since: ['history'], evidence: ['update'],
-  take: ['publish'], discard: ['publish'], 'no-push': ['publish'], 'allow-public': ['publish'], from: ['live'], 'dry-run': ['live'], verify: ['history'], 'accept-history': ['sync'],
+  take: ['publish'], discard: ['publish'], 'no-push': ['publish'], 'allow-public': ['publish'], 'rebuild-memory': ['publish'], from: ['live'], 'dry-run': ['live'], verify: ['history'], 'accept-history': ['sync'],
   prs: ['complete'], 'revert-cleared': ['complete'], met: ['accept'], unmet: ['accept'], 'title-covered': ['accept'],
 };
 
