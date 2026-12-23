@@ -10,7 +10,10 @@ const { run } = await import(pathToFileURL(path.join(TOOLS, 'plan.mjs')));
 const GOLDEN = new URL('./golden/no-external.json', import.meta.url);
 
 test('a plan without externalPlans gives the output of 0.2.1', () => {
-  const tmp = makeTmp();
+  // The tool prints resolved paths, and a Windows temporary folder can be named in its short 8.3 form.
+  const tmp = fs.realpathSync.native(makeTmp());
+  /** A string with the temporary folder named, and the separators after it in one form on every system. */
+  const portable = (text) => text.replaceAll(tmp, '<tmp>').replace(/<tmp>[\\/\w.]*/g, (p) => p.replaceAll('\\', '/'));
   try {
     const dir = path.join(tmp, 'plan');
     const env = { IMPERIUM_PLAN_CACHE_DIR: path.join(tmp, 'cache'), IMPERIUM_PLAN_STATE_DIR: path.join(tmp, 'state'), IMPERIUM_PLAN_NOW: '2026-01-02T00:00:00.000Z' };
@@ -18,7 +21,7 @@ test('a plan without externalPlans gives the output of 0.2.1', () => {
     const seen = [];
     const record = (...args) => {
       const r = plan(...args);
-      seen.push([args.join(' '), r.ok, r.ok ? r.value : r.error, r.code ?? 0, r.notes ?? []].map((x) => JSON.parse(JSON.stringify(x).replaceAll(JSON.stringify(tmp).slice(1, -1), '<tmp>').replace(/<tmp>\\\\/g, '<tmp>/'))));
+      seen.push(JSON.parse(JSON.stringify([args.join(' '), r.ok, r.ok ? r.value : r.error, r.code ?? 0, r.notes ?? []]), (_key, v) => (typeof v === 'string' ? portable(v) : v)));
     };
     record('init', '--title', 'Game');
     record('add', 'a', '--title', 'First', '--size', 'large', '--status', 'done', '--repo', 'acme/game');
