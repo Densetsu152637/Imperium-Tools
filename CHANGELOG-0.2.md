@@ -27,3 +27,27 @@ Several people and agents can now work from one plan at once. The everyday flow 
 
 - Roles prevent mistakes, not intent: nothing stops an agent from claiming to be the coordinating session or from editing the plan files directly.
 - Keep a live plan on a local disk, not on a network drive or a synced folder.
+
+### 0.2.1
+
+`publish` no longer changes your live plan by itself. If somebody else changed the plan on the target branch, it asks you first.
+
+#### Changed
+
+- **It asks about changes made by others.** `publish` lists them node by node and field by field, reverts included, and stops. Answer with `--take main` (take their version) or `--take live` (keep yours, which the next pull request writes over theirs), and add the `--digest` that the list printed. To answer for single nodes, write `--take main=<ID,...>` or `--take live=<ID,...>`. It asks about harmless changes too.
+- **`--take base=` is gone.** It is now `--take main=`. Change any script that uses it.
+- Abandoned pull requests no longer pile up records in your repository.
+
+#### Fixed
+
+- An edit that you had discarded could come back into the live plan after an older pull request was reopened.
+- After a forced push, or in a shallow clone, `publish` could say that a node was changed on both sides when it was not.
+- `update` suggests `claim renew` only when the refused command had `--evidence`.
+
+#### Coming from 0.2.0
+
+- Your plan needs no conversion. Update every copy that runs `publish`: 0.2.0 still takes changes in by itself.
+
+#### Known limit
+
+- A merge pushed straight to the target branch, without a pull request, that keeps the pusher's side and drops an already published change is not noticed: the next `publish` writes your version again without asking ([#30](https://github.com/Densetsu152637/Imperium-Tools/issues/30)).
