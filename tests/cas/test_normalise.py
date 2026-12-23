@@ -98,6 +98,14 @@ REWRITINGS = [
     ("x\u00b2.5", None),
     ("x\u00b2e3", None),
     ("sin\u00b2(x)", None),
+    ("exp\u00b2(x)", None),
+    ("erf\u00b2(4)", None),
+    ("gamma\u00b2 (x)", None),
+    ("sqrt\u00b2(x)", None),
+    ("Abs\u00b2 (x)", None),
+    ("x\u00b2 (y+1)", None),  # a name may be a function: refused
+    ("(x)\u00b2(y)", "x^2*y"),
+    ("x\u00b2 != 3", "x^2 != 3"),
     ("x\u00b23", None),
 ]
 

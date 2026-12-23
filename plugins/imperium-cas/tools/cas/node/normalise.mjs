@@ -73,8 +73,12 @@ function superscripts(text, changed) {
     if (digits === '') throw new Refused('a superscript minus stands without its digits');
     const before = text.slice(0, at).trimEnd();
     const after = text.slice(at + found.length).trimStart();
-    const touches = new RegExp(`(?:[!^\u207b${SUPERSCRIPTS}]|\\*\\*)$`).test(before) || new RegExp(`^(?:[!^.\\d\u207b${SUPERSCRIPTS}]|\\*\\*|[eE][+-]?\\d)`).test(after);
+    const touches = new RegExp(`(?:[!^\u207b${SUPERSCRIPTS}]|\\*\\*)$`).test(before) || new RegExp(`^(?:!(?!=)|[\\^.\\d\u207b${SUPERSCRIPTS}]|\\*\\*|[eE][+-]?\\d)`).test(after);
     if (touches) throw new Refused('a superscript touches a digit or another power: write the powers with ^ and brackets');
+    // Any name may be a function here: name, superscript, bracket could be a power of its value or a product.
+    if (after.startsWith('(') && /\p{L}[\p{L}\p{N}_]*$/u.test(before)) {
+      throw new Refused('a superscript between a name and a bracket: write f(x)^2, or x^2*(y)');
+    }
     if (/(?:sin|cos|tan|cot|sec|csc|sinh|cosh|tanh|log|ln)$/.test(before)) throw new Refused('a power on a function name: write it as sin(x)^2');
     changed.add('superscript');
     return found.startsWith('\u207b') ? `^(-${digits})` : `^${digits}`;
