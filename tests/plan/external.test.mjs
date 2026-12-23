@@ -1,0 +1,198 @@
+// Dependencies on nodes of another repository's plan, with two small repositories: `game` depends on `engine`.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { makeTmp, rmTmp, TOOLS } from './helpers.mjs';
+
+const { run } = await import(pathToFileURL(path.join(TOOLS, 'plan.mjs')));
+
+const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+/** Two repositories with a plan each in docs/plan, and no network anywhere. */
+function fixture(t) {
+  const tmp = makeTmp();
+  t.after(() => rmTmp(tmp));
+  const env = { IMPERIUM_PLAN_CACHE_DIR: path.join(tmp, 'cache'), IMPERIUM_PLAN_STATE_DIR: path.join(tmp, 'state'), IMPERIUM_PLAN_NOW: '2026-01-02T00:00:00.000Z' };
+  const repo = (name) => {
+    const root = path.join(tmp, name);
+    const dir = path.join(root, 'docs', 'plan');
+    fs.mkdirSync(root, { recursive: true });
+    git(root, 'init', '-q', '-b', 'main');
+    git(root, 'remote', 'add', 'origin', `https://github.com/acme/${name}.git`);
+    const call = (args, more = {}) => run([...args, '--plan', dir], { env: { ...env, ...more.env }, cwd: root, github: more.github });
+    const ok = (...args) => {
+      const r = call(args);
+      assert.equal(r.ok, true, `${args.join(' ')}: ${r.error}`);
+      return r;
+    };
+    const commit = () => { git(root, 'add', '-A'); git(root, 'commit', '-q', '--allow-empty', '-m', 'plan'); };
+    ok('init', '--title', name);
+    return { root, dir, call, ok, commit };
+  };
+  const engine = repo('engine');
+  engine.ok('add', 'render', '--title', 'Renderer <b>|x|', '--size', 'large');
+  engine.ok('add', 'audio', '--title', 'Audio', '--size', 'large', '--status', 'done');
+  engine.commit();
+  const game = repo('game');
+  game.ok('add', 'level', '--title', 'Level', '--size', 'large');
+  return { tmp, env, engine, game };
+}
+
+const DECLARE = ['external', 'add', 'engine', '--repo', 'acme/engine', '--path', 'docs/plan'];
+const ready = (p) => p.ok('ready', '--json');
+const errors = (p) => JSON.parse(p.call(['check', '--json']).value).findings;
+
+test('declaring: safe names and paths only, and never a name that would capture a local reference', (t) => {
+  const { game } = fixture(t);
+  for (const [name, args] of [['Engine', []], ['e_1', []], ['engine', ['--path', '../x']], ['engine', ['--path', '/abs']], ['engine', ['--path', 'C:/x']], ['engine', ['--repo', 'a/../b']], ['engine', ['--branch', '-x']]]) {
+    assert.equal(game.call(['external', 'add', name, '--repo', 'acme/engine', '--path', 'docs/plan', ...args]).ok, false, `${name} ${args}`);
+  }
+  const undeclared = game.call(['dep', 'add', 'level', 'engine:audio']);
+  assert.match(undeclared.error, /external add engine --repo/);
+  assert.match(game.call(['add', 'b', '--title', 'B', '--depends', 'engine:audio']).error, /external add engine/);
+  game.ok(...DECLARE);
+  assert.match(game.ok('external', 'list').value, /engine {2}acme\/engine {2}docs\/plan {2}main {2}not linked/);
+  game.ok('dep', 'add', 'level', 'engine:audio');
+  assert.match(game.call(['external', 'remove', 'engine']).error, /level still depends on engine/);
+  game.ok('dep', 'rm', 'level', 'engine:audio');
+  game.ok('external', 'remove', 'engine');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(game.dir, 'plan.json'), 'utf8')).externalPlans, undefined);
+
+  // A dependency written by hand before the name was declared stays local.
+  const file = path.join(game.dir, 'nodes', 'level.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), depends: ['engine:old'] }));
+  assert.match(game.call(DECLARE).error, /engine:old is already in this plan/);
+});
+
+test('ready: unknown without facts, then the rule of a local dependency, offline', (t) => {
+  const { game, engine } = fixture(t);
+  game.ok(...DECLARE);
+  game.ok('add', 'sound', '--title', 'Sound', '--depends', 'engine:audio', '--size', 'large');
+  game.ok('add', 'view', '--title', 'View', '--depends', 'engine:render', '--size', 'large');
+  const before = ready(game);
+  assert.deepEqual(JSON.parse(before.value), ['level']);
+  assert.match(before.notes.join('\n'), /unknown, so not ready: sound waits for engine:audio: no facts yet/);
+  assert.ok(errors(game).some((f) => f.level === 'warning' && f.code === 'external-unknown'));
+
+  game.ok('external', 'link', 'engine', engine.root);
+  const after = ready(game);
+  assert.deepEqual(JSON.parse(after.value), ['level', 'sound']);
+  assert.doesNotMatch(after.notes.join('\n'), /unknown/);
+  assert.equal(git(engine.root, 'status', '--porcelain'), '', 'the other repository is not written');
+
+  // Only what is committed to the counted branch counts.
+  engine.ok('set', 'render', 'status', 'done', '--force', '--note', 'x');
+  assert.deepEqual(JSON.parse(ready(game).value), ['level', 'sound']);
+  engine.commit();
+  assert.deepEqual(JSON.parse(ready(game).value), ['level', 'sound', 'view']);
+});
+
+test('check: a missing node is an error, an alias is followed, a cycle through both plans is found', (t) => {
+  const { game, engine } = fixture(t);
+  game.ok(...DECLARE);
+  game.ok('external', 'link', 'engine', engine.root);
+  game.ok('dep', 'add', 'level', 'engine:nothing');
+  assert.ok(errors(game).some((f) => f.level === 'error' && /no node nothing/.test(f.message)));
+  assert.match(ready(game).notes.join('\n'), /has no node nothing/);
+  game.ok('dep', 'rm', 'level', 'engine:nothing');
+
+  engine.ok('add', 'mixer', '--title', 'Mixer', '--size', 'large');
+  engine.ok('add', 'music', '--title', 'Music', '--size', 'large');
+  engine.ok('merge', 'mixer', 'music', '--as', 'mixer');
+  engine.commit();
+  game.ok('dep', 'add', 'level', 'engine:music');
+  assert.ok(errors(game).some((f) => f.code === 'external-alias' && /engine:music is now engine:mixer/.test(f.message)));
+  assert.match(game.ok('show', 'level').value, /engine:music is now engine:mixer/);
+
+  engine.ok('external', 'add', 'mygame', '--repo', 'Acme/game', '--path', 'docs/plan');
+  engine.ok('dep', 'add', 'mixer', 'mygame:level');
+  engine.commit();
+  const cycle = errors(game).find((f) => f.code === 'external-cycle');
+  assert.match(cycle?.message ?? '', /engine:mixer/);
+  assert.match(cycle.message, /level/);
+});
+
+test('refresh: facts from the linked checkout or gh are stored, used with their age, and nothing else is read', (t) => {
+  const { tmp, env, game, engine } = fixture(t);
+  game.ok(...DECLARE);
+  game.ok('dep', 'add', 'level', 'engine:audio');
+  const asked = [];
+  const file = (name) => fs.readFileSync(path.join(engine.dir, name), 'utf8');
+  const blob = (text) => ({ text, byteSize: Buffer.byteLength(text), isTruncated: false });
+  const github = (args) => {
+    asked.push(args);
+    const data = args.some((a) => a.includes('qualifiedName'))
+      ? { ref: { target: { oid: 'a'.repeat(40), committedDate: '2026-01-01T00:00:00Z' } } }
+      : { plan: blob(file('plan.json')), nodes: { entries: fs.readdirSync(path.join(engine.dir, 'nodes')).map((name) => ({ name, object: blob(file(`nodes/${name}`)) })) } };
+    return { ok: true, value: JSON.stringify({ data: { repository: data } }) };
+  };
+  assert.equal(game.call(['external', 'refresh'], { github }).code, 0);
+  assert.equal(asked.length, 2);
+  assert.ok(!asked.flat().some((a) => /render|audio|Renderer/.test(a)), 'no text of the other plan reaches the command line');
+  assert.deepEqual(JSON.parse(ready(game).value), ['level']);
+  const later = game.call(['ready'], { env: { IMPERIUM_PLAN_NOW: '2026-01-05T00:00:00.000Z' }, github: () => assert.fail('a reading command asked GitHub') });
+  assert.match(later.value, /level/);
+  assert.match(later.notes.join('\n'), /facts of plan engine are old: read 3 days ago/);
+
+  // Linked: refresh reads the checkout, not GitHub.
+  game.ok('external', 'link', 'engine', engine.root);
+  assert.equal(game.call(['external', 'refresh', 'engine'], { github: () => assert.fail('gh with a linked checkout') }).code, 0);
+  assert.ok(fs.readdirSync(env.IMPERIUM_PLAN_STATE_DIR).some((f) => f.startsWith('external-')));
+  assert.ok(!fs.readFileSync(path.join(game.dir, 'plan.json'), 'utf8').includes(path.basename(tmp)), 'no local path is committed');
+});
+
+test('what cannot be read strictly is unknown, never ready', (t) => {
+  const { game, engine } = fixture(t);
+  game.ok(...DECLARE);
+  game.ok('dep', 'add', 'level', 'engine:audio');
+  game.ok('external', 'link', 'engine', engine.root);
+  const file = path.join(engine.dir, 'nodes', 'render.json');
+  for (const bad of ['{', `{"id":"render","x":"${'y'.repeat(300 * 1024)}"}`]) {
+    fs.writeFileSync(file, bad);
+    engine.commit();
+    const out = ready(game);
+    assert.deepEqual(JSON.parse(out.value), []);
+    assert.match(out.notes.join('\n'), /cannot be read|larger than/);
+  }
+});
+
+test('show, list, render and view name the other plan, the title, the status and the age, escaped', (t) => {
+  const { tmp, game, engine } = fixture(t);
+  game.ok(...DECLARE);
+  game.ok('external', 'link', 'engine', engine.root);
+  game.ok('dep', 'add', 'level', 'engine:render');
+  const line = /engine:render "Renderer <b>\|x\|" \(plan engine, pending, facts read just now\)/;
+  assert.match(game.ok('show', 'level').value, line);
+  assert.match(game.ok('list').value, line);
+  game.ok('render');
+  const md = fs.readFileSync(path.join(game.dir, 'render', 'plan.md'), 'utf8');
+  assert.match(md, /\| level \| engine:render \| engine \| Renderer &lt;b&gt;\\\|x\\\| \| pending \| read just now \|/);
+  game.ok('view', '--out', path.join(tmp, 'page.html'));
+  const page = fs.readFileSync(path.join(tmp, 'page.html'), 'utf8');
+  assert.ok(!page.includes('<b>'));
+  assert.match(page, /Other plans: engine:render .*Renderer \\u003cb\\u003e/);
+});
+
+test('import-md accepts a reference, and merge, split and move-to-issue keep it', (t) => {
+  const { tmp, game } = fixture(t);
+  game.ok(...DECLARE);
+  const md = path.join(tmp, 'staged.md');
+  fs.writeFileSync(md, ['# Plan', '', '## Stage 1', '', '| ID | Status | Depends on |', '| -- | ------ | ---------- |', '| imported | pending | engine:audio |', ''].join('\n'));
+  game.ok('import-md', md);
+  game.ok('add', 'other', '--title', 'Other', '--depends', 'engine:render', '--accept', 'one', '--accept', 'two');
+  const deps = (id) => JSON.parse(game.ok('show', id, '--json').value).depends;
+  assert.deepEqual(deps('imported'), ['engine:audio']);
+  const revision = JSON.parse(game.ok('show', 'other', '--json').value).nodeRevision;
+  game.ok('split', 'other', '--part', 'other2=2', '--if-node', revision);
+  assert.deepEqual(deps('other2'), ['engine:render']);
+  game.ok('add', 'third', '--title', 'Third', '--depends', 'engine:audio');
+  game.ok('add', 'fourth', '--title', 'Fourth', '--depends', 'engine:render');
+  game.ok('merge', 'third', 'fourth', '--as', 'third');
+  assert.deepEqual(deps('third'), ['engine:audio', 'engine:render']);
+  game.ok('move-to-issue', 'level', 'acme/game#1');
+  assert.deepEqual(deps('third'), ['engine:audio', 'engine:render']);
+  assert.deepEqual(errors(game).filter((f) => f.level === 'error'), []);
+});
