@@ -537,7 +537,8 @@ def test_default_spawner_on_windows_is_the_broker_and_needs_the_launcher():
     assert isinstance(default_spawner({}), BrokerSpawner)
     reply = Pool(default_spawner({})).call({"tool": "build", "expression": "1"})
     # Outside the launcher there is no broker pipe, so no worker starts (and none unlimited).
-    assert reply["category"] == "crashed" and "no broker" in reply["message"]
+    # The error's type only: its text can name a path and the user.
+    assert reply["category"] == "crashed" and reply["message"].endswith("(OSError)"), reply
 
 
 def test_isolated_workers_give_the_same_reply():

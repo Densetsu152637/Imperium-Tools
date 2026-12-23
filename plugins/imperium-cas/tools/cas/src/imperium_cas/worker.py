@@ -7,7 +7,9 @@ Started by the front as `python -I -B -m imperium_cas.worker [--cpu-seconds N]
 2. warms up: imports SymPy through `build` and builds every table entry and the shapes the tools
    use, so no lazy import is left for the call; integer printing is capped at 100,000 digits
    first;
-3. applies its limits (`limits_posix.apply`, Unix): `RLIMIT_CORE` = 0, `RLIMIT_CPU` and, on
+3. locks itself with the operating system (`lockdown.lock`) and tries to change the front's
+   `--probe` file, which must be denied;
+   then applies its limits (`limits_posix.apply`, Unix): `RLIMIT_CORE` = 0, `RLIMIT_CPU` and, on
    Linux, `RLIMIT_AS`, each from the post-warm-up baseline;
 4. installs the audit hook: any event outside `ALLOWED_EVENTS` ends the process at once with
    `os._exit(REFUSED)`. It never raises, because SymPy's own `try`/`except` could swallow it;

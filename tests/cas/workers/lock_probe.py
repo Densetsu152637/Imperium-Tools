@@ -92,6 +92,8 @@ def attempt(action: str, request: dict) -> None:
 
 
 def probe(request: dict) -> dict:
+    if "tool" in request:  # the front sent a calculation: answer like a worker would
+        return {"ok": True, "text": "reached", "latex": "", "kind": "expression"}
     action = request.get("action")
     if action == "environment":
         return {"ok": True, "names": sorted(os.environ)}

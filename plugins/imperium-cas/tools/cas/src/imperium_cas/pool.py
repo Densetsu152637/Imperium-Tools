@@ -18,6 +18,8 @@ request and maps how it ended:
 - `REFUSED`: `refused`; anything else (`FRAME`, `CRASHED`, a signal): `crashed`;
 - a ready frame that does not match (no audit hook, another PID, or on Linux no address-space
   limit): the worker is killed and the call is `crashed`;
+- a ready frame without a lock the spawner requires (`REQUIRED`): the worker is killed before
+  the request is sent and the call is `unprotected`; `SIGSYS` (the Linux filter) is `refused`;
 - a usage poll that cannot read a live worker (macOS `proc_pid_rusage`): the worker is killed and
   the call is `refused`, because its memory would otherwise go unchecked.
 
