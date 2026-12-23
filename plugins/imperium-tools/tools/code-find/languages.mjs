@@ -16,6 +16,7 @@ const script = (extensions) => ({
   decls: TS_DECLS,
   imports: ['import_statement'],
   types: TS_TYPES,
+  members: ['public_field_definition', 'property_signature', 'enum_assignment'],
 });
 
 /** `name` is what ast-grep calls the language; `id` is what `--lang` accepts. */
@@ -26,6 +27,7 @@ export const LANGUAGES = [
     decls: ['function_item', 'function_signature_item', 'struct_item', 'enum_item', 'union_item', 'trait_item', 'type_item', 'const_item', 'static_item', 'mod_item', 'macro_definition'],
     imports: ['use_declaration'],
     types: ['impl_item'],
+    members: ['enum_variant', 'field_declaration'],
   },
   { name: 'TypeScript', id: 'typescript', aliases: ['ts'], ...script(['.ts', '.mts', '.cts']) },
   { name: 'Tsx', id: 'typescript', aliases: ['ts', 'tsx'], ...script(['.tsx']) },
@@ -35,6 +37,7 @@ export const LANGUAGES = [
     decls: ['function_declaration', 'generator_function_declaration', 'method_definition', 'class_declaration', 'variable_declarator'],
     imports: ['import_statement'],
     types: ['class_declaration', 'class'],
+    members: [],
   },
   {
     name: 'Python', id: 'python', aliases: ['py'], extensions: ['.py', '.pyi'],
@@ -49,6 +52,7 @@ export const LANGUAGES = [
     decls: ['function_declaration', 'method_declaration', 'type_spec', 'const_spec', 'var_spec', 'method_elem'],
     imports: ['import_declaration'],
     types: ['type_spec', 'method_declaration'],
+    members: ['field_declaration'],
   },
 ];
 
@@ -76,10 +80,9 @@ const ignoredNames = (root) => {
   }
 };
 
-/** `[extension, count]` of source files under `start` that no search here can read. Links are not followed. */
-export const unsupported = (root, start = root, limit = 50_000) => {
+/** The files under `start`, build and dependency folders left out. Links are not followed. */
+export function* filesUnder(root, start = root, limit = 50_000) {
   const skip = new Set([...SKIPPED, ...ignoredNames(root)]);
-  const counts = new Map();
   const queue = [start];
   let seen = 0;
   while (queue.length && seen < limit) {
@@ -94,11 +97,17 @@ export const unsupported = (root, start = root, limit = 50_000) => {
       seen += 1;
       if (skip.has(entry.name)) continue;
       if (entry.isDirectory()) queue.push(join(folder, entry.name));
-      else if (entry.isFile()) {
-        const extension = extname(entry.name).toLowerCase();
-        if (OTHER_SOURCE.has(extension)) counts.set(extension, (counts.get(extension) ?? 0) + 1);
-      }
+      else if (entry.isFile()) yield join(folder, entry.name);
     }
+  }
+}
+
+/** `[extension, count]` of source files under `start` that no search here can read. */
+export const unsupported = (root, start = root) => {
+  const counts = new Map();
+  for (const path of filesUnder(root, start)) {
+    const extension = extname(path).toLowerCase();
+    if (OTHER_SOURCE.has(extension)) counts.set(extension, (counts.get(extension) ?? 0) + 1);
   }
   return [...counts].sort(([a], [b]) => (a < b ? -1 : 1));
 };

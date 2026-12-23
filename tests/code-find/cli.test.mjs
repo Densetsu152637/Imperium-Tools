@@ -3,12 +3,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { delimiter, join, parse } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { locate, openEngine, spawnEngine } from '../../plugins/imperium-tools/tools/code-find/engine.mjs';
 import { main } from '../../plugins/imperium-tools/tools/code-find.mjs';
+import { findProgram } from '../../plugins/imperium-tools/tools/find-program.mjs';
 import { ask, FIXTURES, realEngine, replay } from './support.mjs';
 
 const TOOL = fileURLToPath(new URL('../../plugins/imperium-tools/tools/code-find.mjs', import.meta.url));
@@ -50,53 +51,68 @@ test('the engine comes from the option, then the environment, then PATH', (t) =>
   const folder = temporary(t);
   const [byOption, byEnv, onPath] = ['option', 'env', 'path'].map((name) => program(folder, `${name}/${NAME}`));
   const env = { IMPERIUM_AST_GREP: byEnv, PATH: join(folder, 'path') };
-  const at = { env, root: RUST, cwd: RUST };
+  const at = { env, cwd: RUST };
   assert.equal(locate({ ...at, option: byOption }), byOption);
   assert.equal(locate(at), byEnv);
   assert.equal(locate({ ...at, env: { PATH: env.PATH } }), onPath);
   assert.throws(() => locate({ ...at, option: join(folder, 'absent') }), /--ast-grep/);
 });
 
-test('a program planted in the searched repository or in a relative PATH entry is not started', (t) => {
-  const root = temporary(t);
-  program(root, `bin/${NAME}`);
-  program(root, NAME);
-  const env = { PATH: ['.', 'bin', join(root, 'bin'), root].join(delimiter) };
-  assert.throws(() => locate({ env, root, cwd: root }), /not found/);
-});
-
 test('a planted program in the current folder is never started, though Windows would take a bare name from it', (t) => {
   const root = temporary(t);
-  // Harmless: a copy of node on Windows, a script that only exits elsewhere. Started, it is "not ast-grep".
+  // Harmless: a copy of node on Windows, a script that only prints elsewhere. Started, it is "not ast-grep".
   if (process.platform === 'win32') copyFileSync(process.execPath, join(root, NAME));
   else chmodSync(file(root, NAME, '#!/bin/sh\necho planted\n'), 0o755);
-  const run = main(['def', 'check', '--root', root], { env: { PATH: ['.', '', root].join(delimiter) }, cwd: root });
+  const run = main(['def', 'check', '--root', root], { env: { PATH: ['.', ''].join(delimiter) }, cwd: root });
   assert.equal(run.code, 4);
-  assert.match(run.error, /ast-grep was not found/);
+  assert.match(run.error, /ast-grep was not found\./);
 });
 
-test('the current folder is not searched even when another root is, unless the program is named', (t) => {
+test('relative and empty PATH entries are skipped', (t) => {
   const here = temporary(t);
-  const planted = program(here, `bin/${NAME}`);
-  const env = { PATH: join(here, 'bin') };
-  assert.throws(() => locate({ env, root: RUST, cwd: here }), /only used when named/);
-  assert.equal(locate({ env, root: RUST, cwd: here, option: planted }), planted);
-  assert.throws(() => locate({ env: {}, root: RUST, cwd: here, option: NAME }), /not a bare name/);
+  program(here, NAME);
+  program(here, `bin/${NAME}`);
+  const back = process.cwd();
+  process.chdir(here);
+  try {
+    for (const entry of ['.', '', 'bin', './bin', 'bin/../bin']) {
+      assert.throws(() => locate({ env: { PATH: entry }, cwd: here }), /ast-grep was not found\./, `PATH entry "${entry}"`);
+    }
+  } finally {
+    // Before the clean-up: Windows does not remove the current folder.
+    process.chdir(back);
+  }
 });
 
-test('a PATH entry that links into the searched repository is not used', (t) => {
-  const root = temporary(t);
-  program(root, `bin/${NAME}`);
-  const away = temporary(t, 'code-find-outside-');
-  symlinkSync(join(root, 'bin'), join(away, 'link'), 'junction');
-  assert.throws(() => locate({ env: { PATH: join(away, 'link') }, root, cwd: root }), /not found/);
+test('an absolute PATH entry is used from the drive root, from the home folder and from the folder itself', (t) => {
+  const folder = temporary(t);
+  const onPath = program(folder, `bin/${NAME}`);
+  const env = { PATH: join(folder, 'bin') };
+  for (const cwd of [parse(folder).root, homedir(), folder, join(folder, 'bin')]) assert.equal(locate({ env, cwd }), onPath, cwd);
+});
+
+test('on Windows only the PATHEXT extensions that start without a shell are taken, batch files only on request', (t) => {
+  const folder = temporary(t);
+  const [cmd, exe] = ['tool.cmd', 'tool.exe'].map((name) => program(folder, name));
+  const find = (env, options = {}) => findProgram('tool', { env: { PATH: folder, ...env }, platform: 'win32', ...options });
+  assert.equal(find({}), exe);
+  assert.equal(find({ PATHEXT: '.CMD;.EXE' }), exe);
+  assert.equal(find({ PATHEXT: '.CMD;.EXE' }, { batch: true }), cmd);
+  assert.equal(find({ PATHEXT: '.JS;.CMD' }), null);
+});
+
+test('a named program must be a path', (t) => {
+  const folder = temporary(t);
+  const named = program(folder, NAME);
+  assert.equal(locate({ env: {}, cwd: folder, option: named }), named);
+  assert.throws(() => locate({ env: {}, cwd: folder, option: NAME }), /not a bare name/);
 });
 
 test('the program behind a global npm shim is found on Windows', (t) => {
   const folder = temporary(t);
   file(folder, 'ast-grep.cmd');
   const behind = file(folder, 'node_modules/@ast-grep/cli/ast-grep.exe');
-  assert.equal(locate({ env: { PATH: folder }, root: RUST, cwd: RUST, platform: 'win32' }), behind);
+  assert.equal(locate({ env: { PATH: folder }, cwd: RUST, platform: 'win32' }), behind);
 });
 
 test('an untested version gives a note and a program that is not ast-grep is refused', () => {
@@ -113,6 +129,16 @@ test('an engine that fails is reported, not answered as empty', () => {
   const run = ask(RUST, 'def check', { exec: (path, args) => (args[0] === '--version' ? version('0.51.4')(path, args) : { status: 2, stdout: '', stderr: 'error: broken\n' }) });
   assert.equal(run.code, 4);
   assert.match(run.error, /exit code 2: error: broken/);
+});
+
+test('a failing exit with output is announced as an incomplete answer', () => {
+  const real = replay();
+  const exec = (path, args, options) => (args[0] === '--version' ? real(path, args, options) : { ...real(path, args, options), status: 2, stderr: 'error: broke off\n' });
+  const text = ask(RUST, 'def check', { exec, json: false });
+  assert.equal(text.code, 3);
+  assert.match(text.out, /PARTIAL: ast-grep ended with exit code 2: error: broke off; results may be missing\./);
+  assert.match(text.out, /src\/store\/mod\.rs:26 /);
+  assert.equal(JSON.parse(ask(RUST, 'def check', { exec }).out).partial, true);
 });
 
 test('an empty answer says what was searched and that text search may find more', () => {
@@ -232,7 +258,7 @@ test('the engine gets an explicit project file and no rewrite option', () => {
 });
 
 const real = realEngine();
-const skip = real ? false : 'no ast-grep on this machine (set IMPERIUM_AST_GREP or put it on PATH)';
+const skip = real || process.env.IMPERIUM_REQUIRE_AST_GREP ? false : 'no ast-grep on this machine (set IMPERIUM_AST_GREP or put it on PATH)';
 
 const snapshot = (folder) =>
   readdirSync(folder, { recursive: true })

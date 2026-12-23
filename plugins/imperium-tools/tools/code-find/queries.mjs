@@ -1,8 +1,9 @@
 // The five questions: each asks ast-grep for syntax nodes and turns its output into results. No rewrite is ever asked for.
-import { existsSync, readFileSync } from 'node:fs';
-import { basename, dirname, extname, join, posix } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, extname, join, posix, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { languageOf } from './languages.mjs';
+import { filesUnder, languageOf } from './languages.mjs';
+import { rustUses } from './rust-imports.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CONFIG = ['-c', join(HERE, 'sgconfig.yml'), '--custom-languages', 'ignore'];
@@ -56,10 +57,38 @@ const outlines = (engine, paths) =>
 
 const MODULE_POINTER = /^(pub(\([^)]*\))?\s+)?mod\s+[\p{L}\p{N}_]+\s*;/u;
 
+/** Rules for names declared as a member: a variant, a field or a property. */
+const memberRules = (language, members, rule) => [
+  ...(members?.length ? [rule('def', { inside: { any: kinds(members), field: 'name', stopBy: 'neighbor' } })] : []),
+  ...(['TypeScript', 'Tsx'].includes(language) ? [rule('def', { inside: { kind: 'pair', field: 'key' } }), rule('def', { inside: { kind: 'enum_body' } })] : []),
+  ...(language === 'JavaScript'
+    ? [rule('def', { inside: { kind: 'pair', field: 'key' } }), rule('def', { inside: { kind: 'field_definition', field: 'property' } })]
+    : []),
+  ...(language === 'Python'
+    ? [rule('def', { inside: { kind: 'assignment', field: 'left', inside: { kind: 'expression_statement', inside: { kind: 'block', inside: { kind: 'class_definition' } } } } })]
+    : []),
+];
+
+/**
+ * How one occurrence is used. Rust macro bodies are not parsed, only split into tokens: `fn name` and `name(` are
+ * read from the text, and any other use there is named as such.
+ */
+const kindOf = (site, name) => {
+  if (site.marks.has('def')) return 'def';
+  if (site.marks.has('imp')) return 'import';
+  const chars = [...site.lines.split('\n')[0]];
+  const before = chars.slice(0, site.column).join('');
+  const after = chars.slice(site.column).join('').slice(name.length);
+  if (site.marks.has('mac') && /\bfn\s+$/.test(before)) return 'def';
+  const called = /^\s*(::\s*<[^()]*>|<[^<>()]*>)?\s*(\?\.)?\(/.test(after) || (site.language === 'Rust' && /^!\s*[([{]/.test(after));
+  if (called) return before.endsWith('.') ? 'method-call' : 'call';
+  return site.marks.has('mac') ? 'ref (macro)' : 'ref';
+};
+
 /** Every identifier spelled `name`, each marked as a definition, an import, a call or another reference. */
-const sites = (engine, name, languages, paths) => {
+const sites = (engine, name, languages, paths, { members: withMembers = false } = {}) => {
   const regex = `^${escape(name)}$`;
-  const rules = languages.flatMap(({ name: language, ids, decls, imports }) => {
+  const rules = languages.flatMap(({ name: language, ids, decls, imports, members }) => {
     const node = { any: kinds(ids), regex };
     const rule = (id, extra) => ({ id: `${id}-${language}`, language, rule: { ...node, ...extra } });
     return [
@@ -69,6 +98,8 @@ const sites = (engine, name, languages, paths) => {
       ...(language === 'Python'
         ? [rule('def', { inside: { kind: 'assignment', field: 'left', inside: { kind: 'expression_statement', inside: { kind: 'module' } } } })]
         : []),
+      ...(language === 'Rust' ? [rule('mac', { inside: { kind: 'token_tree', stopBy: 'end' } })] : []),
+      ...(withMembers ? memberRules(language, members, rule) : []),
     ];
   });
   const found = new Map();
@@ -79,14 +110,7 @@ const sites = (engine, name, languages, paths) => {
     found.set(key, site);
   }
   const all = [...found.values()]
-    .map((site) => {
-      const chars = [...site.lines.split('\n')[0]];
-      const before = chars.slice(0, site.column).join('');
-      const after = chars.slice(site.column).join('').slice(name.length);
-      const called = /^\s*(::\s*<[^()]*>|<[^<>()]*>)?\s*(\?\.)?\(/.test(after);
-      const kind = site.marks.has('def') ? 'def' : site.marks.has('imp') ? 'import' : called ? (before.endsWith('.') ? 'method-call' : 'call') : 'ref';
-      return { path: site.path, line: site.line, kind, signature: firstLine(site.lines) };
-    })
+    .map((site) => ({ path: site.path, line: site.line, kind: kindOf(site, name), signature: firstLine(site.lines) }))
     .sort(byPlace);
   // `mod name;` only points at a file: it counts as the definition where nothing else defines the name.
   const pointer = (site) => site.kind === 'def' && MODULE_POINTER.test(site.signature);
@@ -94,7 +118,7 @@ const sites = (engine, name, languages, paths) => {
 };
 
 export const definitions = (engine, name, languages, paths) => {
-  const results = sites(engine, name, languages, paths).filter(({ kind }) => kind === 'def');
+  const results = sites(engine, name, languages, paths, { members: true }).filter(({ kind }) => kind === 'def');
   return { results: results.map(({ path, line, signature }) => ({ kind: 'def', path, line, signature })), notes: [] };
 };
 
@@ -202,7 +226,13 @@ const word = (name) => new RegExp(`(?<![\\p{L}\\p{N}_$-])${escape(name)}(?![\\p{
 const importRules = (languages) =>
   languages.flatMap(({ name: language }) => {
     const rule = (id, matcher) => ({ id: `${id}-${language}`, language, rule: matcher });
-    if (language === 'Rust') return [rule('use', { kind: 'use_declaration' }), rule('mod', { kind: 'mod_item', regex: ';$' })];
+    if (language === 'Rust') {
+      return [
+        rule('use', { kind: 'use_declaration' }),
+        rule('mod', { kind: 'mod_item', regex: ';$' }),
+        rule('inline', { kind: 'mod_item', has: { field: 'body', kind: 'declaration_list' } }),
+      ];
+    }
     if (language === 'Go') return [rule('use', { kind: 'import_spec' })];
     if (language === 'Python') return [rule('use', { any: kinds(['import_statement', 'import_from_statement']) })];
     return [
@@ -212,7 +242,10 @@ const importRules = (languages) =>
     ];
   });
 
+const SCRIPT_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
 const stem = (path) => path.slice(0, path.length - extname(path).length);
+/** Without a script extension; `./log.test` keeps its ending. */
+const scriptStem = (path) => (SCRIPT_EXTENSIONS.includes(extname(path)) ? stem(path) : path);
 
 const pythonModules = (text, from) => {
   const flat = text.replace(/#.*$/gm, ' ').replace(/[()\\]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -238,52 +271,95 @@ const goPackage = (root, folder) => {
   }
 };
 
+const isFileAt = (root, path) => statSync(join(root, path), { throwIfNoEntry: false })?.isFile() === true;
+
+/** Whether a relative specifier (already joined to the importer's folder) means the target. */
+const scriptMeans = (root, at, target, isFolder) => {
+  if (!isFolder && (at === target || at === scriptStem(target))) return true;
+  // `./a.js` stands for the TypeScript file `a.ts`.
+  if (!isFolder && scriptStem(at) === scriptStem(target) && !isFileAt(root, at)) return true;
+  const folder = isFolder ? target : basename(scriptStem(target)) === 'index' ? posix.dirname(target) : null;
+  // A folder means its index only where no file has that name.
+  return folder !== null && at === (isFolder ? target : folder) && !SCRIPT_EXTENSIONS.some((extension) => isFileAt(root, `${folder}${extension}`))
+    ? true
+    : folder !== null && at === posix.join(folder, 'index');
+};
+
+/** The file an absolute Python module means from one importer: the nearest folder above it (or its `src`) that has it. */
+const pythonFile = (root, module, importer) => {
+  const parts = module.split('.');
+  const above = [posix.dirname(importer)];
+  while (above.at(-1) !== '.') above.push(posix.dirname(above.at(-1)));
+  // A single word is only a neighbour or a top-level module: `import os` never means a file deeper down.
+  const folders = parts.length > 1 ? above : [above[0], '.'];
+  for (const folder of folders) {
+    for (const base of [folder, posix.join(folder, 'src')]) {
+      const at = posix.join(base, ...parts);
+      const found = [`${at}.py`, posix.join(at, '__init__.py'), `${at}.pyi`].find((path) => isFileAt(root, path));
+      if (found) return found;
+    }
+  }
+  return null;
+};
+
+const pythonRefers = (root, text, path, target, isFolder) => {
+  const module = isFolder ? target : stem(target).replace(/(^|\/)__init__$/, '');
+  return pythonModules(text, path).some((found) => {
+    if (found.path !== undefined) return found.path === module;
+    const file = pythonFile(root, found.module, path);
+    if (file !== null) return file === target || (isFolder && file === posix.join(target, '__init__.py'));
+    // Another layout (a configured search path): accept the ending of the path only where one file has it.
+    if (!found.module.includes('.') || !module.replaceAll('/', '.').endsWith(found.module)) return false;
+    const ending = found.module.replaceAll('.', '/');
+    const same = [...filesUnder(root)].map((full) => slashes(relative(root, full))).filter((other) => [`${ending}.py`, `${ending}/__init__.py`].some((end) => other === end || other.endsWith(`/${end}`)));
+    return same.length === 1 && same[0] === target;
+  });
+};
+
 /** Whether one import statement refers to the file or folder `target` (relative to the root). */
-const refersTo = ({ language, text, path }, target, root, isFolder) => {
+const refersTo = (match, target, root, isFolder, rust) => {
+  const { language, text, path, rule } = match;
   const targetLanguage = isFolder ? null : languageOf(target)?.name;
   const family = (name) => (['TypeScript', 'Tsx', 'JavaScript'].includes(name) ? 'script' : name);
   if (targetLanguage && family(targetLanguage) !== family(language)) return false;
   if (family(language) === 'script') {
-    const wanted = new Set([stem(target), target]);
-    if (basename(stem(target)) === 'index') wanted.add(posix.dirname(target));
-    if (isFolder) wanted.add(posix.join(target, 'index'));
-    return [...text.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](\.[^'"]*)['"]/g)].some(([, spec]) => {
-      const at = posix.join(posix.dirname(path), spec).replace(/\/$/, '');
-      return wanted.has(at) || wanted.has(stem(at));
-    });
+    return [...text.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](\.[^'"]*)['"]/g)].some(([, spec]) =>
+      scriptMeans(root, posix.join(posix.dirname(path), spec).replace(/\/$/, ''), target, isFolder),
+    );
   }
-  if (language === 'Python') {
-    const module = isFolder ? target : stem(target).replace(/(^|\/)__init__$/, '');
-    const dotted = module.replaceAll('/', '.');
-    return pythonModules(text, path).some((found) => {
-      if (found.path !== undefined) return found.path === module;
-      // A single word only names a top-level module or a neighbour; deeper files would match any `import os`.
-      if (!found.module.includes('.')) return [found.module, posix.join(posix.dirname(path), found.module).replaceAll('/', '.')].includes(dotted);
-      return dotted === found.module || dotted.endsWith(`.${found.module}`);
-    });
-  }
+  if (language === 'Python') return pythonRefers(root, text, path, target, isFolder);
   if (language === 'Go') {
     const spec = /"([^"]+)"/.exec(text)?.[1];
     const { exact, suffix } = goPackage(root, isFolder ? target : posix.dirname(target));
     return spec !== undefined && (exact !== undefined ? spec === exact : spec === suffix || spec.endsWith(`/${suffix}`));
   }
-  const module = ['mod', 'lib', 'main'].includes(basename(stem(target))) ? posix.basename(posix.dirname(target)) : basename(stem(target));
+  if (rule === 'use') return rust(match);
   const declared = /\bmod\s+([\p{L}\p{N}_]+)\s*;$/u.exec(text)?.[1];
-  if (!declared) return word(module).test(text);
   const from = basename(stem(path));
   const base = ['mod', 'lib', 'main'].includes(from) ? posix.dirname(path) : stem(path);
-  return [posix.join(base, `${declared}.rs`), posix.join(base, declared, 'mod.rs')].includes(target);
+  return [posix.join(base, `${declared}.rs`), posix.join(base, declared ?? '', 'mod.rs')].includes(target);
 };
 
 /** Importers of a name, or of a file or folder when `target` is `{path, folder}`. */
 export const importers = (engine, target, languages, paths, root) => {
-  const results = scan(engine, importRules(languages), paths)
-    .filter((match) => (typeof target === 'string' ? word(target).test(match.text) : refersTo(match, target.path, root, target.folder)))
+  const matches = scan(engine, importRules(languages), paths);
+  const inline = matches.filter((match) => match.rule === 'inline');
+  // The inline modules around a declaration move what `self` and `super` mean.
+  const around = (match) =>
+    inline
+      .filter((outer) => outer.path === match.path && outer.start < match.start && match.start < outer.start + Buffer.byteLength(outer.text))
+      .sort((a, b) => a.start - b.start)
+      .map((outer) => /\bmod\s+([\p{L}\p{N}_]+)/u.exec(outer.text)?.[1]);
+  const file = typeof target === 'string' ? null : target;
+  const rust = file && (file.folder || languageOf(file.path)?.name === 'Rust') ? rustUses(root, file.path, file.folder) : () => false;
+  const results = matches
+    .filter((match) => match.rule !== 'inline')
+    .filter((match) => (file ? refersTo({ ...match, inline: around(match) }, file.path, root, file.folder, rust) : word(target).test(match.text)))
     .filter((match) => !(typeof target !== 'string' && match.path === target.path))
     .map(({ path, line, text }) => ({ kind: 'import', path, line, signature: text.replace(/\s+/g, ' ').trim() }))
     .sort(byPlace);
   const unique = [...new Map(results.map((result) => [`${result.path}:${result.line}`, result])).values()];
-  return { results: unique, notes: typeof target === 'string' ? [] : ['Path aliases, package names and computed imports are not resolved.'] };
+  return { results: unique, notes: file ? ['Path aliases, re-exports, other package names and computed imports are not resolved.'] : [] };
 };
 
 /** One result per outline item, with its depth. Fields and variants of plain data types stay out. */

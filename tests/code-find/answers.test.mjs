@@ -18,7 +18,8 @@ for (const [fixture, question, expected] of CASES) {
 }
 
 const program = realEngine();
-const skip = program ? false : 'no ast-grep on this machine (set IMPERIUM_AST_GREP or put it on PATH)';
+// The hosted runs fetch the program and say so: there a missing one is a failure, never a skip.
+const skip = program || process.env.IMPERIUM_REQUIRE_AST_GREP ? false : 'no ast-grep on this machine (set IMPERIUM_AST_GREP or put it on PATH)';
 for (const [fixture, question, expected] of CASES) {
   test(`live: ${fixture}: ${question}`, { skip }, () => check(fixture, question, expected, { exec: spawnEngine, program }));
 }

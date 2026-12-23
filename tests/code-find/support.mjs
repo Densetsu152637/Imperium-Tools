@@ -12,7 +12,7 @@ export const RECORDING = join(HERE, 'recorded.json');
 /** The real program, from IMPERIUM_AST_GREP or PATH; null where there is none, as on the hosted runners. */
 export const realEngine = () => {
   try {
-    return locate({ env: process.env, root: FIXTURES, cwd: process.cwd() });
+    return locate({ env: process.env, cwd: process.cwd() });
   } catch {
     return null;
   }

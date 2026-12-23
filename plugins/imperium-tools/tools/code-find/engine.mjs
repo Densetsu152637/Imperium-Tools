@@ -1,6 +1,6 @@
 // Finding and running ast-grep. It is never bundled, never downloaded and never started through a shell.
 import { spawnSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { findProgram, isFile } from '../find-program.mjs';
 
 export const TESTED = ['0.51.4'];
@@ -15,9 +15,8 @@ export class EngineError extends Error {}
 
 /**
  * The program to start, always as an absolute path. A named one (option, then environment) must be a path to a file.
- * On PATH, nothing inside the searched root or the current folder is taken.
  */
-export const locate = ({ option, env, root, cwd, platform = process.platform }) => {
+export const locate = ({ option, env, cwd, platform = process.platform }) => {
   const named = option ?? env[ENV_NAME];
   if (named) {
     const by = option ? '--ast-grep' : ENV_NAME;
@@ -26,16 +25,12 @@ export const locate = ({ option, env, root, cwd, platform = process.platform }) 
     if (!isFile(path)) throw new EngineError(`ast-grep was not found at the path given by ${by}.`);
     return path;
   }
-  const found = findProgram(
-    (folder, join) => [
-      join(folder, platform === 'win32' ? 'ast-grep.exe' : 'ast-grep'),
-      // A global npm install on Windows puts a .cmd shim on PATH, which cannot start without a shell.
-      platform === 'win32' && isFile(join(folder, 'ast-grep.cmd')) ? join(folder, 'node_modules', '@ast-grep', 'cli', 'ast-grep.exe') : null,
-    ],
-    { env, untrusted: [root, cwd], platform },
-  );
+  // A global npm install on Windows puts a .cmd shim on PATH, which cannot start without a shell.
+  const beside = (folder) =>
+    platform === 'win32' && isFile(join(folder, 'ast-grep.cmd')) ? join(folder, 'node_modules', '@ast-grep', 'cli', 'ast-grep.exe') : null;
+  const found = findProgram('ast-grep', { env, platform, beside });
   if (found) return found;
-  throw new EngineError('ast-grep was not found. A copy inside the searched or the current folder is only used when named.');
+  throw new EngineError('ast-grep was not found.');
 };
 
 export const spawnEngine = (program, args, { cwd, timeout }) =>
@@ -51,11 +46,11 @@ export const spawnEngine = (program, args, { cwd, timeout }) =>
 
 /**
  * An engine bound to one program, root and deadline. `run` returns the output lines; when the time limit is reached it
- * returns the complete lines read so far and sets `timedOut`.
+ * returns the complete lines read so far and sets `timedOut`. A failing exit with output sets `failed`.
  */
 export const openEngine = ({ program, root, seconds, exec = spawnEngine, now = Date.now }) => {
   const deadline = now() + seconds * 1000;
-  const state = { timedOut: false, version: null };
+  const state = { timedOut: false, failed: null, version: null };
   const run = (args) => {
     const left = Math.ceil(deadline - now());
     if (state.timedOut || left <= 0) {
@@ -69,8 +64,10 @@ export const openEngine = ({ program, root, seconds, exec = spawnEngine, now = D
       return out.slice(0, out.lastIndexOf('\n') + 1).split('\n').filter(Boolean);
     }
     if (result.error) throw new EngineError(`ast-grep could not be run (${result.error.code ?? 'error'}).`);
-    if (result.status !== 0 && !out) {
-      throw new EngineError(`ast-grep failed with exit code ${result.status}: ${(result.stderr ?? '').split('\n')[0].slice(0, 200)}`);
+    if (result.status !== 0) {
+      const why = `exit code ${result.status}: ${(result.stderr ?? '').split('\n')[0].slice(0, 200)}`;
+      if (!out) throw new EngineError(`ast-grep failed with ${why}`);
+      state.failed ??= why;
     }
     return out.split('\n').filter(Boolean);
   };

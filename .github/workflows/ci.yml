@@ -77,10 +77,15 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - name: Fetch ast-grep
+        # The official release of the version code-find is tested with, checked against a recorded SHA-256.
+        run: node .github/fetch-ast-grep.mjs
       - name: Run the tests
         env:
           # The tests with many processes run at full size only in the full lane.
           IMPERIUM_PLAN_LONG_TESTS: ${{ needs.scope.outputs.scope == 'full' && '1' || '' }}
+          # The live code search tests fail, rather than skip, without ast-grep.
+          IMPERIUM_REQUIRE_AST_GREP: '1'
         run: node --test "tests/**/*.test.mjs"
   gate:
     # The one check that says the run is complete: it fails when any job did not succeed.

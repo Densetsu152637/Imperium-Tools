@@ -76,6 +76,9 @@ test('each job runs its check', () => {
   ]) {
     assert.ok(lines(release).includes(command), command);
   }
+  assert.deepEqual(lines(jobBlock('node')), ['node .github/fetch-ast-grep.mjs', 'node --test "tests/**/*.test.mjs"']);
+  assert.match(jobBlock('node'), /\n          IMPERIUM_REQUIRE_AST_GREP: '1'\n/);
+  assert.doesNotMatch(jobBlock('node'), /continue-on-error|\n {8}if:/);
 });
 
 test('the tests run on the systems the scope decides', () => {

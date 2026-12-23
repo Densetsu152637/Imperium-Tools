@@ -31,7 +31,7 @@ const HELP = `Usage: code-find.mjs <command> <what> [options]
   --time-limit <s>    seconds for the whole query (default 30)
   --ast-grep <file>   the ast-grep program (else ${ENV_NAME}, else PATH)
 
-Exit codes: 0 answered, 1 nothing found, 2 wrong use, 3 time limit reached (partial), 4 ast-grep missing or unusable.`;
+Exit codes: 0 answered, 1 nothing found, 2 wrong use, 3 partial answer (time limit or ast-grep failure), 4 ast-grep missing or unusable.`;
 
 class UsageError extends Error {}
 
@@ -139,7 +139,7 @@ const answer = (argv, { env, cwd, exec }) => {
   }
   paths = paths.map((path) => (path.startsWith('-') ? `./${path}` : path));
 
-  const program = locate({ option: options['ast-grep'], env, root, cwd });
+  const program = locate({ option: options['ast-grep'], env, cwd });
   const engine = openEngine({ program, root, seconds, exec });
   const run = {
     def: () => queries.definitions(engine, target, languages, paths),
@@ -150,21 +150,23 @@ const answer = (argv, { env, cwd, exec }) => {
   };
   const { results, notes } = run[command]();
 
-  const { version, timedOut } = engine.state;
+  const { version, timedOut, failed } = engine.state;
   if (version && !TESTED.includes(version)) notes.push(`ast-grep ${version} is not tested with this tool (tested: ${TESTED.join(', ')}).`);
   const skipped = unsupported(root, resolve(root, command === 'outline' ? paths[0] : scope));
   if (skipped.length) notes.push(`NOT SEARCHED (language not supported): ${skipped.map(([extension, n]) => `${extension} ${n} files`).join(', ')}.`);
   if (timedOut) notes.unshift(`PARTIAL: the time limit of ${seconds} s was reached; results are missing.`);
+  if (failed) notes.unshift(`PARTIAL: ast-grep ended with ${failed}; results may be missing.`);
+  const partial = timedOut || failed !== null;
 
   const shown = results.slice(offset, limit ? offset + limit : undefined);
   const shortened = offset + shown.length < results.length;
-  const code = timedOut ? EXIT.partial : results.length ? EXIT.answered : EXIT.nothing;
+  const code = partial ? EXIT.partial : results.length ? EXIT.answered : EXIT.nothing;
   const where = command === 'outline' ? paths[0] : scope;
   const read = [...new Set(languages.map(({ name: language }) => (language === 'Tsx' ? 'TypeScript' : language)))];
   if (options.json) {
     const out = JSON.stringify({
       schema: SCHEMA, command, query: what, searched: { folder: where, languages: read }, heuristic: true,
-      engine: { version }, total: results.length, offset, shortened, partial: timedOut, results: shown, notes,
+      engine: { version }, total: results.length, offset, shortened, partial, results: shown, notes,
     });
     return { code, out };
   }
