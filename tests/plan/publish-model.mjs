@@ -129,7 +129,9 @@ export function play(events, decision = decide, watch = () => {}) {
       // Promise 1. The last time that the target branch was moved away from what we would publish now.
       const at = main.findLastIndex((c, i) => !c.ours.has(key) && changes(c, n, s) && main.slice(0, i).some(isIn) && !main.slice(i).some(isIn));
       if (now !== there && at > 0) {
-        const isNewer = record[s].who !== 'main' && record[s].time > main[at].time;
+        // Live got its value after that: from root, or from a later state of the target branch that HEAD has seen and a rewrite
+        // has removed since. What a killed publisher took in is no such state; that is the known limit.
+        const isNewer = record[s].time > main[at].time && (record[s].who !== 'main' || !limited.has(key));
         // A value of our own branch arrived, and root had gone on from it already. A revert by somebody else is not that.
         // After it came at most more of our own batches, or `at` would be a later one.
         const isLeftBehind = main[at].fromBranch.has(key) && left.get(key).has(slot(main[at].files.get(n), s));
