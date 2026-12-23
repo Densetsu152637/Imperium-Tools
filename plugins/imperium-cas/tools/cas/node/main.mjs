@@ -110,15 +110,35 @@ export function readRequest(given, platform) {
   }
 }
 
+/** Refuses a key written twice in one object, at any depth: `JSON.parse` would silently keep the last one. */
+function unrepeated(json) {
+  const open = [];
+  let string;
+  for (const [token] of json.matchAll(/"(?:[^"\\]+|\\.)*"|[{}[\]:,]/g)) {
+    if (token === '{') open.push(new Set());
+    else if (token === '[') open.push(null);
+    else if (token === '}' || token === ']') open.pop();
+    else if (token === ':') {
+      const key = JSON.parse(string);
+      if (open.at(-1).has(key)) throw new Usage('the request has a key twice in one object');
+      open.at(-1).add(key);
+    }
+    string = token;
+  }
+}
+
 /** Every formula of a request, normalised. What is not a formula is left for Python to check. */
 export function normalised(bytes) {
   let request;
+  let text;
   try {
-    request = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    request = JSON.parse(text);
   } catch (error) {
     const at = /position (\d+)/.exec(error.message)?.[1];
     throw new Usage(`the request is not valid UTF-8 JSON${at ? ` (at position ${at})` : ''}`);
   }
+  unrepeated(text);
   const read = new Map();
   const calculations = Array.isArray(request?.calculations) ? request.calculations : [];
   calculations.forEach((item, index) => {
@@ -156,7 +176,22 @@ export function show(output, read, json) {
     return lines.join('') + output;
   };
   const full = build(false);
-  return Buffer.byteLength(full) > MAX_OUTPUT ? build(true) : full;
+  if (Buffer.byteLength(full) <= MAX_OUTPUT) return full;
+  const brief = build(true);
+  return Buffer.byteLength(brief) <= MAX_OUTPUT ? brief : cut(output, json);
+}
+
+/** With what was changed even the short form is too long: every result is left out whole. */
+function cut(output, json) {
+  const message = 'with what was changed the output is over 24 KiB; ask for fewer calculations at once';
+  if (json) {
+    const result = JSON.parse(output);
+    result.results = result.results.map(({ id }) => ({ id, ok: false, category: 'cut', message }));
+    result.counts = { total: result.results.length, answered: 0, failed: result.results.length };
+    return `${JSON.stringify(result)}\n`;
+  }
+  const total = /complete: \d+ of (\d+), \d+ failed\n$/.exec(output)?.[1];
+  return `cut: ${message}\n${total ? `complete: ${total} of ${total}, ${total} failed\n` : ''}`;
 }
 
 function fromStdin(stdin) {
@@ -217,7 +252,11 @@ async function command(io, [name, ...argv]) {
     throw new Usage(USAGE);
   }
   const result = python(io, ['run', ...passed(call)], call.request);
-  if (result.status === 0 || result.status === 10) result.stdout = show(result.stdout, call.read, call.flags.has('json'));
+  if (result.status === 0 || result.status === 10) {
+    const shown = show(result.stdout, call.read, call.flags.has('json'));
+    if (shown.includes('with what was changed the output is over')) result.status = 10;
+    result.stdout = shown;
+  }
   return finish(result);
 }
 

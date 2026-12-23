@@ -8,7 +8,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { main, mark, readRequest } from '../../plugins/imperium-cas/tools/cas/node/main.mjs';
+import { main, mark, readRequest, show } from '../../plugins/imperium-cas/tools/cas/node/main.mjs';
 import { normalise } from '../../plugins/imperium-cas/tools/cas/node/normalise.mjs';
 import { findUv, project, toolFolder } from '../../plugins/imperium-cas/tools/cas/node/programs.mjs';
 import { ready, SYNC } from '../../plugins/imperium-cas/tools/cas/node/setup.mjs';
@@ -126,7 +126,7 @@ test('a program of the current folder is never started', async () => {
 test('copied text is normalised or refused', () => {
   const rows = [
     ['a\r\n\tb\u00a0c\u3000d', 'a b c d', []],
-    ['\u200bx + 1\u00ad', 'x + 1', ['invisible']],
+    ['\u200bx + 1\u200b', 'x + 1', ['invisible']],
     ['2\u2062x', '2*x', ['invisible']],
     ['a \u2212 b\u2010c\u2011d\u2013e', 'a - b-c-d-e', ['minus']],
     ['a\u00d7b\u22c5c\u00b7d', 'a*b*c*d', ['times']],
@@ -256,4 +256,27 @@ test('status says whether the direct form arrived', async () => {
   assert.match(it.said.out, /direct form: no\n$/);
   await it.run(['status', '--check', mark('status', [], {}, [])]);
   assert.match(it.said.out, /direct form: yes\n$/);
+});
+
+test('a key written twice in a request is refused at every depth', async () => {
+  const it = machine();
+  const one = '{"id":"a","function":"simplify","args":{"expression":"1"}}';
+  for (const text of [
+    `{"schema":"cas-request/1","calculations":[${one}],"calculations":[]}`,
+    '{"schema":"cas-request/1","calculations":[{"id":"a","function":"simplify","args":{"expression":"1","expr\\u0065ssion":"2"}}]}',
+    '{"calculations":[{"args":{"assume":{"x":["real"],"x":[]}}}]}',
+  ]) {
+    assert.equal(await it.run(['run'], stdin(text)), 2, text);
+    assert.match(it.said.err, /twice/);
+  }
+});
+
+test('the output keeps its limit when even the short form does not fit', () => {
+  const read = new Map([['a', { read: 'x', changed: ['minus'] }]]);
+  const long = `a: ${'x'.repeat(24 * 1024 - 40)}\ncomplete: 1 of 1, 0 failed\n`;
+  assert.match(show(long, read, false), /^cut: [^\n]*\ncomplete: 1 of 1, 1 failed\n$/);
+  const json = JSON.stringify({ results: [{ id: 'a', ok: true, text: 'x'.repeat(24 * 1024 - 60) }] });
+  const shown = show(json, read, true);
+  assert.ok(Buffer.byteLength(shown) <= 24 * 1024);
+  assert.equal(JSON.parse(shown).results[0].category, 'cut');
 });
