@@ -73,6 +73,7 @@ EXCEPTIONS = {
     },  # the lock; `os.open` is what the probe must be refused
     "limits_macos.py": {"ctypes"},
     "cli.py": {"os"},  # reading standard input without a buffer
+    "parent.py": {"ctypes", "os"},  # waiting for the Node entry to end
     "limits_windows.py": {"ctypes"},
     "landlock.py": {"ctypes", "os", "open"},  # `os.open` of the interpreter and the roots
     # Handles to files (`os.fdopen`, `os.O_*`) and the environment value; `subprocess` only
@@ -84,6 +85,7 @@ EXCEPTIONS = {
 }
 # Attributes starting with `_` that a module may use (R2), each a documented need.
 R2_EXCEPTIONS = {
+    "parent.py": {"_exit"},  # the front without its caller ends at once
     "worker.py": {"_exit"},  # the audit hook and every exit: no interpreter shutdown runs
     "lockdown.py": {"_exit"},  # a worker without its front ends at once
     "pool.py": {"__name__"},  # an error is reported by its type's name, never its text
@@ -93,6 +95,7 @@ BASE_IMPORTS = {"re", "math", "dataclasses", "typing"}
 DEFAULT_IMPORTS = BASE_IMPORTS | {"types"}  # plus any `imperium_cas` module
 # Imports beyond the default, per module (the exceptions of R1, and what each stage needs).
 EXTRA_IMPORTS = {
+    "parent.py": {"ctypes", "os", "sys", "threading", "time"},
     "pool.py": {
         "subprocess",
         "os",
@@ -445,6 +448,7 @@ def test_the_front_never_imports_sympy_or_the_worker():
         "limits_macos.py",
         "framing.py",
         "cli.py",
+        "parent.py",
         "request.py",
         "runner.py",
         "output.py",

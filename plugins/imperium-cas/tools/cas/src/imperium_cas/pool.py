@@ -129,6 +129,13 @@ REQUIRED = {
 # that lives as long as the front starts them all.
 SHARED_PROBE = "imperium-cas-probe"
 STARTER = ThreadPoolExecutor(1, thread_name_prefix="cas-starter")
+PROBE_FOLDERS: list[tempfile.TemporaryDirectory] = []
+
+
+def remove_probe_folders() -> None:
+    """For an end that skips the interpreter's own cleanup (`parent.py`)."""
+    for folder in PROBE_FOLDERS:
+        folder.cleanup()
 
 
 def required_of(spawner) -> frozenset:
@@ -192,6 +199,7 @@ class PosixSpawner:
                     self.folder = tempfile.TemporaryDirectory(
                         prefix="imperium-cas-probe-", ignore_cleanup_errors=True
                     )
+                    PROBE_FOLDERS.append(self.folder)
                     with open(os.path.join(self.folder.name, "probe"), "wb") as file:
                         file.write(b"imperium-cas lock probe\n")
                 except OSError:

@@ -1,0 +1,15 @@
+{
+  "description": "Checks a command line that calls the calculator before the shell reads it.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Monitor",
+        "hooks": [
+          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/tools/cas/hook.mjs\"", "if": "Bash(*cas.mjs*)", "timeout": 10, "onFailure": "block" },
+          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/tools/cas/hook.mjs\"", "if": "PowerShell(*cas.mjs*)", "timeout": 10, "onFailure": "block" },
+          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/tools/cas/hook.mjs\"", "if": "Monitor(*cas.mjs*)", "timeout": 10, "onFailure": "block" }
+        ]
+      }
+    ]
+  }
+}

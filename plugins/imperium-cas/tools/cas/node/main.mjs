@@ -14,7 +14,7 @@ const MAX_OUTPUT = 24 * 1024;
 const STDIN_SECONDS = 10;
 
 /** The arguments each function takes as quoted formulas, in order. */
-const FORMULAS = {
+export const FORMULAS = {
   simplify: ['expression'],
   expand: ['expression'],
   factor: ['expression'],
@@ -31,7 +31,7 @@ const VALUES = ['variable', 'variables', 'domain', 'lower', 'upper', 'to', 'dire
 const SET = /^[A-Za-z0-9 _+\-*/^()[\],.=!]*$/;
 const USAGE = "usage: cas.mjs <function> '<expression>' [options] --check <mark> | run [--file <request.json>] | functions | setup [--yes] | status | remove";
 
-class Usage extends Error {}
+export class Usage extends Error {}
 
 /** The mark the hook puts on a line it rebuilt: it shows that the text arrived whole. It is not a secret. */
 export const mark = (name, formulas, options, changed) =>
@@ -59,7 +59,7 @@ function split(argv, valued, flags) {
 }
 
 /** The request of a direct call. Every character is checked and the mark recalculated before anything starts. */
-function direct(name, argv) {
+export function direct(name, argv) {
   const found = split(argv, [...VALUES, 'check', 'changed', 'outer'], ['json', 'latex', 'gaussian']);
   const { check, changed = '', outer, ...options } = found.values;
   const words = changed ? changed.split(',') : [];
@@ -216,7 +216,8 @@ function python(io, argv, input) {
   if (!found) return { status: 3, stdout: '', stderr: 'not set up: run `cas.mjs setup`\n' };
   const done = io.spawn(found.python, ['-I', '-B', '-m', 'imperium_cas', ...argv], {
     cwd: found.folder,
-    env: pythonEnv(io),
+    // The command ends itself if this process is killed: nothing else could stop it then.
+    env: { ...pythonEnv(io), IMPERIUM_CAS_PARENT: String(process.pid) },
     input,
     maxBuffer: 16 * MAX_BYTES,
   });
