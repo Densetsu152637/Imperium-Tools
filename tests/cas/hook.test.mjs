@@ -1,13 +1,13 @@
 // The hook and, behind it, the tool: in the real shells, with a marker that shows any second command.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { answer } from '../../plugins/imperium-cas/tools/cas/node/hook.mjs';
+import { answer, OPTIONS } from '../../plugins/imperium-cas/tools/cas/node/hook.mjs';
 import { toolFolder } from '../../plugins/imperium-cas/tools/cas/node/programs.mjs';
 
 const TOOLS = fileURLToPath(new URL('../../plugins/imperium-cas/tools/', import.meta.url));
@@ -114,14 +114,14 @@ for (const shell of SHELLS) {
 
 test('what was changed is on the line, and a wrong mark is refused', () => {
   const line = ask(call("simplify '\u22125\u00d7x\u00b2'")).updatedInput.command;
-  assert.match(line, / simplify ' -5\*x\^2' --changed '[a-z,]*minus[a-z,]*' --check [0-9a-f]{12}$/);
+  assert.match(line, / simplify ' -5\*x\^2' --changed '[a-z,]*minus[a-z,]*' --check '[0-9a-f]{12}'$/);
   assert.equal(ask(line.replace('x^2', 'x^3')).permissionDecision, 'deny');
-  assert.equal(ask(line.replace(/.{12}$/, '000000000000')).permissionDecision, 'deny');
+  assert.equal(ask(line.replace(/.{12}'$/, "000000000000'")).permissionDecision, 'deny');
 });
 
 test('status gets its mark; the other commands pass unchanged; other commands are not looked at', () => {
   const marked = ask(call('status')).updatedInput.command;
-  assert.match(marked, /status --check [0-9a-f]{12}$/);
+  assert.match(marked, /status --check '[0-9a-f]{12}'$/);
   assert.equal(ask(marked), null);
   for (const rest of ['run --file "C:\\Temp\\cas-1.json" --json', "run --file '/tmp/cas-1.json'", 'functions', 'setup --yes', 'remove']) assert.equal(ask(call(rest)), null, rest);
   for (const command of ['git log --oneline', 'echo cas.mjs', 'node --test cas.test.mjs', undefined]) assert.equal(ask(command), null);
@@ -171,4 +171,59 @@ test('the hook program: its answer, and a refusal by exit status when its input 
   const good = hook(JSON.stringify({ tool_name: 'Bash', tool_input: { command: call("simplify 'x'; reboot") } }));
   assert.equal(JSON.parse(good.stdout).hookSpecificOutput.permissionDecision, 'deny');
   assert.equal(hook('not json').status, 2);
+});
+
+const FOREIGN = JSON.parse(readFileSync(new URL('./hostile-values.json', import.meta.url), 'utf8'));
+const WRAPS = [(value) => `'${value}'`, (value) => `"${value}"`, (value) => value];
+
+/** Every verb of the table with every option of it and a formula place, each holding each foreign value. */
+function foreignLines() {
+  const lines = [];
+  for (const [verb, options] of Object.entries(OPTIONS)) {
+    const places = [(word) => `${verb} ${word}`, ...Object.keys(options).map((key) => (word) => `${verb} ${key === 'file' ? '' : "'x' "}--${key} ${word}`)];
+    // Without a formula where the verb takes none, so that the option itself is reached.
+    if (!['status', 'run', 'functions', 'setup', 'remove'].includes(verb)) places.push((word) => `${verb} 'x' 'x' ${word}`);
+    else places.push(...Object.keys(options).map((key) => (word) => `${verb} --${key} ${word}`));
+    for (const place of places) for (const value of FOREIGN) for (const wrap of WRAPS) lines.push(call(place(wrap(value))));
+  }
+  return lines;
+}
+
+for (const shell of SHELLS) {
+  for (const approval of [false, true]) {
+    test(`${shell.name}: no foreign value in any option of any verb starts the marker${approval ? ', with approval on' : ''}`, { skip: !present(shell) }, () => {
+      const data = mkdtempSync(join(SCRATCH, 'data-'));
+      const env = { ...ENV, HOME: data, LOCALAPPDATA: data, XDG_DATA_HOME: data };
+      if (approval) {
+        const settings = join(toolFolder({ env, platform: process.platform }), 'settings.json');
+        mkdirSync(dirname(settings), { recursive: true });
+        writeFileSync(settings, '{"autoApprove":true}');
+      }
+      const runs = new Set();
+      for (const line of foreignLines()) {
+        const found = ask(line, shell.tool, { env });
+        if (found?.permissionDecision === 'deny') continue;
+        const command = found?.updatedInput.command ?? line;
+        if (found?.permissionDecision === 'allow') assert.ok(!command.includes('hit'), command);
+        runs.add(command);
+      }
+      assert.ok(runs.size > 100, `${runs.size}`); // the values do reach the shells
+      const cwd = mkdtempSync(join(SCRATCH, 'all-'));
+      const script = join(cwd, shell.tool === 'Bash' ? 'all.sh' : 'all.ps1');
+      // `node` is a stub: what the shell does with a line is the question, and thousands of starts take minutes.
+      const stub = shell.tool === 'Bash' ? 'node() { :; }' : 'function node {}';
+      const start = shell.tool === 'Bash' ? '' : '\ufeff';
+      writeFileSync(script, `${start}${[stub, ...runs, 'echo reached-the-end'].join('\n')}\n`);
+      const args = shell.tool === 'Bash' ? ['--noprofile', '--norc', script] : ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script];
+      const done = spawnSync(shell.file, args, { cwd, env, input: '', encoding: 'utf8', timeout: 600_000, maxBuffer: 64 * 1024 * 1024 });
+      assert.match(done.stdout, /reached-the-end/, done.stderr?.slice(-2000));
+      assert.equal(existsSync(join(cwd, 'hit')), false);
+    });
+  }
+}
+
+test('an unknown option or value is left to the host: not rewritten, not approved', () => {
+  for (const rest of ["simplify 'x' --outer 'other'", "differentiate 'x' --order 'two'", "simplify 'x' --unknown '1'", "status --changed 'minus'", "evaluate 'x' --at 'x'"]) {
+    for (const shell of SHELLS) assert.equal(ask(call(rest), shell.tool), null, rest);
+  }
 });

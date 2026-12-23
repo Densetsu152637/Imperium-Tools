@@ -29,11 +29,11 @@ Times on the hosted runners (median of 10): one direct call 1.6 to 2.1 s (Linux 
 
 ### The direct form and the hook
 
-`node '<plugin>/tools/cas.mjs' simplify '(x^2 - 1)/(x - 1)'`. The hook (Claude Code and Codex, `PreToolUse` for shell commands that name `cas.mjs`) accepts a line only if it is already exactly one such call, normalises the text inside the quotes and adds `--check <mark>`; without a right mark the tool exits 2. Claude Code gets the new line without a permission decision, so your own rules still apply. Codex is refused with the corrected line, and sending that line works. `status` ends with `direct form: yes` when the hook is active.
+`node '<plugin>/tools/cas.mjs' simplify '(x^2 - 1)/(x - 1)'`. The hook (Claude Code and Codex, `PreToolUse` for shell commands that name `cas.mjs`) accepts a line only if it is already exactly one such call, normalises the text inside the quotes and adds `--check <mark>`; without a right mark the tool exits 2. A line with an option or value the hook does not know is left as written, for your host to ask about. The mark is no protection: anyone can compute it. It is only a sign that the hook was active. Claude Code gets the new line without a permission decision, so your own rules still apply. Codex is refused with the corrected line, and sending that line works. `status` ends with `direct form: yes` when the hook is active.
 
 - **Without the hook** (another host, a Codex hook you have not trusted, an old Claude Code) there is no direct form: use `run --file`. A line with a second command is then not stopped by anything of this tool; only your host's permission rules see it.
 - **A hook is a guard rail, not a wall.** It protects against text that was copied into a formula, not against an agent that sets out to run something else.
-- **Automatic approval is off.** To turn it on, write `{"autoApprove": true}` by hand into `settings.json` in the data folder below. The hook then approves the lines it wrote and names Node by its full path. No command of the tool writes this file.
+- **Automatic approval is off.** To turn it on, write `{"autoApprove": true}` by hand into `settings.json` in the data folder below. With it on, you are not asked before a direct calculation or `status` call that the hook itself wrote runs; nothing else is approved. The hook names Node by its full path in those lines. No command of the tool writes this file.
 
 ### Where things lie
 

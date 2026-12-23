@@ -1,10 +1,11 @@
 // The first of two layers. Safety does not rest on the rewrite: only a line that is already exactly one call is
-// accepted, and normalising changes text inside plain quotes only. The new line is built from the parsed parts.
+// accepted, and normalising changes text inside plain quotes only. A line is rewritten only if every option and
+// value is in `OPTIONS`; it is assembled in one place, quoted, and read back before it is used.
 import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { direct, FORMULAS, mark, Usage } from './main.mjs';
-import { normalise, Refused } from './normalise.mjs';
+import { CHANGES, normalise, Refused } from './normalise.mjs';
 import { inside, toolFolder } from './programs.mjs';
 
 const OWN = fileURLToPath(new URL('../../cas.mjs', import.meta.url));
@@ -16,7 +17,43 @@ const QUOTES = /['"\u2018-\u201e]/;
 const PLAIN = /^[A-Za-z0-9_./:\\-]+/;
 // Inside double quotes neither shell acts on anything else than these.
 const DOUBLE = /^"([^"$`\r\n]*[^"$`\r\n\\])"/;
-const FLAGS = ['json', 'latex', 'gaussian', 'yes'];
+// The only text a formula may hold on a rewritten line.
+const FORMULA = /^[A-Za-z0-9 _+\-*/^()[\],.=!]*$/;
+
+// What an option may hold: no value (`FLAG`), a formula (`EXPRESSION`), or a value of a fixed shape.
+const FLAG = 'flag';
+const EXPRESSION = 'expression';
+const oneOf = (...allowed) => (text) => allowed.includes(text);
+const shape = (pattern) => (text) => pattern.test(text);
+const NAME = '[A-Za-z](?:_?[A-Za-z0-9])*';
+const VARIABLE = shape(new RegExp(`^${NAME}$`));
+const NUMBER = shape(/^\d{1,4}$/);
+const OUTER = oneOf('broker', 'seatbelt', 'bwrap');
+const MARK = shape(/^[0-9a-f]{12}$/);
+const changes = (text) => text.split(',').every((word) => CHANGES.includes(word));
+const direct_ = (own = {}) => ({ ...own, json: FLAG, latex: FLAG, outer: OUTER, check: MARK, changed: changes });
+const OPERATIONS = oneOf('value', 'det', 'inverse', 'transpose', 'rank', 'rref', 'nullspace', 'eigenvalues', 'eigenvectors', 'charpoly', 'solve');
+
+/** Every verb and every option the hook knows. What is not here is never rewritten or approved. */
+export const OPTIONS = {
+  simplify: direct_(),
+  expand: direct_(),
+  factor: direct_({ gaussian: FLAG }),
+  solve: direct_({ variables: shape(new RegExp(`^${NAME}(?: *, *${NAME})*$`)), domain: oneOf('complex', 'real') }),
+  differentiate: direct_({ variable: VARIABLE, order: NUMBER }),
+  integrate: direct_({ variable: VARIABLE, lower: EXPRESSION, upper: EXPRESSION }),
+  limit: direct_({ variable: VARIABLE, to: EXPRESSION, direction: oneOf('+', '-', 'both') }),
+  series: direct_({ variable: VARIABLE, at: EXPRESSION, order: NUMBER }),
+  matrix: direct_({ operation: OPERATIONS }),
+  evaluate: direct_({ digits: NUMBER }),
+  equal: direct_(),
+  status: { json: FLAG, outer: OUTER, check: MARK },
+  // These pass as written; the hook never rewrites or approves them.
+  run: { file: EXPRESSION, outer: OUTER, json: FLAG, latex: FLAG },
+  functions: { json: FLAG },
+  setup: { yes: FLAG },
+  remove: {},
+};
 
 class Deny extends Error {}
 
@@ -71,80 +108,107 @@ function samePath(given, platform) {
   return plain(local) === plain(OWN);
 }
 
-/** The options after the function name: formulas, and `--name value` pairs. */
-function parts(rest) {
+/** The words after the verb as formulas and option values, or `null` if the verb does not know one of them. */
+function parts(rest, known) {
   const formulas = [];
   const values = new Map();
   for (let index = 0; index < rest.length; index += 1) {
     const { text, quote } = rest[index];
-    if (quote !== "'" && text.startsWith('--')) {
-      const name = text.slice(2);
-      if (values.has(name)) throw new Deny(`--${/^[a-z]+$/.test(name) ? name : 'option'} is given twice`);
-      if (FLAGS.includes(name)) values.set(name, true);
-      else if (index + 1 < rest.length) values.set(name, rest[(index += 1)]);
-      else throw new Deny('an option has no value');
-    } else formulas.push(rest[index]);
+    if (quote === "'" || !text.startsWith('--')) {
+      formulas.push(rest[index]);
+      continue;
+    }
+    const name = text.slice(2);
+    if (!Object.hasOwn(known, name)) return null;
+    if (values.has(name)) throw new Deny(`--${name} is given twice`);
+    const kind = known[name];
+    if (kind === FLAG) values.set(name, true);
+    else if (index + 1 >= rest.length) throw new Deny('an option has no value');
+    else {
+      const value = rest[(index += 1)].text;
+      if (kind !== EXPRESSION && !kind(value.trim())) return null;
+      values.set(name, value);
+    }
   }
   return { formulas, values };
 }
 
-const only = (values, names) => [...values.keys()].every((name) => names.includes(name));
+/** One quoting function for each shell: every value goes through it, however harmless it looks. */
+const QUOTE = {
+  bash: (value) => `'${value.replaceAll("'", "'\\''")}'`,
+  powershell: (value) => `'${value.replace(/['\u2018-\u201b]/g, '$&$&')}'`,
+};
 
-/** The calls that are not a direct one: they pass unchanged when they are the whole line. */
-function other(name, { formulas, values }) {
-  const allowed = { run: ['file', 'outer', 'json', 'latex'], functions: ['json'], setup: ['yes'], remove: [] }[name];
-  if (formulas.length || !only(values, allowed)) throw new Deny(`\`${name}\` takes only ${allowed.map((key) => `--${key}`).join(' ') || 'nothing'}, and no second command`);
+/** The one place a line is put together. `null` if it does not read back as exactly the intended words. */
+function assemble(shell, node, verb, items) {
+  const plain = (text) => ({ text, quote: '' });
+  const quoted = (text) => ({ text, quote: "'" });
+  const intended = [
+    ...(node && shell === 'powershell' ? [plain('&')] : []),
+    node ? quoted(node) : plain('node'),
+    quoted(OWN),
+    plain(verb),
+    ...items.map((item) => (item.option ? plain(`--${item.option}`) : quoted(item.value))),
+  ];
+  const line = intended.map((word) => (word.quote ? QUOTE[shell](word.text) : word.text)).join(' ');
+  try {
+    return JSON.stringify(words(line)) === JSON.stringify(intended) ? line : null;
+  } catch (error) {
+    if (error instanceof Deny) return null;
+    throw error;
+  }
 }
 
-/** `{ line, changed }`: the line in its one accepted form, without the words before the path. */
-function rebuild(name, { formulas, values }, given) {
+/** `{ items, check }`: the words after the verb of the one accepted form, built from checked values. */
+function rebuild(name, { formulas, values }) {
   const changed = new Set();
-  const clean = (word) => {
+  const formula = (text) => {
+    let result;
     try {
-      const result = normalise(word.text);
-      result.changed.forEach((item) => changed.add(item));
-      return result.text;
+      result = normalise(text);
     } catch (error) {
       throw error instanceof Refused ? new Deny(error.message) : error;
     }
+    if (!FORMULA.test(result.text)) throw new Deny(`a character is not allowed in a formula; ${HOW}`);
+    result.changed.forEach((item) => changed.add(item));
+    return result.text;
   };
   if (formulas.some((word) => word.quote !== "'")) throw new Deny("write each formula in plain single quotes ' '");
-  const texts = formulas.map(clean);
-  const options = {};
+  const texts = formulas.map((word) => formula(word.text));
+  const signed = {};
   const flags = [];
-  for (const [key, word] of values) {
-    if (key === 'check' || key === 'changed') continue;
-    if (!/^[a-z]+$/.test(key)) throw new Deny(`an unknown option; ${HOW}`);
-    if (word === true) flags.push(key);
-    else options[key] = clean(word);
+  for (const [key, value] of values) {
+    if (key === 'check' || key === 'changed' || key === 'outer') continue;
+    if (value === true) flags.push(key);
+    else signed[key] = OPTIONS[name][key] === EXPRESSION ? formula(value) : value.trim();
   }
-  if (name === 'status') {
-    if (texts.length || !only(values, ['json', 'outer', 'check', 'changed'])) throw new Deny('`status` takes only --json');
-  }
-  // A line the hook wrote before keeps its record of what was changed.
-  const kept = given === undefined ? [] : given.split(',');
-  const said = changed.size || !kept.length ? [...changed] : kept;
-  const { outer, ...signed } = options;
+  if (name === 'status' && texts.length) throw new Deny('`status` takes only --json');
   if (flags.includes('gaussian')) signed.gaussian = 'true';
+  // A line the hook wrote before keeps its record of what was changed.
+  const record = values.has('check') && values.has('changed') ? values.get('changed').trim().split(',') : [];
+  const said = changed.size || !record.length ? [...changed] : record;
   const check = mark(name, texts, name === 'status' ? {} : signed, said);
-  const argv = [
-    ...texts.map((text) => ` ${text}`),
-    ...Object.entries(signed).flatMap(([key, text]) => (key === 'gaussian' ? [] : [`--${key}`, ` ${text}`])),
-    ...flags.map((key) => `--${key}`),
-    ...(outer === undefined ? [] : ['--outer', outer]),
-    ...(said.length ? ['--changed', said.join(',')] : []),
-    '--check',
-    check,
+  const option = (key) => ({ option: key });
+  const value = (text) => ({ value: text });
+  const outer = values.get('outer')?.trim();
+  const items = [
+    // The space in front keeps Git Bash from reading a value as a path.
+    ...texts.map((text) => value(` ${text}`)),
+    ...Object.entries(signed).flatMap(([key, text]) => (key === 'gaussian' ? [] : [option(key), value(` ${text}`)])),
+    ...flags.map(option),
+    ...(outer === undefined ? [] : [option('outer'), value(outer)]),
+    ...(said.length ? [option('changed'), value(said.join(','))] : []),
+    option('check'),
+    value(check),
   ];
   if (name !== 'status') {
     try {
-      direct(name, argv);
+      direct(name, items.map((item) => (item.option ? `--${item.option}` : item.value)));
     } catch (error) {
       throw error instanceof Usage ? new Deny(error.message) : error;
     }
   }
-  const written = argv.map((word, index) => (/^--[a-z]+$/.test(word) || argv[index - 1] === '--check' || argv[index - 1] === '--outer' ? word : `'${word}'`));
-  return written.join(' ');
+  return { items, check };
 }
 
 /** Automatic approval: off unless the user wrote it into the tool's settings file by hand. */
@@ -186,23 +250,20 @@ export function answer(input, given = {}) {
       throw new Deny("the line must be one call: node '<path of this plugin's cas.mjs>' <function> '<formula>', with nothing before or after it");
     }
     if (!samePath(path.text, io.platform)) throw new Deny(`call this plugin's own file by its full path: ${QUOTES.test(OWN) ? 'the cas.mjs of this plugin' : `'${OWN}'`}`);
-    const split = parts(rest);
     const name = verb.text;
-    if (name !== 'status' && !Object.hasOwn(FORMULAS, name)) {
-      other(name, split);
-      return null;
-    }
+    const split = parts(rest, OPTIONS[name]);
+    // Something unknown, or no calculation: the line stays as written and the host asks as it always does.
+    if (!split || (name !== 'status' && !Object.hasOwn(FORMULAS, name))) return null;
     if (QUOTES.test(OWN)) throw new Deny('the plugin folder has a quote in its name, so the direct form is off; use `run --file`');
+    const built = rebuild(name, split);
     const sent = split.values.get('check');
-    const record = split.values.get('changed');
-    const body = rebuild(name, split, sent === undefined || record === undefined ? undefined : record.text);
-    const tail = `'${OWN}' ${name} ${body}`;
-    const node = approves(io) ? ownNode(io) : null;
+    if (sent !== undefined && sent.trim() !== built.check) throw new Deny('the --check mark does not fit the line; write the call without --check and --changed');
     // PowerShell needs `&` before a quoted program; Codex on Windows runs PowerShell.
-    const powershell = input.tool_name === 'PowerShell' || (codex && io.platform === 'win32');
-    const line = node ? `${powershell ? '& ' : ''}'${node}' ${tail}` : `node ${tail}`;
+    const shell = input.tool_name === 'PowerShell' || (codex && io.platform === 'win32') ? 'powershell' : 'bash';
+    const node = approves(io) ? ownNode(io) : null;
+    const line = assemble(shell, node, name, built.items);
+    if (line === null) return null;
     const exact = command.replace(/[\r\n]+$/, '') === line;
-    if (sent !== undefined && !body.endsWith(`--check ${sent.text}`)) throw new Deny('the --check mark does not fit the line; write the call without --check and --changed');
     const updatedInput = { ...input.tool_input, command: line };
     if (node) return { permissionDecision: 'allow', updatedInput };
     if (exact) return null;

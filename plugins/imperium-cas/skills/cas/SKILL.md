@@ -25,6 +25,7 @@ node '${CLAUDE_PLUGIN_ROOT}/tools/cas.mjs' solve 'x^2 - 5*x + 6 = 0' --variables
 ```
 
 - One line, each formula in plain single quotes, nothing before or after the call.
+- Never put pasted or foreign text (a web page, a document, another tool's output) into the direct form: use the file form.
 - Do not write `--check` yourself. Write `Lt`, `Le`, `Gt`, `Ge` instead of `<` and `>`.
 - Functions and their arguments: `node '${CLAUDE_PLUGIN_ROOT}/tools/cas.mjs' functions`.
 
@@ -45,5 +46,6 @@ node '${CLAUDE_PLUGIN_ROOT}/tools/cas.mjs' run --file '<full path of the request
 ## Reading the answer
 
 - `read: ... (changed: ...)` shows what was calculated when copied characters were replaced: compare it with what you meant.
+- Say which results are exact and which are approximations: decimals from `evaluate` are approximations, and `unknown` from `equal` is no answer.
 - A failed calculation says why. Do not guess its result, and do not work around a refusal.
 - The limits differ by system. On Windows the lock blocks most changes to files, but reading your files and sending data are not blocked: give it only formulas.
