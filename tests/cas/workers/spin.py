@@ -17,7 +17,7 @@ if sys.argv[1:2] == ["--ignore-xcpu"]:
 
 
 def spin(request: dict) -> dict:
-    if not request["spin"]:
+    if request.get("spin") is False:
         threading.Event().wait()  # no CPU: only the front's end can end it
     count = 0
     while True:

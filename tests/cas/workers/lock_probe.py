@@ -13,6 +13,11 @@ import sys
 
 from imperium_cas import lockdown, worker
 
+# Looked up before the lock: the filter lets no `uname` or library load through.
+if sys.platform.startswith("linux"):
+    FUTEX = {"x86_64": 202, "aarch64": 98}.get(lockdown.machine())
+    LIBC = __import__("ctypes").CDLL(None, use_errno=True)
+
 STEPS = {
     "parent_death": "parent_death",
     "landlock": "landlock_files",
@@ -101,11 +106,9 @@ def narrowed(action: str, request: dict) -> dict:
     if action == "other_affinity":
         os.sched_getaffinity(request["pid"])
         return {"ok": True, "denied": False}
-    number = {"x86_64": 202, "aarch64": 98}[lockdown.machine()]
-    libc = ctypes.CDLL(None, use_errno=True)
     word = ctypes.c_uint32(0)
     # 8: try to take a priority-inheritance lock that nobody holds.
-    done = libc.syscall(number, ctypes.byref(word), 8 | 128, 0, None, None, 0)
+    done = LIBC.syscall(FUTEX, ctypes.byref(word), 8 | 128, 0, None, None, 0)
     return {"ok": True, "denied": done != 0 and ctypes.get_errno() == lockdown.EPERM}
 
 
@@ -161,7 +164,8 @@ def main() -> None:
         if option == "--processor":
             lockdown.machine = lambda name=value: name
         else:
-            setattr(lockdown, STEPS[value], lambda *args: False)
+            mac_watch = value == "parent_death" and sys.platform == "darwin"
+            setattr(lockdown, "watch_parent" if mac_watch else STEPS[value], lambda *args: False)
     worker.install_audit_hook = no_hook
     worker.run(probe, argv)
 
