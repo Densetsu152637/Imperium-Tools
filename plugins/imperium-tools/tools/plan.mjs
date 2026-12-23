@@ -30,6 +30,8 @@
 //   history [<ID>] [--actor a] [--since <ISO time>] | history --verify    who changed what in the live plan
 //   gate add <ID> [--title t --group g --node n]... | gate show|open|close <ID>
 //   repo show | repo alias <repository> [<name>...] | repo rm <name>...     one name per repository, for list, ready and view
+//   external add <name> --repo o/r --path <folder> [--branch main] | external remove|list | external link <name> <checkout>
+//   external refresh [<name>]                 other repositories' plans; `dep add <ID> <name>:<node ID>` depends on their nodes
 //   show <ID> | list [--status s --group g --kind k --security --repo r --holds] | ready [--repo r --holds]
 //   oversplit | check [--strict]
 //   render [--out <dir>]                      plan.md, plan.mmd and plan.dot (default <plan>/render)
@@ -47,6 +49,7 @@ import { claimCommand, handInFor, onClaims, refuseUpdate, UPDATE_FLAGS, updateCo
 import { activeClaim, describe } from './plan/claims.mjs';
 import { byHolds, chainRoot, holdCounts, oversplitChains } from './plan/graph.mjs';
 import { readHistory } from './plan/history.mjs';
+import { describeRef, externalCommand, externalFindings, externalRefs, resolveExternal } from './plan/external.mjs';
 import { parseStagedPlan } from './plan/importmd.mjs';
 import { isMain } from './plan/is-main.mjs';
 import { initLive, isInLive, readRegistry } from './plan/live.mjs';
@@ -70,7 +73,7 @@ import { checkTarget } from './plan/view/target.mjs';
 import { adoptCommand, unpublished, verifyHistory } from './plan/verify.mjs';
 import { VERSION } from './plan/version.mjs';
 
-const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|sync|complete|accept|update|claim|live|publish|history|gate|repo|revision|show|list|ready|oversplit|check|repair|render|view|import-md --plan <dir or @name> [--json] [--if-node <revision>] [--if-graph <revision>] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
+const USAGE = 'usage: plan.mjs init|add|set|dep|merge|split|move-to-issue|sync|complete|accept|update|claim|live|publish|history|gate|repo|external|revision|show|list|ready|oversplit|check|repair|render|view|import-md --plan <dir or @name> [--json] [--if-node <revision>] [--if-graph <revision>] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
 const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps', 'keep-current', 'branch-copy', 'all', 'no-push', 'allow-public', 'dry-run', 'verify']);
 /**
  * Flags that take a value, each with what the value names. 'number' marks a flag that names a node's items by their
@@ -91,14 +94,14 @@ export const VALUE_FLAGS = Object.freeze({
 /** Flags that only some commands know; anywhere else they are a usage error, so a slip is not silently ignored. */
 const FLAG_COMMANDS = {
   holds: ['list', 'ready'], force: ['view', 'set', 'claim'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync'], overlaps: ['sync'], 'max-seconds': ['sync'], 'keep-current': ['repair'],
-  worktree: ['claim'], branch: ['claim'], holder: ['claim'], token: ['claim'], held: ['claim'], free: ['claim'], all: ['claim'],
+  worktree: ['claim'], branch: ['claim', 'external'], holder: ['claim'], token: ['claim'], held: ['claim'], free: ['claim'], all: ['claim'],
   name: ['live'], dir: ['live'], base: ['live'], actor: ['history'], since: ['history'], evidence: ['update'],
   take: ['publish'], discard: ['publish'], 'no-push': ['publish'], 'allow-public': ['publish'], digest: ['publish'], from: ['live'], 'dry-run': ['live'], verify: ['history'], 'accept-history': ['sync'],
   prs: ['complete'], 'revert-cleared': ['complete'], met: ['accept'], unmet: ['accept'], 'title-covered': ['accept'],
 };
 
 /** Commands that change the plan, with the position of their one node ID (0: none). Only these take --if-node and --if-graph. */
-const EDITS = { add: 0, set: 1, dep: 2, merge: 0, split: 1, 'move-to-issue': 1, gate: 0, repo: 0, 'import-md': 0, sync: 0, complete: 1, accept: 1, update: 1 };
+const EDITS = { add: 0, set: 1, dep: 2, merge: 0, split: 1, 'move-to-issue': 1, gate: 0, repo: 0, 'import-md': 0, sync: 0, complete: 1, accept: 1, update: 1, external: 0 };
 
 /** Split argv into positionals and flags; a value flag collects every value given (always a list). */
 export function parseArgv(argv) {
@@ -147,19 +150,20 @@ function selectRows(state, rows, f) {
   return { rows: sorted, holds, lines: sorted.map((n) => [`holds ${holds.get(n.id)}`, ...nodeLine(n)]) };
 }
 
-const showNode = (n, revision) => {
+const showNode = (n, revision, outside = []) => {
   const text = [`${n.id}: ${n.title}`, `status ${n.status}${n.blockedReason ? ` (${n.blockedReason})` : ''}, group ${n.group}, kind ${n.kind}, size ${n.size ?? 'unset'}${n.security ? `, security: ${n.securityReason}` : ''}`,
     `depends on: ${n.depends.join(', ') || 'none'}`, n.aliases.length ? `aliases: ${n.aliases.join(', ')}` : '', n.repos.length ? `repos: ${n.repos.join(', ')}` : '', n.paths.length ? `paths: ${n.paths.join(', ')}` : '',
     n.prs.length ? `prs: ${n.prs.join(', ')}` : '', n.issues.length ? `issues: ${n.issues.join(', ')}` : '',
     ...n.acceptance.map((a, i) => `  ${i + 1}. [${a.done ? 'x' : ' '}] ${a.text}${a.origin !== n.id ? ` (from ${a.origin})` : ''}${!a.done && a.unmet ? ` (unmet: ${a.unmet})` : ''}${!a.done && a.reported ? ` (reported by ${a.reported.by}: ${a.reported.text})` : ''}`), n.notes ? `notes: ${n.notes}` : '',
+    ...outside.flatMap((e) => [`other plan: ${describeRef(e)}`, e.renamed && `  ${e.renamed}`]),
     `revision: ${revision}`].filter(Boolean).join('\n');
-  return ok({ text, data: { ...n, nodeRevision: revision } });
+  return ok({ text, data: { ...n, nodeRevision: revision, ...(outside.length ? { externalDependencies: outside } : {}) } });
 };
 
 /** `show` for an ID that has no file of its own: an alias or a moved node of an imported roadmap, or none. */
-function showFrom({ nodes, plan, revisions }, id) {
+function showFrom({ nodes, plan, revisions }, id, outsideOf) {
   const n = nodes.get(id) ?? (plan.source && [...nodes.values()].find((node) => node.aliases.includes(id)));
-  if (n) return showNode(n, revisions.get(n.id));
+  if (n) return showNode(n, revisions.get(n.id), outsideOf(plan, n));
   const move = plan.source && plan.moves.find((item) => item.id === id || item.aliases?.includes(id));
   return move ? ok({ text: `${move.id} moved to ${move.ref}`, data: move }) : err(`no node ${id}`);
 }
@@ -293,9 +297,12 @@ const COMMANDS = {
     if (!['add', 'open', 'close'].includes(action)) return usageErr('usage: gate add|show|open|close <ID>');
     return editing(ctx, (s) => editGate(s, action, id, { title: one(f, 'title'), groups: f.group, nodes: f.node }, ctx.now));
   },
+  external: externalCommand,
   show(ctx, [, id]) {
+    const outsideOf = (plan, n) => [...resolveExternal(ctx, plan, [n]).info.values()];
     const own = readOneNode(ctx, id);
-    const shown = own ? showNode(own.node, own.revision) : reading(ctx, (state) => showFrom(state, id));
+    // A dependency with a colon may name another plan, and only the whole plan says so.
+    const shown = own && !own.node.depends.some((d) => d.includes(':')) ? showNode(own.node, own.revision) : reading(ctx, (state) => showFrom(state, id, outsideOf));
     if (!shown.ok || !ctx.live) return shown;
     const held = onClaims(ctx, (db) => ok(activeClaim(db, id) ?? null));
     if (!held.ok) return ok({ ...shown.value, notes: [held.error] });
@@ -308,7 +315,11 @@ const COMMANDS = {
     const want = (k, v) => !f[k] || f[k].includes(v);
     const matching = [...state.nodes.values()].filter((n) => want('status', n.status) && want('group', n.group) && want('kind', n.kind) && (!f.security || n.security)).sort((a, b) => idCompare(a.id, b.id));
     const { rows, holds, lines } = selectRows(state, matching, f);
-    return ok({ text: rows.length ? pad(lines) : 'no matching nodes', data: rows.map((n) => ({ ...n, nodeRevision: state.revisions.get(n.id), ...(holds ? { holds: holds.get(n.id) } : {}) })), notes: repoNotes(state, f) });
+    const outside = externalRefs(state.plan, rows).length ? resolveExternal(ctx, state.plan, rows) : null;
+    const others = (n) => (outside ? n.depends.filter((d) => outside.info.has(d)).map((d) => outside.info.get(d)) : []);
+    rows.forEach((n, i) => { if (others(n).length) lines[i][lines[i].length - 1] += `  [needs ${others(n).map(describeRef).join('; ')}]`; });
+    const data = rows.map((n) => ({ ...n, nodeRevision: state.revisions.get(n.id), ...(holds ? { holds: holds.get(n.id) } : {}), ...(others(n).length ? { externalDependencies: others(n) } : {}) }));
+    return ok({ text: rows.length ? pad(lines) : 'no matching nodes', data, notes: [...repoNotes(state, f), ...(outside?.notes ?? [])] });
   }),
   ready: (ctx, _pos, f) => reading(ctx, (state) => {
     const ready = readyWithFacts(ctx, state);
@@ -336,7 +347,7 @@ const COMMANDS = {
     return ok({ text, data: { proposals } });
   }),
   check: (ctx, _pos, f) => reading(ctx, (state) => {
-    const findings = checkPlan(state);
+    const findings = [...checkPlan(state), ...externalFindings(ctx, state.plan, state.nodes)].sort((a, b) => (a.level === b.level ? 0 : a.level === 'error' ? -1 : 1));
     const errors = findings.filter((x) => x.level === 'error').length;
     const failed = errors > 0 || (f.strict === true && findings.length > 0);
     return ok({ text: formatFindings(findings, state.nodes.length), data: { ok: !failed, errors, warnings: findings.length - errors, findings }, code: failed ? 1 : 0 });
@@ -345,7 +356,8 @@ const COMMANDS = {
   render: (ctx, _pos, f) => readingLocked(ctx, ({ plan, nodes }) => {
     if (ctx.live && !f.out) return usageErr('render needs --out <folder> here, because the live plan holds only the plan itself');
     const out = path.resolve(one(f, 'out') ?? path.join(ctx.dir, 'render'));
-    const files = renderPlan(plan, [...nodes.values()]);
+    const outside = resolveExternal(ctx, plan, nodes.values());
+    const files = renderPlan(plan, [...nodes.values()], [...outside.info.values()]);
     const saved = commitChanges(Object.entries(files).map(([name, content]) => ({ file: path.join(out, name), content })), ctx.io);
     return saved.ok ? ok({ text: `rendered ${Object.keys(files).join(', ')} to ${out}`, data: { out, files: Object.keys(files) } }) : saved;
   }),
@@ -354,7 +366,8 @@ const COMMANDS = {
     const target = checkTarget(path.resolve(one(f, 'out')), { force: f.force === true });
     if (!target.ok) return target;
     return readingLocked(ctx, (state) => {
-      const model = buildModel(state, { madeAt: one(f, 'made-at'), madeFrom: one(f, 'made-from') });
+      const outside = resolveExternal(ctx, state.plan, state.nodes.values());
+      const model = buildModel(state, { madeAt: one(f, 'made-at'), madeFrom: one(f, 'made-from') }, outside);
       const page = viewPage(model);
       if (!page.ok) return page;
       const saved = commitChanges([{ file: target.value, content: page.value }], ctx.io);
