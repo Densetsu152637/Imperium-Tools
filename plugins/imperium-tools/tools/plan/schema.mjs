@@ -1,5 +1,6 @@
 // Versioned schema of a plan directory: plan.json (the plan document) and nodes/<id-slug>.json (one file per node).
 // Validators return a list of messages; an empty list means valid. Unknown fields are refused so a typo is caught.
+import { externalProblems } from './external-ref.mjs';
 import { uniqSorted } from './result.mjs';
 
 export const SCHEMA_VERSION = 1;
@@ -104,6 +105,7 @@ export function validatePlanDoc(p) {
   if ('source' in p && (!isObj(p.source) || !isStr(p.source.ref) || !isStr(p.source.revision))) m.push('source must have ref and revision');
   if ('repoAliases' in p) m.push(...repoAliasProblems(p.repoAliases));
   if ('delivery' in p) m.push(...deliveryProblems(p.delivery));
+  if ('externalPlans' in p) m.push(...externalProblems(p.externalPlans));
   const list = (key, each) => {
     if (!Array.isArray(p[key])) { m.push(`${key} must be a list`); return; }
     const seen = new Set();

@@ -78,12 +78,18 @@ export function findGateCycle(nodes, gates) {
   return cycle?.some((id) => id.startsWith('gate ')) ? cycle : null;
 }
 
+/** Whether a dependency counts: a node of this plan, or a stand-in for a node of another plan. */
+const isFinished = (nodes, outside, dep, node, isMet) => {
+  const found = nodes.get(dep) ?? outside.get(dep);
+  return Boolean(found) && isMet(found, node);
+};
+
 const holdsForDemand = (node) => {
   const qualifier = /\((.+)\)$/.exec(node.source?.status ?? '')?.[1];
   return qualifier?.split(',').some((part) => /^(?:optional|deferred|candidate|only[- ]when[- ]measured)$/i.test(part.trim())) ?? false;
 };
 
-function roadmapReady(pending, nodes, isMet) {
+function roadmapReady(pending, nodes, isMet, outside) {
   const eligible = new Map(pending.filter((node) => node.kind !== 'input').map((node) => [node.id, node]));
   const qualified = new Set([...eligible.values()].filter(holdsForDemand).map(({ id }) => id));
   const required = new Set([...eligible.keys()].filter((id) => !qualified.has(id)));
@@ -91,7 +97,7 @@ function roadmapReady(pending, nodes, isMet) {
   // A Set iterator visits newly required inputs once, including when chains converge.
   for (const id of required) {
     const node = eligible.get(id);
-    const unfinished = node.depends.filter((dep) => !(nodes.has(dep) && isMet(nodes.get(dep), node)));
+    const unfinished = node.depends.filter((dep) => !isFinished(nodes, outside, dep, node, isMet));
     if (unfinished.length === 0) ready.push(node);
     else if (unfinished.length === 1 && qualified.has(unfinished[0])) required.add(unfinished[0]);
   }
@@ -102,11 +108,11 @@ function roadmapReady(pending, nodes, isMet) {
  * Pending nodes with finished inputs and no open gates, in ID order, applying roadmap scheduling rules.
  * `isMet(dependency, node)` says whether a dependency counts as finished; by default only `done` does.
  */
-export function readyNodes(plan, nodes, isMet = (dep) => dep.status === 'done') {
+export function readyNodes(plan, nodes, isMet = (dep) => dep.status === 'done', outside = new Map()) {
   const pending = [...nodes.values()].filter((n) => n.status === 'pending' && n.kind !== 'unrefined' && !isGated(plan, n));
   const ready = plan.source
-    ? roadmapReady(pending, nodes, isMet)
-    : pending.filter((n) => n.depends.every((d) => nodes.has(d) && isMet(nodes.get(d), n)));
+    ? roadmapReady(pending, nodes, isMet, outside)
+    : pending.filter((n) => n.depends.every((d) => isFinished(nodes, outside, d, n, isMet)));
   return ready.sort((a, b) => idCompare(a.id, b.id));
 }
 

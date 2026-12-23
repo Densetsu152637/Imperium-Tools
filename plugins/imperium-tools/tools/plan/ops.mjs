@@ -1,5 +1,6 @@
 // Plan edits. Each function takes a state ({ plan, nodes: Map }) that the caller cloned, changes it in place and
 // returns a Result of { text, data }; on an error the caller discards the clone, so nothing is half-applied.
+import { howToDeclare, looksExternal, splitRef } from './external-ref.mjs';
 import { findCycle, findGateCycle } from './graph.mjs';
 import { err, idCompare, ok, uniqSorted } from './result.mjs';
 import { GROUP_RE, ID_RE, KINDS, REF_RE, SIZES, STATUSES, newNode } from './schema.mjs';
@@ -39,6 +40,14 @@ function ensureGroup(state, id) {
   return ok(null);
 }
 
+/** Why a new dependency is refused, or ''. A node of another plan needs only a declared name; nothing is read here. */
+function badDependency(state, d) {
+  if (state.nodes.has(d)) return '';
+  const other = splitRef(state.plan, d);
+  if (other) return ID_RE.test(other.id) ? '' : `${d} names no node ID after the colon`;
+  return looksExternal(d, ID_RE) ? howToDeclare(d) : `unknown dependency ${d}`;
+}
+
 const item = (text, origin) => ({ text, done: false, origin });
 
 /** Add a node. f: id, title, group, kind, status, size, security, reason, repos, paths, depends, accept, notes. */
@@ -50,7 +59,10 @@ export function addNode(state, f) {
   if (f.kind && !KINDS.includes(f.kind)) return err(`kind must be one of ${KINDS.join(', ')}`);
   if (f.size && !SIZES.includes(f.size)) return err(`size must be one of ${SIZES.join(', ')}`);
   if (f.status && !STATUSES.includes(normStatus(f.status))) return err(`status must be one of ${STATUSES.join(', ')}`);
-  for (const d of f.depends ?? []) if (!state.nodes.has(d)) return err(`unknown dependency ${d}`);
+  for (const d of f.depends ?? []) {
+    const bad = badDependency(state, d);
+    if (bad) return err(bad);
+  }
   if (f.security && !f.reason?.trim()) return err('--security needs --reason');
   const group = f.group || 'default';
   const g = ensureGroup(state, group);
@@ -142,7 +154,8 @@ export function editDeps(state, action, id, deps) {
   for (const d of deps) {
     if (action === 'add') {
       if (d === id) return err(`${id} cannot depend on itself`);
-      if (!state.nodes.has(d)) return err(`unknown dependency ${d}`);
+      const bad = badDependency(state, d);
+      if (bad) return err(bad);
       if (!n.depends.includes(d)) n.depends.push(d);
     } else {
       if (!n.depends.includes(d)) return err(`${id} does not depend on ${d}`);

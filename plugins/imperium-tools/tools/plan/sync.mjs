@@ -11,6 +11,7 @@ import { logRevision } from './ops.mjs';
 import { isListed, readPolicy } from './policy.mjs';
 import { canonicalRepo, githubRepo, nodeRepoKeys, parseRef, repoKey } from './repos.mjs';
 import { attempt, err, idCompare, ok, uniqSorted, usageErr } from './result.mjs';
+import { externalRefs, externalRepoNames, resolveExternal } from './external.mjs';
 import { editing, reading } from './snapshot.mjs';
 import { annotate, mayRecord, nextStatus, stageOf } from './stages.mjs';
 import { planKey, stateDir, withStore } from './state.mjs';
@@ -28,6 +29,7 @@ function planRepos({ plan, nodes }, policy) {
   const named = [...nodes.values()].flatMap((n) => [...n.repos, ...n.prs.map((r) => r.slice(0, r.lastIndexOf('#')))]);
   const found = new Map(uniqSorted(named).filter((r) => repoKey(plan, r)).map((r) => [repoKey(plan, r), githubRepo(plan, r)]));
   for (const key of policy.bases.keys()) if (!found.has(key)) found.set(key, key);
+  for (const r of externalRepoNames(plan)) if (!found.has(repoKey(plan, r))) found.set(repoKey(plan, r), githubRepo(plan, r));
   return { found, unresolved: uniqSorted([...nodes.values()].flatMap((n) => nodeRepoKeys(plan, n).unresolved.map((r) => canonicalRepo(plan, r)))) };
 }
 
@@ -52,6 +54,7 @@ export function known(ctx, state) {
   const claims = heldNodes(ctx);
   if (!claims.ok) return claims;
   const { facts, matches } = annotate(state, readFacts(cacheDir(ctx.env), [...repos.found.keys()]), claims.value);
+  if (externalRefs(state.plan, state.nodes.values()).length) facts.external = resolveExternal(ctx, state.plan, state.nodes.values());
   return ok({ policy: policy.value, facts, matches, repos, claims: claims.value });
 }
 
@@ -115,7 +118,10 @@ function refreshAll(ctx, state, { policy, facts, repos }, only, seconds) {
     if (stopped) return { ...entry, ok: false, kind: stopped.kind, error: stopped.error };
     const asked = client.value.requests();
     progress.begin(name, i);
-    const need = needOf(state, policy, key, name);
+    // The nodes of other plans that this one waits for: only their pull request numbers go into a request.
+    const outside = facts.external;
+    const all = outside?.nodes.size ? { plan: { ...state.plan, delivery: { ...state.plan.delivery, ...outside.delivery } }, nodes: new Map([...state.nodes, ...outside.nodes]) } : state;
+    const need = needOf(all, policy, key, name);
     const read = readRepo(ctx, client.value, key, before, need);
     const requests = client.value.requests() - asked;
     progress.end(read.ok ? `${Object.keys(read.value.pulls).length} pull requests known, ${need.recorded.length} recorded in the plan, ${requests} requests` : read.error);
@@ -339,13 +345,27 @@ export function acceptCommand(ctx, pos, f) {
   return judged(ctx, pos[1], (s, k) => accept(s, pos[1], input, k.facts, k.policy, ctx.now));
 }
 
+/** Pending nodes held by a dependency on another plan that nobody can judge now, one line each. */
+function unknownWaits(state, facts, policy) {
+  const { why, nodes, delivery } = facts.external;
+  const judged = { ...state.plan, delivery: { ...state.plan.delivery, ...delivery } };
+  return [...state.nodes.values()].filter((n) => n.status === 'pending' && n.kind !== 'unrefined').sort((a, b) => idCompare(a.id, b.id)).flatMap((n) => [...n.depends].sort(idCompare).flatMap((d) => {
+    const found = nodes.get(d);
+    const verdict = found && usable(judged, found, facts, policy, n);
+    const reason = why.get(d) ?? (verdict?.code === 'facts-unavailable' ? verdict.detail : null);
+    return reason ? [`unknown, so not ready: ${n.id} waits for ${d}: ${reason}`] : [];
+  }));
+}
+
 /** Pending nodes that may start, counting merged work that root confirmed: { rows, notes }. Uses stored facts only. */
 export function readyWithFacts(ctx, state) {
   const read = known(ctx, state);
   if (!read.ok) return read;
   const { facts, policy } = read.value;
-  const isMet = (dep, node) => usable(state.plan, dep, facts, policy, node).ok;
-  const judgedRows = readyNodes(state.plan, state.nodes, isMet).map((n) => ({ n, at: startable(state, n, facts, policy) }));
+  const outside = facts.external;
+  const judged = outside ? { ...state.plan, delivery: { ...state.plan.delivery, ...outside.delivery } } : state.plan;
+  const isMet = (dep, node) => usable(judged, dep, facts, policy, node).ok;
+  const judgedRows = readyNodes(state.plan, state.nodes, isMet, outside?.nodes).map((n) => ({ n, at: startable(state, n, facts, policy) }));
   const kept = judgedRows.filter(({ at }) => at.ok);
   const provisional = kept.filter(({ at }) => at.provisional.length);
   const ages = Object.values(facts.repos).map((r) => `${r.name} read ${age(r.fetchedAt, ctx.now)}`);
@@ -354,5 +374,6 @@ export function readyWithFacts(ctx, state) {
     ...provisional.map(({ n, at }) => `${n.id} would build on merged work that is not accepted yet: ${at.provisional.join(', ')}`),
     ...(reverted.length ? [`a revert is suspected, so nothing builds on: ${reverted.join(', ')}`] : []),
   ];
-  return ok({ rows: kept.map(({ n }) => n), notes: notes.length ? [...notes, `stored facts: ${ages.join(', ')}`] : [] });
+  const apart = outside ? unknownWaits(state, facts, policy) : [];
+  return ok({ rows: kept.map(({ n }) => n), notes: [...(notes.length ? [...notes, `stored facts: ${ages.join(', ')}`] : []), ...apart, ...(outside?.notes ?? [])] });
 }
