@@ -104,6 +104,58 @@ test('under hosted-ci a named gate is enough for an ordinary pull request', () =
   refusedFor(check(world, { evidence: 'hosted-ci' }), /not finished: tests/);
 });
 
+test('a named gate is required under every class and evidence', () => {
+  const tests = run(2, 'tests', 'completed', 'success');
+  const cases = [
+    [[run(1, 'gate', 'queued', null), tests], /not finished: gate/],
+    [[tests], /gate not reported: gate/],
+    [[run(1, 'gate', 'completed', 'failure'), tests], /gate did not succeed: gate/],
+    [[run(1, 'gate', 'completed', 'skipped'), tests], /gate did not succeed: gate/],
+  ];
+  for (const cls of ['ordinary', 'security', 'train']) {
+    for (const evidence of ['local-proof', 'hosted-ci']) {
+      for (const [checks, pattern] of cases) refusedFor(check({ checks }, { cls, evidence, more: GATE }), pattern);
+    }
+  }
+  assert.equal(check({}, { more: GATE }).code, 0);
+});
+
+test('an old green gate does not stand for a newer run that has not created it yet', () => {
+  const world = {
+    checks: [run(1, 'gate', 'completed', 'success', 1), run(2, 'tests', 'in_progress', null, 2)],
+    runs: [workflow(1, 'completed', 'success'), workflow(2, 'in_progress', null)],
+    required: ['gate'],
+  };
+  for (const evidence of ['local-proof', 'hosted-ci']) {
+    const r = check(world, { evidence, more: GATE });
+    refusedFor(r, /gate not reported: gate/);
+    assert.match(r.reasons.join('\n'), /required by the base branch: gate/);
+  }
+});
+
+test('an old failed check absent from a newer green run does not refuse', () => {
+  const world = {
+    checks: [run(1, 'tests', 'completed', 'cancelled', 1), run(2, 'gate', 'completed', 'success', 2)],
+    runs: [workflow(1, 'completed', 'cancelled'), workflow(2, 'completed', 'success')],
+  };
+  for (const cls of ['ordinary', 'security', 'train']) {
+    for (const evidence of ['local-proof', 'hosted-ci']) {
+      const r = check(world, { cls, evidence, more: GATE });
+      assert.equal(r.code, 0, r.out);
+    }
+  }
+});
+
+test('checks of another workflow or event, or of another app, stay current beside a newer run', () => {
+  const app = { ...run(3, 'scan', 'completed', 'failure', 99), app: { id: 2, slug: 'scanner' } };
+  refusedFor(check({ checks: [...green(), app] }), /failure: scan/);
+  const world = {
+    checks: [run(1, 'tests', 'completed', 'failure', 1), run(2, 'gate', 'completed', 'success', 2)],
+    runs: [workflow(1, 'completed', 'failure', { event: 'push' }), workflow(2, 'completed', 'success')],
+  };
+  refusedFor(check(world), /failure: tests/);
+});
+
 for (const evidence of ['local-proof', 'hosted-ci']) {
   test(`${evidence}: an empty check list, a wrong head and a reported failure are refused`, () => {
     refusedFor(check({ checks: [], runs: [] }, { evidence }), /no checks/);

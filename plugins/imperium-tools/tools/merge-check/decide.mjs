@@ -8,14 +8,20 @@ const newest = (items, key) => {
   return [...byKey.values()];
 };
 
-/** The newest check runs, statuses and workflow runs of the head, each `{ name, done, result, id?, kind }`. */
+/**
+ * The newest check runs, statuses and workflow runs of the head, each `{ name, done, result, id?, kind }`.
+ * A newer run of a workflow and event replaces all of the older run's checks, including ones it has not created yet.
+ */
 function current({ checks, statuses, runs }) {
+  const latest = newest(runs, (r) => `${r.workflow_id}/${r.event}`);
   const suites = new Map(runs.map((r) => [r.check_suite_id, `${r.workflow_id}/${r.event}`]));
+  const replaced = new Set(runs.filter((r) => !latest.includes(r)).map((r) => r.check_suite_id));
+  const live = checks.filter((c) => !replaced.has(c.check_suite?.id));
   const entry = (kind) => (c) => ({ kind, id: c.id, name: c.name, done: c.status === 'completed', result: c.conclusion });
   return [
-    ...newest(checks, (c) => `${suites.get(c.check_suite?.id) ?? `app ${c.app?.id}`}/${c.name}`).map(entry('check')),
+    ...newest(live, (c) => `${suites.get(c.check_suite?.id) ?? `app ${c.app?.id}`}/${c.name}`).map(entry('check')),
     ...statuses.map((s) => ({ kind: 'status', name: s.context, done: s.state !== 'pending', result: s.state })),
-    ...newest(runs, (r) => `${r.workflow_id}/${r.event}`).map(entry('workflow')),
+    ...latest.map(entry('workflow')),
   ];
 }
 
@@ -54,15 +60,17 @@ export function decide(o, facts, receipt) {
     if (!found.length || !found.every((e) => e.done && passed(e.result))) reasons.push(`required by the base branch: ${context}`);
   }
 
+  // A gate the caller names is required whatever the class and evidence.
+  for (const gate of o.gate) {
+    const found = named(gate);
+    if (!found.length) reasons.push(`gate not reported: ${gate}`);
+    else if (found.some((e) => !e.done)) reasons.push(`not finished: ${gate}`);
+    else if (!found.every(succeeded)) reasons.push(`gate did not succeed: ${gate}`);
+  }
+
   const strict = o.class !== 'ordinary';
   if (strict || o.evidence === 'hosted-ci') {
     if (strict && !o.gate.length) reasons.push(`a ${o.class} pull request needs --gate <check name>`);
-    for (const gate of o.gate) {
-      const found = named(gate);
-      if (!found.length) reasons.push(`gate not reported: ${gate}`);
-      else if (found.some((e) => !e.done)) reasons.push(`not finished: ${gate}`);
-      else if (!found.every(succeeded)) reasons.push(`gate did not succeed: ${gate}`);
-    }
     // An ordinary pull request with a named gate waits for that gate only.
     if (strict || !o.gate.length) {
       for (const e of all) if (!e.done) reasons.push(`not finished: ${e.name}`);

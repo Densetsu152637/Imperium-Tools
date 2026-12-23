@@ -11,7 +11,7 @@ node tools/merge-check.mjs 12 --repo owner/name --head <full sha> --class ordina
 | `--repo <owner/name>`, `--head <sha>` | the repository, and the full commit sha you mean to merge |
 | `--class` | `ordinary` (into a release train), `security`, or `train` (a train into the main branch) |
 | `--evidence` | `local-proof` or `hosted-ci`. Where several settings apply, pass the stricter one, `hosted-ci`; the tool reads no settings |
-| `--gate <check name>` | a check that must have succeeded; repeatable; required for `security` and `train` |
+| `--gate <check name>` | a check that must have succeeded, under every class and evidence; repeatable; required for `security` and `train` |
 | `--proof-script <file>`, `--receipt <file>` | for `local-proof`: run as `node <script> verify <receipt> --head <sha>`; exit 0 accepts |
 | `--checkout <folder>` | where that script runs (default: the current folder); it needs the commit |
 | `--max-open <n>` | the repository's own limit of open pull requests, for a warning |
@@ -28,15 +28,18 @@ For every class and evidence:
 - no check run or commit status is reported for the head;
 - the newest run of any check or workflow ended other than success, neutral or skipped (a cancelled newest run included);
 - a job never got a runner (`cannot run here`, with `billing block` where GitHub says so; with two or more, it says to stop and ask the owner);
-- a check that branch protection or a ruleset of the base requires has not passed.
+- a check that branch protection or a ruleset of the base requires has not passed;
+- a `--gate` check is not reported, not finished or did not succeed.
+
+A newer run of the same workflow and event replaces the older run: none of the older run's checks count, and a check the newer run has not created yet is not reported. Checks of other apps count by their newest per name.
 
 Then, by case:
 
 | Case | Also needed |
 | ---- | ----------- |
-| `ordinary`, `local-proof` | the base is a `release/` branch and the receipt is accepted. Unfinished checks are not waited for |
-| `ordinary`, `hosted-ci` | every `--gate` succeeded; without `--gate`, every run finished and one succeeded |
-| `security`, `train` (either evidence) | every `--gate` succeeded, and every run finished |
+| `ordinary`, `local-proof` | the base is a `release/` branch and the receipt is accepted. Unfinished checks other than gates and required ones are not waited for |
+| `ordinary`, `hosted-ci` | without `--gate`, every run finished and one succeeded |
+| `security`, `train` (either evidence) | at least one `--gate` named, and every run finished |
 
 A run in progress on the base branch, and more open pull requests than `--max-open`, are warnings.
 
