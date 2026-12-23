@@ -42,6 +42,8 @@ export function isMain(metaUrl) {
  * worked on). Throws when there is none, so call it inside the runner's own error handling.
  */
 export function programPath(name, folders = []) {
+  // A caller that already names the file is not looked up: only a bare name can be taken from the current folder.
+  if (path.isAbsolute(name)) return name;
   const file = process.platform === 'win32' ? `${name}.exe` : name;
   const found = findProgram((folder, join) => [join(folder, file)], { env: process.env, untrusted: [process.cwd(), ...folders.filter(Boolean)] });
   if (!found) throw new Error(`${name} was not found on PATH outside the current folder and the repository`);
