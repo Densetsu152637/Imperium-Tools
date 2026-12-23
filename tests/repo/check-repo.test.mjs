@@ -381,6 +381,24 @@ test('release notes are the version block and nothing after it', () => {
   }
 });
 
+test('a staged plugin is code only: any way for a host to load it makes it a plugin again', () => {
+  const staged = 'plugins/imperium-cas';
+  const base = { [`${staged}/LICENSE`]: 'A made-up licence.\n', [`${staged}/tools/cas/core.py`]: 'VALUE = 1\n' };
+  assert.ok(check(base).ok, JSON.stringify(check(base).error));
+  const refused = (change) => {
+    const result = check({ ...base, ...change });
+    assert.ok(!result.ok, JSON.stringify(Object.keys(change)));
+    return result.error.join('\n');
+  };
+  assert.match(refused({ [`${staged}/LICENSE`]: null }), /licence/);
+  assert.match(refused({ [`${staged}/skills/cas/SKILL.md`]: '---\nname: cas\n---\n' }), /manifest/);
+  assert.match(refused({ [`${staged}/.claude-plugin/plugin.json`]: { name: 'imperium-cas', version: '1.2.3' } }), /codex-plugin/);
+  assert.match(refused({ [`${staged}/README.md`]: 'Text.\n' }), /manifest/);
+  const listed = { name: 'sample', owner: { name: 'Sample' }, plugins: [{ name: 'sample', source: `./${PLUGIN}` }, { name: 'imperium-cas', source: `./${staged}` }] };
+  assert.match(refused({ [CLAUDE_MARKET]: listed }), /manifest/);
+  assert.match(check({ 'plugins/other/tools/a.py': 'VALUE = 1\n' }).error.join('\n'), /plugins\/other.*manifest/);
+});
+
 test('the command line: clean is 0, wrong usage is 2, problems are 1', () => {
   const run = (...args) => spawnSync(process.execPath, [join(repository, 'scripts/check-repo.mjs'), ...args], { encoding: 'utf8' });
   assert.equal(run().status, 0, run().stdout);
