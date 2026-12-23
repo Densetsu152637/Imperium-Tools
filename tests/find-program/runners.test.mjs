@@ -1,4 +1,5 @@
 // The tools start git and gh by absolute path: a program planted in the current folder is not run.
+import '../quiet-git.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';

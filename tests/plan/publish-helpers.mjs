@@ -1,4 +1,5 @@
 // A live plan with a remote repository and an invented GitHub that other processes can share (not a test file).
+import '../quiet-git.mjs';
 import assert from 'node:assert/strict';
 import childProcess, { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
