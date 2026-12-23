@@ -82,3 +82,5 @@ Each worker locks itself after it has warmed up and before it reads the expressi
 | P22 | no network path or device as a file | linux, windows, macos |
 | P23 | character set on the command line | linux, windows, macos |
 | P24 | direct form only with its mark | linux, windows, macos |
+| P25 | only one call passes the hook | linux, windows, macos |
+| P26 | no calculation outlives the command | linux, windows, macos |

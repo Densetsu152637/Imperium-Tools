@@ -28,6 +28,10 @@ def test_killing_the_parent_ends_the_front():
         assert entry.stdout.readline().strip() == b"watching"
         entry.kill()
         # The front holds the pipe: it ends only when the front is gone, long before its sleep.
-        assert entry.communicate(timeout=20)[0] == b""
+        try:
+            left = entry.communicate(timeout=20)[0]
+        except subprocess.TimeoutExpired:
+            left = None
+        assert left == b"", "the front outlived the process that started it"
     finally:
         entry.kill()

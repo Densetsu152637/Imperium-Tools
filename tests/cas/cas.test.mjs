@@ -280,3 +280,34 @@ test('the output keeps its limit when even the short form does not fit', () => {
   assert.ok(Buffer.byteLength(shown) <= 24 * 1024);
   assert.equal(JSON.parse(shown).results[0].category, 'cut');
 });
+
+test('a finished environment is never built again, and a stale lock is taken over by one caller', async () => {
+  const it = machine();
+  mkdirSync(dirname(it.folder), { recursive: true });
+  writeFileSync(`${it.folder}.lock`, '999999999'); // a process that is gone
+  writeFileSync(`${it.folder}.lock.take`, ''); // another caller is taking it over
+  assert.equal(await it.run(['setup', '--yes']), 3);
+  assert.match(it.said.err, /already running/);
+  rmSync(`${it.folder}.lock.take`);
+  assert.equal(await it.run(['setup', '--yes']), 0);
+  writeFileSync(join(it.folder, 'in-use'), '');
+  it.calls.length = 0;
+  assert.equal(await it.run(['setup', '--yes']), 0);
+  assert.match(it.said.out, /already set up/);
+  assert.ok(existsSync(join(it.folder, 'in-use')));
+  assert.deepEqual(it.calls, []);
+});
+
+test('a uv below the current folder is named as the reason', async () => {
+  const it = machine();
+  assert.equal(await it.run(['setup', '--yes'], { cwd: it.base }), 3);
+  assert.match(it.said.err, /below the current folder/);
+});
+
+test('Python is told which process to end with', async () => {
+  const it = machine();
+  assert.equal(await it.run(['setup', '--yes']), 0);
+  it.calls.length = 0;
+  await it.run(['functions']);
+  assert.equal(it.calls[0].options.env.IMPERIUM_CAS_PARENT, String(process.pid));
+});

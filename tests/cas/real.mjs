@@ -5,6 +5,7 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSy
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { answer } from '../../plugins/imperium-cas/tools/cas/node/hook.mjs';
 import { mark } from '../../plugins/imperium-cas/tools/cas/node/main.mjs';
 
 const TOOLS = fileURLToPath(new URL('../../plugins/imperium-cas/tools/', import.meta.url));
@@ -32,6 +33,18 @@ if (process.platform === 'win32') assert.notEqual(spawnSync('reg', ['query', 'HK
 
 const single = () => expect(cas(['simplify', ' (x^2 - 1)/(x - 1)', '--check', mark('simplify', ['(x^2 - 1)/(x - 1)'], {}, [])]), 0);
 assert.match(single().stdout, /x \+ 1/);
+// Copied text through the hook and then each real shell: the right answer, and what was changed.
+const windows = process.platform === 'win32';
+const pasted = `node '${join(TOOLS, 'cas.mjs')}' simplify '(x\u00b2 \u2212\n 1)/(x \u2212 1)'`;
+for (const [tool, shell, args] of [
+  ['Bash', windows ? 'C:\\Program Files\\Git\\bin\\bash.exe' : 'bash', ['-c']],
+  ['PowerShell', windows ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-NonInteractive', '-Command']],
+]) {
+  const { updatedInput } = answer({ tool_name: tool, tool_input: { command: pasted }, cwd: work }, { env });
+  const done = expect(spawnSync(shell, [...args, updatedInput.command], { env, cwd: work, encoding: 'utf8', timeout: 600_000 }), 0);
+  assert.match(done.stdout, /changed: [a-z, ]*minus/);
+  assert.match(done.stdout, /x \+ 1/);
+}
 const batch = join(work, 'batch.json');
 const calculations = Array.from({ length: 10 }, (_, index) => ({ id: `c${index}`, function: 'expand', args: { expression: `(x + ${index})^3` } }));
 writeFileSync(batch, JSON.stringify({ schema: 'cas-request/1', calculations }));
