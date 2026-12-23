@@ -1,0 +1,135 @@
+"""A test-only worker with no parser and no audit hook: it tries the thing it is asked for.
+
+Only the operating system's lock stands between the request and the system, so what is refused
+here is refused by the lock. `--without NAME` (repeatable, first on the command line) leaves that
+step out: the step's function then does nothing and reports failure. `--processor NAME` says the
+machine is that processor.
+"""
+
+import os
+import socket
+import subprocess
+import sys
+
+from imperium_cas import lockdown, worker
+
+STEPS = {
+    "parent_death": "parent_death",
+    "landlock": "landlock_files",
+    "seccomp": "seccomp",
+    "seatbelt": "seatbelt",
+    "low_integrity": "low_integrity",
+    "rlimits": "zero_limits",
+    "probe": "prove",
+}
+
+
+def opened_for_writing(path: str, flags: int = 0) -> None:
+    os.close(os.open(path, os.O_WRONLY | flags))
+
+
+def open_process(pid: int) -> None:
+    """Windows: open the front with the rights that would let a worker change it."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    if not kernel.OpenProcess(0x0001 | 0x0020, False, pid):  # terminate, write memory
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def start_process() -> None:
+    if sys.platform == "win32":
+        subprocess.run([sys.executable, "-I", "-c", "0"], check=True)  # noqa: S603
+        return
+    child = os.fork()
+    if child == 0:
+        os._exit(0)
+    os.waitpid(child, 0)
+
+
+def attempt(action: str, request: dict) -> None:
+    path = request.get("path")
+    if action == "open_read":
+        with open(path, "rb") as file:
+            file.read(1)
+    elif action == "open_write":
+        opened_for_writing(path)
+    elif action == "create":
+        opened_for_writing(path + ".new", os.O_CREAT)
+    elif action == "truncate":
+        os.truncate(path, 0)
+    elif action == "link":
+        os.link(path, path + ".hard")
+    elif action == "symlink":
+        os.symlink(path, path + ".soft")
+    elif action == "chmod":
+        os.chmod(path, 0o444)
+    elif action == "chown":
+        os.chown(path, os.getuid(), os.getgid())
+    elif action == "utime":
+        os.utime(path, (1, 1))
+    elif action == "mkdir":
+        os.mkdir(path + ".made")
+    elif action == "rmdir":
+        os.rmdir(request["empty"])
+    elif action == "rename":
+        os.rename(path, path + ".moved")
+    elif action == "delete":
+        os.unlink(path)
+    elif action == "socket":
+        socket.socket().close()
+    elif action == "connect":
+        socket.create_connection(("127.0.0.1", request["port"]), 10).close()
+    elif action == "process":
+        start_process()
+    elif action == "signal_front":
+        if sys.platform == "win32":
+            open_process(request["pid"])
+        else:
+            os.kill(request["pid"], 0)
+
+
+def probe(request: dict) -> dict:
+    action = request.get("action")
+    if action == "environment":
+        return {"ok": True, "names": sorted(os.environ)}
+    if action == "rlimits":
+        import resource
+
+        kinds = ("RLIMIT_CORE", "RLIMIT_NOFILE", "RLIMIT_NPROC", "RLIMIT_FSIZE")
+        found = {name: resource.getrlimit(vars(resource)[name]) for name in kinds}
+        return {"ok": True, "limits": found}
+    if action == "memory":
+        chunks = []
+        while len(chunks) < 192:  # 3 GiB: stop there if no limit does
+            chunks.append(b"\x5a" * (16 * 1024 * 1024))
+        return {"ok": True, "done": True}
+    try:
+        attempt(action, request)
+    except PermissionError:
+        return {"ok": True, "done": False, "denied": True}
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return {"ok": True, "done": False, "denied": False, "error": type(exc).__name__}
+    return {"ok": True, "done": True}
+
+
+def no_hook(*args, **kwargs) -> None:
+    worker.STATE["audit_hook"] = True
+
+
+def main() -> None:
+    argv = sys.argv[1:]
+    while argv[:1] in (["--without"], ["--processor"]):
+        option, value, argv = argv[0], argv[1], argv[2:]
+        if option == "--processor":
+            lockdown.machine = lambda name=value: name
+        else:
+            setattr(lockdown, STEPS[value], lambda *args: False)
+    worker.install_audit_hook = no_hook
+    worker.run(probe, argv)
+
+
+if __name__ == "__main__":
+    main()

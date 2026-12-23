@@ -10,7 +10,16 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from .pool import Limits, Pool, PosixSpawner, Spawner, WindowsSpawner, error
+from .pool import (
+    BrokerSpawner,
+    Limits,
+    Pool,
+    PosixSpawner,
+    Spawner,
+    WindowsSpawner,
+    error,
+    required_of,
+)
 
 CALL_SECONDS = 100.0
 WORKERS = 4
@@ -27,20 +36,44 @@ def broker_is_set() -> bool:
     return BROKER in os.environ
 
 
-def standalone_spawner() -> Spawner:
-    """Unix: an empty environment. Windows: the front's own Job Objects."""
+def standalone_spawner(outer: str | None = None) -> Spawner:
+    """Without `--outer`: an empty environment (Unix), or the front's own Job Objects (Windows).
+    `--outer` says which confinement the caller has already built around the front."""
+    if outer == "broker":
+        return BrokerSpawner()
+    if outer == "seatbelt":  # no second sandbox inside one: the probe must still be denied
+        return PosixSpawner(required={"rlimits", "probe"})
     if sys.platform != "win32":
         return PosixSpawner()
     return WindowsSpawner(env={name: os.environ[name] for name in PASSED_ON if name in os.environ})
 
 
-def single_use_pools(spawner: Spawner, limits: Limits | None = None):
+class SinglePools:
     """A pool for each calculation, which starts one worker and no spare."""
 
-    def make(calculation: dict) -> Pool:
-        return Pool(spawner, limits, spare=False)
+    def __init__(self, spawner: Spawner, limits: Limits | None = None):
+        self.spawner = spawner
+        self.limits = limits
+        self.required = sorted(required_of(spawner))
 
-    return make
+    def __call__(self, calculation: dict) -> Pool:
+        return Pool(self.spawner, self.limits, spare=False)
+
+
+def single_use_pools(spawner: Spawner, limits: Limits | None = None) -> SinglePools:
+    return SinglePools(spawner, limits)
+
+
+def check_locks(make_pool) -> tuple[dict, dict]:
+    """One trivial calculation: its reply and the locks its worker reported."""
+    calculation = {"id": "status", "function": "simplify", "args": {"expression": "1"}}
+    pool = make_pool(calculation)
+    try:
+        reply = pool.call({"tool": calculation["function"], "args": calculation["args"]})
+    finally:
+        pool.close()
+    locks = (pool.last_ready or {}).get("locks")
+    return reply, locks if isinstance(locks, dict) else {}
 
 
 def run_batch(

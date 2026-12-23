@@ -167,6 +167,10 @@ def make_spawner(script: str | None = None, *extra: str):
     return PosixSpawner(command=command, env=worker_env())
 
 
+# What the front's Landlock rule reports where it can be applied.
+CONFINEMENT = "landlock" if sys.platform.startswith("linux") else "not-linux"
+
+
 # --- isolated (`-I`) processes and the corpus as tool calls ---
 
 
