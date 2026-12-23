@@ -480,7 +480,7 @@ test('a flag that takes a value declares whether it names items by number, and a
   // A new flag has to be put into one of these two groups here as well, on purpose.
   const numbered = ['check', 'evidence', 'met', 'part', 'uncheck', 'unmet'];
   const plain = ['accept', 'accept-history', 'actor', 'alias-map', 'as', 'base', 'blocked', 'branch', 'depends', 'dir', 'discard', 'free', 'from', 'group', 'held', 'holder', 'if-graph', 'if-node', 'if-revision', 'issue', 'kind', 'made-at', 'made-from', 'max-seconds', 'name',
-    'node', 'note', 'notes', 'out', 'part-title', 'path', 'plan', 'pr', 'prs', 'reason', 'repo', 'revert-cleared', 'since', 'size', 'source-ref', 'status', 'take', 'title', 'title-covered', 'token', 'worktree'].filter((f) => f !== 'blocked');
+    'node', 'note', 'notes', 'out', 'part-title', 'path', 'plan', 'pr', 'prs', 'reason', 'repo', 'requested', 'revert-cleared', 'since', 'size', 'source-ref', 'status', 'take', 'title', 'title-covered', 'token', 'worktree'].filter((f) => f !== 'blocked');
   assert.deepEqual(Object.keys(VALUE_FLAGS).sort(), [...numbered, ...plain].sort());
   for (const [flag, kind] of Object.entries(VALUE_FLAGS)) assert.equal(kind, numbered.includes(flag) ? 'number' : 'plain', flag);
 });
