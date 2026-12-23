@@ -15,7 +15,8 @@ export function ready(io) {
   const folder = join(root, project(io.source).digest);
   try {
     const { python } = JSON.parse(readFileSync(join(folder, 'setup.json'), 'utf8'));
-    if (!inside(python, folder) || inside(python, io.cwd)) return null;
+    // The environment folder may lie below the current one (a shell in the home folder): that alone is no fault.
+    if (!inside(python, folder)) return null;
     return { folder, python: realpathSync(python) };
   } catch {
     return null;

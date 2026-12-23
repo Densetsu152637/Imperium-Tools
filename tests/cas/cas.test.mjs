@@ -117,6 +117,7 @@ test('a program of the current folder is never started', async () => {
   const path = [cwd, join(cwd, 'below'), join(it.base, 'link'), '', '.', 'below', join(it.base, 'cmd')].join(delimiter);
   assert.equal(findUv({ env: { PATH: path }, platform: process.platform, cwd }), null);
   assert.equal(await it.run(['setup', '--yes']), 0);
+  assert.ok(ready({ ...it.io, cwd: it.base }), 'a shell above the data folder');
   const fake = program(join(cwd, 'python'));
   writeFileSync(join(it.folder, 'setup.json'), JSON.stringify({ python: fake }));
   assert.equal(ready(it.io), null);
