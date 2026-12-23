@@ -14,24 +14,32 @@ const json = (w, id) => JSON.parse(w.file(id));
 test('a file goes out, or stays, or is asked about; only an answer brings a content of the target branch in', () => {
   const side = (v) => new Map(v ? [['f', v]] : []);
   const cases = [
-    // old, live, base, brought by us -> what the next batch holds, or 'ask'
-    ['1', '1', '1', [], '1'], ['1', '2', '1', [], '2'], [null, '1', null, [], '1'], ['1', null, '1', [], null], // main did not move
-    ['1', '2', '2', [], '2'], ['1', null, null, [], null], [null, '1', '1', [], '1'], // main has what live has
-    ['1', '1', '2', ['2'], '1'], ['1', '3', '2', ['2'], '3'], ['1', '1', null, [null], '1'], ['1', null, '2', ['2'], null], // our own arrival
-    ['1', '1', '2', [], 'ask'], ['1', '3', '2', [], 'ask'], ['1', '3', '2', ['3', '1'], 'ask'], ['1', '1', null, [], 'ask'], [null, null, '1', [], 'ask'], ['1', null, '2', [], 'ask'], ['1', '2', null, ['2'], 'ask'],
+    // old, live, way of the target branch since old, pushed since old -> what the next batch holds, or 'ask'
+    ['1', '1', [], [], '1'], ['1', '2', [], [], '2'], [null, '1', [], [], '1'], ['1', null, [], [], null], ['1', '2', [], ['2'], '2'], // main did not move
+    ['1', '2', ['2'], [], '2'], ['1', null, [null], [], null], [null, '1', ['1'], [], '1'], ['1', '1', ['2', '1'], [], '1'], // main has what live has
+    ['1', '1', ['2'], ['2'], '1'], ['1', '3', ['2'], ['2'], '3'], ['1', '1', [null], [null], '1'], ['1', null, ['2'], ['2'], null], // our own arrival
+    ['1', '4', ['2', '3'], ['2', '3'], '4'], ['1', '4', ['3'], ['2', '3'], '4'], ['1', '4', ['2', '3', '2'], ['2', '3', '2'], '4'],
+    ['1', '1', ['2'], [], 'ask'], ['1', '3', ['2'], ['3', '1'], 'ask'], ['1', '1', [null], [], 'ask'], [null, null, ['1'], [], 'ask'], ['1', null, ['2'], [], 'ask'], ['1', '2', [null], ['2'], 'ask'],
+    // back from our own batch, to what was there before or to an older batch; and any other step beside ours
+    ['1', '2', ['2', '1'], ['2'], 'ask'], ['1', '4', ['2', '3', '2'], ['2', '3'], 'ask'], ['1', '4', ['3', '2'], ['2', '3'], 'ask'], ['1', '4', ['2', '2'], ['2'], 'ask'],
+    ['1', '4', ['5', '1'], [], 'ask'], ['1', '4', ['5', '2'], ['2'], 'ask'], ['1', '4', ['2', '5'], ['2'], 'ask'], ['1', '4', ['2', '1', '2'], ['2'], 'ask'],
   ];
-  for (const [o, l, b, ours, want] of cases) {
-    const sides = { old: side(o), live: side(l), base: side(b), isOurs: (name, content) => name === 'f' && ours.includes(content ?? null) };
+  for (const [o, l, line, ours, want] of cases) {
+    const end = line.length ? line.at(-1) : o;
+    const sides = { old: side(o), live: side(l), base: side(end), way: line.length ? new Map([['f', line.map((v) => v ?? undefined)]]) : new Map(), pushed: new Map([['f', ours.map((v) => v ?? undefined)]]) };
     const r = decide(sides);
-    const text = JSON.stringify([o, l, b, ours]);
+    const text = JSON.stringify([o, l, line, ours]);
     assert.deepEqual([r.asked, r.takenIn], [want === 'ask' ? ['f'] : [], []], text);
     assert.equal(r.merged.get('f') ?? null, want === 'ask' ? l : want, text);
     if (want !== 'ask') continue;
-    for (const [answer, content] of [['main', b], ['live', l]]) {
+    for (const [answer, content] of [['main', end], ['live', l]]) {
       const after = decide({ ...sides, take: new Map([['f', answer]]) });
       assert.deepEqual([after.asked, after.takenIn, after.merged.get('f') ?? null], [[], answer === 'main' ? ['f'] : [], content], text);
     }
   }
+  // The target branch does not continue the old one: whatever changed or was pushed is shown.
+  const lost = (o, l, b, ours) => decide({ old: side(o), live: side(l), base: side(b), way: null, pushed: new Map(ours ? [['f', [ours]]] : []) }).asked.length;
+  assert.deepEqual([lost('1', '4', '1', '2'), lost('1', '4', '2', '2'), lost('1', '4', '5'), lost('1', '4', '4', '4'), lost('1', '4', '1')], [1, 1, 1, 0, 0]);
   assert.deepEqual([[null, null], [null, { id: 1, t: 2 }], [{ id: 1, t: 2 }, null], [{ id: 1, t: [1], n: 1 }, { id: 1, t: [1, 2] }]].map(([a, b]) => changedFields(a, b).join('+')), ['', 'id+t', 'id', 't+n']);
 });
 
@@ -201,7 +209,7 @@ test('one publish for each pull request: batches and Git processes stay few, how
   }
   const [first, ...later] = [seen.slice(1, 4), seen.slice(4)].map((part) => part.reduce((max, x) => max.map((m, i) => Math.max(m, x[i])), [0, 0]));
   assert.deepEqual(later[0].map((x, i) => x <= first[i]), [true, true], `most of rounds 2 to 4: ${first}, later: ${later[0]} (Git processes, refs)`);
-  assert.ok(first[0] <= 32 && first[1] === 1, `${first}`);
+  assert.ok(first[0] <= 32 && first[1] <= 2, `${first}`);
 });
 
 test('a pull request that stays open: publish does not get slower, and keeps one batch', (t) => {

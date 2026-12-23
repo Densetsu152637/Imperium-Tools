@@ -24,16 +24,18 @@ export function filesAt(live, commit, isAll = false) {
 }
 
 export const batchesOf = (live) => `refs/plan/batches/${live.name}/`;
+/** Batches from before the last publish that moved HEAD. Their contents have had their time, but the end of our branch may be one of them. */
+export const settledOf = (live) => `refs/plan/batches-settled/${live.name}/`;
 /**
- * What the repository knows by itself: { batches: [{ n, ref, sha }], base }. batches are those with a ref, oldest first; base is
- * the commit of the target branch, or null.
+ * What the repository knows by itself: { batches: [{ n, ref, sha, isSettled }], base }. batches are those with a ref, oldest
+ * first; base is the commit of the target branch, or null.
  */
 export function refsNow(live) {
   const bases = [`refs/remotes/origin/${live.base}`, `refs/heads/${live.base}`];
-  const listed = git(live.worktree, 'for-each-ref', '--format=%(refname) %(objectname)', batchesOf(live), ...bases);
+  const listed = git(live.worktree, 'for-each-ref', '--format=%(refname) %(objectname)', batchesOf(live), settledOf(live), ...bases);
   if (!listed.ok) return listed;
   const refs = new Map(listed.value.split(/\r?\n/).filter(Boolean).map((l) => l.split(' ')));
-  const batches = [...refs].filter(([ref]) => ref.startsWith(batchesOf(live))).map(([ref, sha]) => ({ n: Number(ref.slice(batchesOf(live).length)), ref, sha })).sort((a, b) => a.n - b.n);
+  const batches = [batchesOf(live), settledOf(live)].flatMap((at) => [...refs].filter(([ref]) => ref.startsWith(at)).map(([ref, sha]) => ({ n: Number(ref.slice(at.length)), ref, sha, isSettled: at === settledOf(live) }))).sort((a, b) => a.n - b.n);
   return ok({ batches, base: bases.map((ref) => refs.get(ref)).find(Boolean) ?? null });
 }
 
@@ -41,8 +43,8 @@ export function refsNow(live) {
  * Remove refs of batches that lead to nothing, as after a power cut: with one of them Git cannot even fetch. Returns how many.
  */
 export function dropDamagedBatches(live) {
-  const folder = path.join(repositoryAround(live.worktree)?.commonDir ?? '', batchesOf(live));
-  const files = (attempt(() => fs.readdirSync(folder)).value ?? []).filter((n) => /^\d+$/.test(n)).map((n) => path.join(folder, n));
+  const folders = [batchesOf(live), settledOf(live)].map((at) => path.join(repositoryAround(live.worktree)?.commonDir ?? '', at));
+  const files = folders.flatMap((folder) => (attempt(() => fs.readdirSync(folder)).value ?? []).filter((n) => /^\d+$/.test(n)).map((n) => path.join(folder, n)));
   const empty = files.filter((file) => { const text = attempt(() => fs.readFileSync(file, 'utf8')); return text.ok && !/^[0-9a-f]{40,64}\s*$/.test(text.value); });
   for (const file of empty) attempt(() => fs.rmSync(file));
   const { batches } = refsNow(live).value ?? { batches: [] };
@@ -53,27 +55,46 @@ export function dropDamagedBatches(live) {
 }
 
 /**
- * The commits of our batches: those with a ref, and the earlier ones in the same pull request. A batch has the one before it as
- * its second parent. What cannot be read is left out: then `publish` asks more, and never less.
+ * The commits of our batches, oldest first: those with a ref, and the earlier ones in the same pull request. A batch has the
+ * target branch as its first parent and the batch before it as its second. onBase: made since the last publish that moved HEAD. A forced
+ * push can bring HEAD back to a commit, so an older batch does not count again because it stands on that.
+ * What cannot be read is left out: then `publish` asks more, and never less. Returns [{ sha, onBase }].
  */
 export function ownCommits(live, batches) {
-  const own = batches.map((b) => b.sha);
-  const read = own.length ? gitWith(live.worktree, { input: `${own.join('\n')}\n^HEAD\n` }, 'rev-list', '--parents', '--stdin') : ok('');
+  const head = git(live.worktree, 'rev-parse', 'HEAD').value;
+  const read = batches.length ? gitWith(live.worktree, { input: `${batches.map((b) => b.sha).join('\n')}\n^HEAD\n` }, 'rev-list', '--parents', '--stdin') : ok('');
   const parents = new Map((read.value ?? '').split(/\r?\n/).map((l) => l.split(' ')).map(([sha, ...of]) => [sha, of]));
-  for (let i = 0; i < own.length; i += 1) {
-    const before = parents.get(own[i])?.[1];
-    if (before && !own.includes(before)) own.push(before);
+  const own = [];
+  for (const { sha, isSettled } of batches) {
+    const chain = [];
+    let onBase = !isSettled;
+    for (let at = sha; at && !own.some((c) => c.sha === at); at = parents.get(at)?.[1]) {
+      onBase &&= parents.get(at)?.[0] === head;
+      chain.unshift({ sha: at, onBase });
+    }
+    own.push(...chain);
   }
   return own;
 }
 
-/** Did one of these commits bring a plan file to this content? Returns (name, blob ID or undefined for a deletion) -> boolean. */
-export function broughtBy(live, commits) {
+/** Run git log over commits, each against its first parent: Map<plan file, [blob ID after each change, or undefined for a deletion]>, as a Result. */
+function contentsAlong(live, input, ...args) {
   const { top, inside } = homeOf(live);
-  const log = commits.length ? gitWith(top, { input: `${commits.join('\n')}\n` }, 'log', '--no-walk=unsorted', '--stdin', '--diff-merges=first-parent', '--format=', '--raw', '--no-abbrev', '--no-renames', '-z', '--', `:(top,literal)${inside}`) : ok('');
-  const brought = new Set([...(log.value ?? '').matchAll(/:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\0([^\0]+)/g)].map(([, id, name]) => `${/^0+$/.test(id) ? undefined : id} ${name}`));
-  return (name, id) => brought.has(`${id} ${inside}/${name}`);
+  const log = gitWith(top, { input }, 'log', '--first-parent', '--diff-merges=first-parent', '--format=', '--raw', '--no-abbrev', '--no-renames', '-z', ...args, '--', `:(top,literal)${inside}`);
+  if (!log.ok) return log;
+  const out = new Map();
+  for (const [, id, file] of log.value.matchAll(/:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\0([^\0]+)/g)) {
+    const name = file.slice(inside.length + 1);
+    if (isPlanFile(name)) out.set(name, [...(out.get(name) ?? []), /^0+$/.test(id) ? undefined : id]);
+  }
+  return ok(out);
 }
+
+/** What the target branch went through between two commits, along the first parents, so that a merged pull request is one step. null when the second does not continue the first. */
+export const wayOf = (live, from, to) => (from === to ? ok(new Map()) : isAncestor(live, from, to) ? contentsAlong(live, '', '--reverse', `${from}..${to}`) : ok(null));
+
+/** What commits brought, in their order; nothing if that cannot be read. */
+export const broughtBy = (live, shas) => (shas.length ? contentsAlong(live, `${shas.join('\n')}\n`, '--no-walk=unsorted', '--stdin').value : null) ?? new Map();
 
 /** Is commit a the same as b, or under it? */
 export const isAncestor = (live, a, b) => git(live.worktree, 'merge-base', '--is-ancestor', a, b).ok;

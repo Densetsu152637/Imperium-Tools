@@ -11,21 +11,35 @@ export function changedFields(a, b) {
 /** Names whose content differs between two sides. */
 export const differing = (a, b) => [...new Set([...a.keys(), ...b.keys()])].filter((name) => a.get(name) !== b.get(name)).sort();
 
-/** Files that somebody may have changed on the target branch: it moved away from `old`, and not to what the live plan has. */
-export const movedOn = ({ old, live, base }) => differing(old, base).filter((name) => base.get(name) !== live.get(name));
+/** Is every one of these contents something that we pushed, each in a later batch than the one before? */
+function isArrival(steps, pushed) {
+  let at = 0;
+  return steps.every((content) => { const next = pushed.indexOf(content, at); at = next + 1; return next >= 0; });
+}
 
 /**
- * Decide file by file.
+ * Files that somebody else changed on the target branch, where the live plan has something else now.
  *   old     the target branch at the last publish
  *   live    the live plan now
  *   base    the target branch now
- *   isOurs  (name, content) -> did a batch of ours bring this file to this content? Then it only arrived, and live stays.
- *   take    file name -> 'main' or 'live', root's answer
+ *   way     file name -> every content that the target branch gave it since `old`, in order; null when it does not continue
+ *           `old`, after a forced push or in a shallow clone. Then nobody can tell, and every file that we pushed is shown
+ *   pushed  file name -> every content that batches made since `old` brought, in the order of the batches
+ * Only a way that goes from one of our batches to a later one is our own arrival. A revert is not, also if it ends at `old`.
+ */
+function foreignTo({ old, live, base, way = new Map(), pushed = new Map() }) {
+  const moved = way ? way.keys() : [...differing(old, base), ...pushed.keys()];
+  return [...new Set(moved)].sort().filter((name) => base.get(name) !== live.get(name) && !(way && isArrival(way.get(name), pushed.get(name) ?? [])));
+}
+
+/**
+ * Decide file by file; the sides as above. take: file name -> 'main' or 'live', root's answer.
  * Returns { merged: Map, asked: [name], takenIn: [name] }: what the next batch holds, the files that need an answer of root and
  * have none, and those that get the content of the target branch because root said so.
  */
-export function decide({ old, live, base, isOurs, take = new Map() }) {
-  const foreign = movedOn({ old, live, base }).filter((name) => !isOurs(name, base.get(name)));
+export function decide({ take = new Map(), ...sides }) {
+  const { live, base } = sides;
+  const foreign = foreignTo(sides);
   const takenIn = foreign.filter((name) => take.get(name) === 'main');
   const merged = new Map(live);
   for (const name of takenIn) if (base.has(name)) merged.set(name, base.get(name)); else merged.delete(name);

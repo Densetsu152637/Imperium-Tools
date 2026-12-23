@@ -49,6 +49,10 @@ const FOUND = [
   'edit A, publish, close, deleteBranch, discard A, edit A, publish, merge, discard A, publish, merge, deleteBranch, reopenOlder 0, publish, merge, publish',
   'edit A, publish, close, deleteBranch, discard A, edit A, publish, merge, edit A, discard A, revert A 0, deleteBranch, reopenOlder 0, merge, publish',
   'edit A notes, publish, discard A, rename A, merge, publish',
+  'edit A, publish, merge, revertMerge, publish',
+  'edit A, publish, merge with-history, edit A, publishKilled 1, foreign B, publishKilled 1 take live, publish',
+  'edit A, publish, edit A, publish, merge, revert A 0, foreign B, publish',
+  'edit A, publish, close, discard A, edit B, publish, merge, publish, deleteBranch, reopenOlder 0, merge, publish',
 ];
 test('the sequences that broke earlier rules', () => {
   for (const text of FOUND) assert.deepEqual([inWords(events(text)), told(events(text))], [text, null]);
@@ -59,8 +63,10 @@ test('the model notices decisions that break a promise', () => {
     'the live plan always wins': (sides) => ({ ...decide(sides), merged: sides.live, asked: [], takenIn: [] }),
     'the target branch always wins': (sides) => ({ merged: sides.base, asked: [], takenIn: differing(sides.live, sides.base) }),
     'every difference is a question': (sides) => ({ ...decide(sides), asked: differing(sides.live, sides.base).filter((n) => !sides.take?.has(n)) }),
-    'nothing is known of our batches': (sides) => decide({ ...sides, isOurs: () => false }),
-    'everything counts as ours': (sides) => decide({ ...sides, isOurs: () => true }),
+    'nothing is known of our batches': (sides) => decide({ ...sides, pushed: new Map() }),
+    'nothing is known of the way of the target branch': (sides) => decide({ ...sides, way: new Map() }),
+    'the order of our batches does not count': (sides) => decide({ ...sides, way: sides.way && new Map([...sides.way].map(([n, list]) => [n, list.slice(-1)])) }),
+    'everything counts as ours': (sides) => decide({ ...sides, pushed: new Map([...sides.base.keys(), ...sides.old.keys()].map((n) => [n, [sides.base.get(n)]])) }),
     'a change of others is taken in if the live plan did not touch the node': (sides) => { const quiet = decide(sides).asked.filter((n) => sides.old.get(n) === sides.live.get(n)); return decide({ ...sides, take: new Map([...quiet.map((n) => [n, 'main']), ...(sides.take ?? [])]) }); },
     'only the first change of others is taken in, once in a while': (sides) => { const [n] = decide(sides).asked; return n && sides.base.size === 3 ? decide({ ...sides, take: new Map([[n, 'main'], ...(sides.take ?? [])]) }) : decide(sides); },
     'the answers are mixed up': (sides) => decide({ ...sides, take: new Map([...(sides.take ?? [])].map(([n, side]) => [n, side === 'main' ? 'live' : 'main'])) }),
@@ -103,6 +109,7 @@ function doIt(w, { op, node, pick, take }, seen) {
     // What Git makes of a merge is the model's part here; publish-older.test.mjs has it with real Git.
     merge: () => { if (isPull('merged')) { all(seen.next.main); setPull('merged'); } },
     rename: () => all(seen.next.main),
+    revertMerge: () => all(seen.next.main),
     close: () => { if (isPull('closed')) { seen.closed.set(is.id, git(w.remote, 'rev-parse', BRANCH)); setPull('closed'); } },
     reopen,
     reopenOlder: reopen,

@@ -47,6 +47,12 @@ const WAYS = {
   'their change was taken in before, and Git puts both together': [['A'], (w, discard) => { const again = abandon(w); discard(); w.good(); w.editUp('A', { title: 'theirs' }); pass(w); again(); w.squash(); }],
   'it was a deletion': [['A', 'B'], (w) => { good(w.root('move-to-issue', 'B', 'acme/api#1')); w.good(); const again = abandon(w); good(w.root('publish', '--discard', 'B', '--note', 'no')); note(w, 'A', 'two'); w.good(); again(); w.squash(); }],
   'Git moves our edit to a node that looks like the one that is gone': [['D'], (w, discard) => { const again = abandon(w); discard(); good(w.root('move-to-issue', 'A', 'acme/api#1')); good(w.root('add', 'D', '--title', 'D', ...['one', 'two', 'three', 'four'].flatMap((x) => ['--accept', x]))); rename(w); pass(w); again(); w.squash(); }],
+  // A revert.
+  'an older batch came back by hand': [['A'], (w) => { const one = w.file('A'); note(w, 'A', 'two'); w.good(); w.squash(); w.good(); w.upstream((dir) => fs.writeFileSync(path.join(dir, 'nodes', 'a.json'), one)); }],
+  'an older batch came back by hand, and the branch had been kept': [['A'], (w) => { const one = w.file('A'); w.squash({ keepBranch: true }); w.good(); note(w, 'A', 'two'); w.good(); w.squash(); w.good(); w.upstream((dir) => fs.writeFileSync(path.join(dir, 'nodes', 'a.json'), one)); }],
+  'our merged batch was reverted before the next publish': [['A'], (w) => { const before = git(w.remote, 'show', 'main:docs/roadmap/nodes/a.json'); w.squash(); w.upstream((dir) => fs.writeFileSync(path.join(dir, 'nodes', 'a.json'), `${before}\n`)); }],
+  'the later of two batches was reverted before the next publish': [['A'], (w) => { const one = w.file('A'); note(w, 'A', 'two'); w.good(); w.squash(); w.upstream((dir) => fs.writeFileSync(path.join(dir, 'nodes', 'a.json'), one)); note(w, 'A', 'three'); }],
+  'an older batch of the same branch is merged after a later publish': [['A'], (w, discard) => { discard(); const first = tip(w); note(w, 'B', 'x'); w.good(); w.squash({ keepBranch: true }); w.good(); const tree = git(w.remote, 'merge-tree', '--write-tree', 'main', first); git(w.remote, 'update-ref', 'refs/heads/main', git(w.remote, 'commit-tree', tree, '-p', 'main', '-m', 'late')); }],
   // Pull request 1 is still open.
   'the first arrival after a discard': [[], (w, discard) => { discard(); w.squash(); }],
   'closed, discarded, opened again and merged, all before the next publish': [[], (w, discard) => { const again = abandon(w); discard(); again(); w.squash(); }],
@@ -90,7 +96,7 @@ test('an older pull request that is only opened again stops publish: its commit 
   w.squash();
   again();
   const before = state(w);
-  assert.match(w.publish().error, /a pull request of an older batch was opened again\. Nothing was published\. .*merge or close its pull request, and delete or rename the branch/);
+  assert.match(w.publish().error, /a pull request of an older batch was opened again\. Nothing was published\. .*When nobody needs them, delete the branch: git push origin :plan\/roadmap-batch$/);
   assert.deepEqual(state(w), before);
   w.squash();
   w.asks('A');
@@ -112,6 +118,22 @@ test('two batches of ours arrive one after the other with merge commits, and the
   merge(second);
   title('newer');
   assert.deepEqual([w.good().nodes.changed, JSON.parse(w.file('A')).title, JSON.parse(w.file('A')).notes], [['A'], 'newer', '']);
+});
+
+test('a batch branch that is merged and kept does not stop publish, however often a publisher died before its push', (t) => {
+  const w = makePublishWorld(t, ABC);
+  note(w, 'A', 'one');
+  const { commit } = w.good();
+  const tree = git(w.remote, 'merge-tree', '--write-tree', 'main', commit);
+  git(w.remote, 'update-ref', 'refs/heads/main', git(w.remote, 'commit-tree', tree, '-p', 'main', '-p', commit, '-m', 'merge'));
+  w.setGh({ pulls: w.gh().pulls.map((p) => ({ ...p, state: 'merged' })) });
+  for (const text of ['two', 'three']) {
+    note(w, 'A', text);
+    w.killAt('moved');
+    w.upstream((dir) => fs.writeFileSync(path.join(dir, 'README.md'), `${text}\n`)); // so HEAD moves each time
+  }
+  const r = w.good();
+  assert.deepEqual([r.nodes.changed, r.commit], [['A'], tip(w)]);
 });
 
 test('a refused push: what is on our branch can still arrive without a question', (t) => {

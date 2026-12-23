@@ -9,9 +9,9 @@ import path from 'node:path';
 import { git, gitWith } from './git.mjs';
 import { runGh } from './github.mjs';
 import { appendHistory, readHistory } from './history.mjs';
-import { changedFields, decide, differing, movedOn } from './merge3.mjs';
+import { changedFields, decide, differing } from './merge3.mjs';
 import { resolveOrigin } from './origin.mjs';
-import { batchesOf, broughtBy, commitFiles, contentsOf, dropDamagedBatches, fieldReader, filesAt, filesOnDisk, homeOf, isAncestor, judgeFiles, labelOf, ownCommits, refsNow, strangersIn } from './plan-git.mjs';
+import { batchesOf, broughtBy, commitFiles, contentsOf, dropDamagedBatches, fieldReader, filesAt, filesOnDisk, homeOf, isAncestor, judgeFiles, labelOf, ownCommits, refsNow, settledOf, strangersIn, wayOf } from './plan-git.mjs';
 import { attempt, err, idCompare, ok, usageErr } from './result.mjs';
 import { nodeRevision } from './revision.mjs';
 import { stateDir } from './state.mjs';
@@ -65,7 +65,9 @@ function lookAtRemote(ctx, f) {
   const tip = /^([0-9a-f]+)\t/.exec(listed.value)?.[1] ?? null;
   const refs = refsNow(live);
   if (!refs.ok) return refs;
-  if (tip && !ownCommits(live, refs.value.batches).includes(tip)) return err(`branch ${remote.branch} on origin ends in ${tip.slice(0, 12)}, and that is no batch that this repository knows. Either somebody else pushed to the branch, or a pull request of an older batch was opened again. Nothing was published. Look at that commit, then merge or close its pull request, and delete or rename the branch`);
+  // A commit that the target branch holds already is nobody's unpublished work, so it is safe to go on from it.
+  const isKnown = !tip || ownCommits(live, refs.value.batches).some((c) => c.sha === tip) || (refs.value.base && isAncestor(live, tip, refs.value.base));
+  if (!isKnown) return err(`branch ${remote.branch} on origin ends in ${tip.slice(0, 12)}, and that is no batch that this repository knows. Either somebody else pushed to the branch, or a pull request of an older batch was opened again. Nothing was published. Look at that commit and at its pull request. When nobody needs them, delete the branch: git push origin :${remote.branch}`);
   return ok({ ...remote, tip, open: open.value });
 }
 
@@ -208,15 +210,18 @@ function prepare(ctx, answer, remote) {
   const now = base.ok ? filesOnDisk(live) : base;
   if (!now.ok) return now;
   const sides = { old: old.value, base: base.value, live: now.value };
+  const read = wayOf(live, head.value, target);
+  if (!read.ok) return read;
+  const way = read.value;
+  const pushed = !way || way.size ? broughtBy(live, ownCommits(live, batches).filter((c) => c.onBase).map((c) => c.sha)) : new Map();
   const strangers = strangersIn(ctx, sides.old, sides.live);
   const contents = contentsOf(live, Object.values(sides).flatMap((side) => [...side.values()]));
   if (!contents.ok) return contents;
-  const isOurs = movedOn(sides).length ? broughtBy(live, ownCommits(live, batches)) : () => false;
   const label = (name) => labelOf(name, ...['live', 'base', 'old'].map((s) => contents.value.get(sides[s].get(name))));
-  const question = questionOf(decide({ ...sides, isOurs }).asked, sides, fieldReader(contents.value), label);
+  const question = questionOf(decide({ ...sides, way, pushed }).asked, sides, fieldReader(contents.value), label);
   const take = fitAnswer(live, question, answer);
   if (!take.ok) return take;
-  const { merged, takenIn } = decide({ ...sides, isOurs, take: take.value });
+  const { merged, takenIn } = decide({ ...sides, way, pushed, take: take.value });
   step('merged');
   const judged = judgeFiles(live, merged, contents.value);
   if (!judged.ok) return judged;
@@ -229,6 +234,7 @@ function prepare(ctx, answer, remote) {
   const isStale = Boolean(tipFiles) && !isAncestor(live, remote.tip, target) && differing(tipFiles, merged).length > 0;
   let commit = null;
   let isNew = false;
+  let isOnTip = false;
   if (differing(sides.base, merged).length > 0 || isStale) {
     const newest = batches.at(-1);
     const isSame = newest && differing(filesAt(live, newest.sha).value ?? new Map(), merged).length === 0 && git(live.worktree, 'rev-parse', `${newest.sha}^1`).value === target && (!remote?.tip || isAncestor(live, remote.tip, newest.sha));
@@ -241,6 +247,7 @@ function prepare(ctx, answer, remote) {
       if (!made.ok) return made;
       commit = made.value;
       isNew = true;
+      isOnTip = second.length > 0;
     }
   }
   step('committed');
@@ -255,11 +262,20 @@ function prepare(ctx, answer, remote) {
   if (takenIn.length) noteTakenIn(ctx, takenIn, sides.live, merged, contents.value);
   step('written');
   // The ref of the batch is there before its push, so nothing of ours can arrive unknown. A new batch replaces the ones before
-  // it, which it has below it as long as their pull request is open; without a push nobody knows that yet.
+  // it; without a push they stay, because nobody knows what became of them. When HEAD moves, the ones before are settled. The
+  // end of our branch always keeps a ref, or is under the new batch: it is how the next publish knows that branch as its own.
+  const isMoved = target !== head.value;
+  const others = batches.filter((b) => b.sha !== commit);
+  const fresh = others.filter((b) => !b.isSettled);
+  const end = remote?.tip && remote.tip !== commit && (isMoved || !isOnTip) ? remote.tip : null;
+  const isGone = (b) => (isMoved ? !b.isSettled || (fresh.length > 0 && b.sha !== end) : isNew && Boolean(remote) && !b.isSettled && b.sha !== end);
+  const n = Math.max(Date.now(), (batches.at(-1)?.n ?? 0) + 1);
   const moves = [
-    'start', 'option no-deref', target === head.value ? `verify HEAD ${head.value}` : `update HEAD ${target} ${head.value}`,
-    ...(isNew ? [`create ${batchesOf(live)}${Math.max(Date.now(), (batches.at(-1)?.n ?? 0) + 1)} ${commit}`] : []),
-    ...(isNew && remote ? batches.map((b) => `delete ${b.ref} ${b.sha}`) : []), 'prepare', 'commit', '',
+    'start', 'option no-deref', !isMoved ? `verify HEAD ${head.value}` : `update HEAD ${target} ${head.value}`,
+    ...others.filter(isGone).map((b) => `delete ${b.ref} ${b.sha}`),
+    ...(isMoved ? fresh : []).map((b) => `create ${settledOf(live)}${b.n} ${b.sha}`),
+    ...(end && !others.some((b) => b.sha === end) ? [`create ${settledOf(live)}${n} ${end}`] : []),
+    ...(isNew ? [`create ${batchesOf(live)}${n + 1} ${commit}`] : []), 'prepare', 'commit', '',
   ];
   const moved = gitWith(live.worktree, { input: moves.join('\n') }, 'update-ref', '--stdin');
   if (!moved.ok) return moved;
