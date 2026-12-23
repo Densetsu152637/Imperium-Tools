@@ -92,9 +92,13 @@ test('variables with which Git points a hook at its repository never reach a git
   assert.deepEqual(gitEnv(kept), kept);
   // Every place that starts one of them uses that environment.
   const calls = fs.readdirSync(TOOLS, { recursive: true }).filter((f) => f.endsWith('.mjs')).map((f) => fs.readFileSync(path.join(TOOLS, f), 'utf8')).filter((s) => s.includes('node:child_process'))
-    .flatMap((s) => s.split(/(?:execFileSync|spawnSync|execFile|spawn)\((?=')/).slice(1));
-  assert.ok(calls.length >= 3);
-  for (const call of calls) assert.match(call.slice(0, 400), /^'(git|gh)', (args|\['-C', cwd, \.\.\.args\]), \{[^;]*\bgitEnv\(\)/);
+    .flatMap((s) => {
+      // By absolute path only: none is started by its bare name.
+      assert.doesNotMatch(s, /(?:execFileSync|spawnSync|execFile|spawn)\(['"](git|gh)['"]/);
+      return s.split(/(?:execFileSync|spawnSync|execFile|spawn)\((?=programPath\('|found\.value)/).slice(1);
+    });
+  assert.ok(calls.length >= 4);
+  for (const call of calls) assert.match(call.slice(0, 400), /^(programPath\('(git|gh)'\)|found\.value), (args|\['-C', (cwd|root), \.\.\.args\]|\['-c', 'core\.quotepath=off', \.\.\.args\]), \{[^;]*\bgitEnv\(\)/);
 });
 
 test('run from a hook of another repository, every command works on the plan it names and leaves that repository alone', (t) => {

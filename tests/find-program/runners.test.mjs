@@ -1,4 +1,4 @@
-// The tools start git and gh by absolute path: a program planted in the current folder or the repository is not run.
+// The tools start git and gh by absolute path: a program planted in the current folder is not run.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -23,9 +23,9 @@ before(() => {
   git('commit', '-q', '--allow-empty', '-m', 'init');
   // Not a program at all: starting it fails, so a tool that picked it up reports an error.
   for (const name of ['git', 'git.exe', 'gh', 'gh.exe']) fs.writeFileSync(path.join(repo, name), 'planted', { mode: 0o755 });
-  // The repository also sits first on PATH, as an empty or "." entry would put it.
+  // The relative and empty entries that would name the current folder come first on PATH.
   saved = process.env.PATH;
-  process.env.PATH = [repo, '.', '', saved].join(path.delimiter);
+  process.env.PATH = ['.', '', saved].join(path.delimiter);
   process.chdir(repo);
 });
 after(() => {
@@ -34,8 +34,8 @@ after(() => {
   fs.rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-test('the program found is absolute and outside the repository', () => {
-  const found = programPath('git', [repo]);
+test('the program found is absolute and outside the current folder', () => {
+  const found = programPath('git');
   assert.ok(path.isAbsolute(found));
   assert.notEqual(path.dirname(found), repo);
 });

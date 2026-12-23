@@ -9,6 +9,7 @@ Standalone tools for working with AI coding agents: small programs with a clear 
 | `plan` | a dependency graph of work, with checks, views and task selection | [plan tool](plugins/imperium-tools/tools/plan/README.md) |
 | `usage` | token usage of a Claude Code session and its subagents | `usage-report.mjs --help` |
 | `changelog` | changelog fragments assembled into a release section | [assembler](plugins/imperium-tools/tools/changelog-assemble/README.md) |
+| `code-search` | definitions, callers, implementations, outlines and importers; needs ast-grep | [code search](plugins/imperium-tools/tools/code-find/README.md) |
 | `docs` | search a project's documents by section, and check them for stale values and deleted paths | [docs tool](plugins/imperium-tools/tools/docs/README.md) |
 | `context` | large output kept outside the model context and found again | [reference](plugins/imperium-tools/tools/context/README.md) |
 | `merge-train` | ready pull requests merged through one combined CI run | [reference](plugins/imperium-tools/tools/merge-train/README.md) |

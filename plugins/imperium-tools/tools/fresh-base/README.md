@@ -8,4 +8,4 @@ A failed fetch (offline) falls back to the remote-tracking `<remote>/<base>` whe
 
 Exit 0 for a result or a warning, 2 for a usage or git error.
 
-`git` and `gh` are started by absolute path from `PATH`, never from the current folder or the repository.
+`git` and `gh` are started by absolute path, found in the absolute entries of `PATH`: relative and empty entries are skipped, so none is taken from the current folder by name.

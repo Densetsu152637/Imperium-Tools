@@ -1,7 +1,7 @@
 // Finds an external program as an absolute path. Start only what this returns: given a bare name, Windows looks in the
 // current folder first, so a repository could plant the program that works on it.
-import { accessSync, constants, realpathSync, statSync } from 'node:fs';
-import { delimiter, isAbsolute, join, relative } from 'node:path';
+import { accessSync, constants, statSync } from 'node:fs';
+import { delimiter, isAbsolute, join } from 'node:path';
 
 export const isFile = (path) => statSync(path, { throwIfNoEntry: false })?.isFile() === true;
 
@@ -16,29 +16,36 @@ const runnable = (path, platform) => {
   }
 };
 
-const real = (path) => {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
-};
+/** A PATH entry that means the same folder wherever it is read from. On Windows `\bin` depends on the current drive. */
+const fixed = (folder) => isAbsolute(folder) && (process.platform !== 'win32' || /^(?:[A-Za-z]:|[\\/]{2})/.test(folder));
 
-const inside = (folder, path) => {
-  const rest = relative(folder, path);
-  return rest !== '..' && !/^\.\.[\\/]/.test(rest) && !isAbsolute(rest);
+/**
+ * The file names a program may have. Windows: the extensions PATHEXT lists, of those only what starts without a shell,
+ * and `.cmd` and `.bat` as well where the caller says it can start them (`batch`).
+ */
+const fileNames = (name, { env, platform, batch }) => {
+  if (platform !== 'win32') return [name];
+  const startable = ['.com', '.exe', ...(batch ? ['.bat', '.cmd'] : [])];
+  return (env.PATHEXT ?? env.PathExt ?? '.COM;.EXE;.BAT;.CMD')
+    .toLowerCase()
+    .split(';')
+    .filter((extension) => startable.includes(extension))
+    .map((extension) => `${name}${extension}`);
 };
 
 /**
- * The first of `candidates(folder)` that can run, over the PATH folders, or null. Empty and relative entries are
- * skipped, and so is everything inside one of the `untrusted` folders, links followed.
+ * The program `name` in the PATH folders, or null. Only the user sets PATH, so its absolute entries are trusted
+ * wherever they lie. Empty and relative entries, `.` among them, are skipped, and the current folder is searched only
+ * where PATH names it absolutely. `beside(folder)` may offer one more file to take from a folder.
  */
-export const findProgram = (candidates, { env, untrusted, platform = process.platform }) => {
-  const barred = untrusted.map(real);
-  const trusted = (path) => !barred.some((folder) => inside(folder, real(path)));
-  const folders = (env.PATH ?? env.Path ?? '').split(delimiter).filter((folder) => isAbsolute(folder) && trusted(folder));
+export const findProgram = (name, { env, platform = process.platform, batch = false, beside = () => null }) => {
+  const folders = (env.PATH ?? env.Path ?? '')
+    .split(delimiter)
+    .map((folder) => folder.replace(/^"(.*)"$/, '$1'))
+    .filter(fixed);
   for (const folder of folders) {
-    const found = candidates(folder, join).find((path) => path !== null && runnable(path, platform) && trusted(path));
+    const files = fileNames(name, { env, platform, batch }).map((file) => join(folder, file));
+    const found = [...files, beside(folder)].find((path) => path !== null && runnable(path, platform));
     if (found) return found;
   }
   return null;
