@@ -23,7 +23,7 @@ subprocess.run([sys.executable, "-c", sys.argv[1], sys.argv[2]], env=env)
 
 def test_killing_the_parent_ends_the_front():
     command = [sys.executable, "-c", ENTRY, FRONT, str(SOURCE)]
-    entry = subprocess.Popen(command, stdout=subprocess.PIPE)
+    entry = subprocess.Popen(command, stdout=subprocess.PIPE)  # noqa: S603 - our own two scripts
     try:
         assert entry.stdout.readline().strip() == b"watching"
         entry.kill()
