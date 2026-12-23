@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { tryCatch } from '../lib/helpers.mjs';
+import { realPath } from '../lib/real-path.mjs';
 import { openStore, pruneStore } from './store.mjs';
 import { privateWindowsDirectory } from './windows.mjs';
 
@@ -237,7 +238,7 @@ export function resolveScope(input, env = process.env, host = 'codex', { create 
   if (!cwd) return null;
   const located = tryCatch(() => {
     const dir = indexRoot(env, host);
-    if (!dir || insideWorkspace(cwd, dir)) return null;
+    if (!dir || insideWorkspace(cwd, dir) || insideWorkspace(cwd, realPath(dir))) return null;
     const key = createHash('sha256').update(JSON.stringify([host, input.session_id, agent, cwd])).digest('hex');
     return locateScope(dir, key, create);
   });
