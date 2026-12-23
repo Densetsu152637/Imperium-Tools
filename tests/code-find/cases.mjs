@@ -48,6 +48,8 @@ export const CASES = [
   ['members', 'def side', ['shapes.rs:1']],
   ['members', 'def cell', ['shapes.rs:2']],
   ['members', 'def inside', ['shapes.rs:5']],
+  // Declared inside a macro body; `*const Hidden` on the next line is a type, not a declaration.
+  ['members', 'def Hidden', ['shapes.rs:8']],
   ['members', 'callers measure', ['shapes.rs:7 def', 'shapes.rs:5 call in (top level)', 'shapes.rs:5 ref (macro) in (top level)']],
   ['members', 'def Soft', ['shapes.ts:1']],
   ['members', 'def Loud', ['shapes.ts:1']],

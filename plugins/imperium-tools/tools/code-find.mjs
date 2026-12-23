@@ -142,7 +142,7 @@ const answer = (argv, { env, cwd, exec }) => {
   const program = locate({ option: options['ast-grep'], env, cwd });
   const engine = openEngine({ program, root, seconds, exec });
   const run = {
-    def: () => queries.definitions(engine, target, languages, paths),
+    def: () => queries.definitions(engine, target, languages, paths, root),
     callers: () => queries.callers(engine, target, languages, paths),
     impls: () => queries.implementations(engine, target, languages, paths),
     importers: () => queries.importers(engine, target, languages, paths, root),

@@ -45,6 +45,7 @@ export function programPath(name) {
   // A caller that already names the file is not looked up.
   if (path.isAbsolute(name)) return name;
   const found = findProgram(name, { env: process.env });
-  if (!found) throw new Error(`${name} was not found on PATH`);
+  // The code of a failed start, which the callers already explain.
+  if (!found) throw Object.assign(new Error(`${name} was not found on PATH`), { code: 'ENOENT' });
   return found;
 }

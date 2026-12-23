@@ -70,8 +70,8 @@ const memberRules = (language, members, rule) => [
 ];
 
 /**
- * How one occurrence is used. Rust macro bodies are not parsed, only split into tokens: `fn name` and `name(` are
- * read from the text, and any other use there is named as such.
+ * How one occurrence is used. Rust macro bodies are not parsed, only split into tokens: `fn name`, `struct name` and
+ * `name(` are read from the text, and any other use there is named as such.
  */
 const kindOf = (site, name) => {
   if (site.marks.has('def')) return 'def';
@@ -79,7 +79,8 @@ const kindOf = (site, name) => {
   const chars = [...site.lines.split('\n')[0]];
   const before = chars.slice(0, site.column).join('');
   const after = chars.slice(site.column).join('').slice(name.length);
-  if (site.marks.has('mac') && /\bfn\s+$/.test(before)) return 'def';
+  // Not `'static Name` or `*const Name`, which are types.
+  if (site.marks.has('mac') && /(?<!['*])\b(fn|struct|enum|trait|union|type|const|static)\s+$/.test(before)) return 'def';
   const called = /^\s*(::\s*<[^()]*>|<[^<>()]*>)?\s*(\?\.)?\(/.test(after) || (site.language === 'Rust' && /^!\s*[([{]/.test(after));
   if (called) return before.endsWith('.') ? 'method-call' : 'call';
   return site.marks.has('mac') ? 'ref (macro)' : 'ref';
@@ -117,9 +118,36 @@ const sites = (engine, name, languages, paths, { members: withMembers = false } 
   return all.some((site) => site.kind === 'def' && !pointer(site)) ? all.filter((site) => !pointer(site)) : all;
 };
 
-export const definitions = (engine, name, languages, paths) => {
-  const results = sites(engine, name, languages, paths, { members: true }).filter(({ kind }) => kind === 'def');
-  return { results: results.map(({ path, line, signature }) => ({ kind: 'def', path, line, signature })), notes: [] };
+/** The file a `mod name;` in `path` points at, or null. */
+const moduleFile = (root, path, name) => {
+  const from = posix.basename(path, '.rs');
+  const folder = ['mod', 'lib', 'main'].includes(from) ? posix.dirname(path) : posix.join(posix.dirname(path), from);
+  return [posix.join(folder, `${name}.rs`), posix.join(folder, name, 'mod.rs')].find((file) => existsSync(join(root, file))) ?? null;
+};
+
+/** Where only modules carry the name, what was probably meant is inside them: the names declared there, prefixed ones first. */
+const moduleNote = (engine, name, pointers, root) => {
+  const files = pointers.map(({ path }) => moduleFile(root, path, name)).filter(Boolean);
+  const prefixed = (item) => (item.name.toLowerCase().startsWith(name.toLowerCase()) ? 0 : 1);
+  const items = (files.length ? outlines(engine, files) : [])
+    .flatMap((file) => file.items.filter((item) => !item.isImport).map((item) => ({ name: item.name, path: file.path, line: item.range.start.line + 1 })))
+    .sort((a, b) => prefixed(a) - prefixed(b) || byPlace(a, b));
+  // An `impl` block repeats the name of its type.
+  const seen = new Set();
+  const named = items.filter((item) => {
+    const key = `${item.path} ${item.name.replace(/<.*/, '')}`;
+    return !seen.has(key) && seen.add(key);
+  });
+  if (!named.length) return `${name} is only a module here.`;
+  const shown = named.slice(0, 8).map((item) => `${item.name} (${item.path}:${item.line})`);
+  return `${name} is only a module here. Declared in it: ${shown.join(', ')}${named.length > shown.length ? `, and ${named.length - shown.length} more (outline it)` : ''}.`;
+};
+
+export const definitions = (engine, name, languages, paths, root) => {
+  const found = sites(engine, name, languages, paths, { members: true }).filter(({ kind }) => kind === 'def');
+  const results = found.map(({ path, line, signature }) => ({ kind: 'def', path, line, signature }));
+  const modulesOnly = results.length > 0 && results.every(({ signature }) => MODULE_POINTER.test(signature));
+  return { results, notes: modulesOnly ? [moduleNote(engine, name, results, root)] : [] };
 };
 
 /** The innermost outline item around a line (0-based, as ast-grep counts). */
@@ -359,7 +387,9 @@ export const importers = (engine, target, languages, paths, root) => {
     .map(({ path, line, text }) => ({ kind: 'import', path, line, signature: text.replace(/\s+/g, ' ').trim() }))
     .sort(byPlace);
   const unique = [...new Map(results.map((result) => [`${result.path}:${result.line}`, result])).values()];
-  return { results: unique, notes: file ? ['Path aliases, re-exports, other package names and computed imports are not resolved.'] : [] };
+  const notes = file ? ['Path aliases, re-exports, other package names and computed imports are not resolved.'] : [];
+  if (file && !unique.length && languageOf(file.path)?.name === 'Rust') notes.push('A module reached through `#[path]` is not followed.');
+  return { results: unique, notes };
 };
 
 /** One result per outline item, with its depth. Fields and variants of plain data types stay out. */

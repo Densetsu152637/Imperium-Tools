@@ -12,7 +12,7 @@ store/store.go:10 call in Save
 
 ## Requirement: ast-grep
 
-The tool wraps [ast-grep](https://github.com/ast-grep/ast-grep) (MIT), which you install yourself: see its [quick start](https://ast-grep.github.io/guide/quick-start.html). It is not bundled and never downloaded. It is taken from `--ast-grep <program>`, else the `IMPERIUM_AST_GREP` environment variable, else `PATH`. Only the absolute entries of `PATH` are searched: empty and relative ones, `.` among them, are skipped, so a program in the current folder is not taken unless `PATH` names that folder. A named program is a path, not a bare name. It is always started by its absolute path (`tools/find-program.mjs`). Tested with 0.51.4; another version gives a note.
+The tool wraps [ast-grep](https://github.com/ast-grep/ast-grep) (MIT), which you install yourself: see its [quick start](https://ast-grep.github.io/guide/quick-start.html). It is not bundled and never downloaded. It is taken from `--ast-grep <program>`, else the `IMPERIUM_AST_GREP` environment variable, else `PATH`. Only the absolute entries of `PATH` are searched: empty and relative ones, `.` among them, are skipped, so a program in the current folder is not taken unless `PATH` names that folder. An absolute entry inside the searched repository (an npm script's `node_modules/.bin`, a project's virtual environment) is searched like any other, so run the tool only where you trust `PATH`. A named program is a path, not a bare name. It is always started by its absolute path (`tools/find-program.mjs`). Tested with 0.51.4; another version gives a note.
 
 ## Commands
 
@@ -22,8 +22,8 @@ The tool wraps [ast-grep](https://github.com/ast-grep/ast-grep) (MIT), which you
 - `impls` lists direct implementations. Go has no `implements`, so a type counts when it declares every method of the interface by name, in one package folder.
 - `importers` takes a name, or a file or folder under the root. For a file it resolves the import: a Rust `crate`, `self` or `super` path counts only inside the file's own crate, another crate only by the library name and through `pub mod`; an absolute Python module means the nearest one above the importer. Path aliases, re-exports and computed imports are not resolved.
 - `def` also lists enum variants, struct and record fields, class fields and object-literal keys; fields assigned on `self` in Python and string keys are left out.
-- Rust macro bodies are not parsed: a use there is a `call` when `(` follows, a definition after `fn`, else `ref (macro)`.
-- `def` lists a Rust `mod name;` only when nothing else defines the name.
+- Rust macro bodies are not parsed: a use there is a `call` when `(` follows, a definition after `fn`, `struct` and the like, else `ref (macro)`.
+- `def` lists a Rust `mod name;` only when nothing else defines the name, and then names what that module declares.
 
 ## Output and exit codes
 

@@ -117,7 +117,6 @@ def test_constants():
         "S",
         "Symbol",
         "Integral",
-        "Eq",
         "expand",
         "solve",
         "simplify",

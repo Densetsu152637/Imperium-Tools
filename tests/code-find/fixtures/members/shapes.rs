@@ -5,3 +5,5 @@ wrap! {
     pub fn inside() { measure(Shape::Round); let hold = measure; }
 }
 pub fn measure(shape: Shape) {}
+cfg_if! { if #[cfg(unix)] { pub struct Hidden; } }
+wrap! { fn raw(value: *const Hidden) {} }

@@ -141,6 +141,19 @@ test('a failing exit with output is announced as an incomplete answer', () => {
   assert.equal(JSON.parse(ask(RUST, 'def check', { exec }).out).partial, true);
 });
 
+test('a name that only a module carries is said to be one, with what the module declares', () => {
+  const { out, code } = ask(RUST, 'def store', { json: false });
+  assert.equal(code, 0);
+  assert.match(out, /store is only a module here\. Declared in it: Saver \(src\/store\/mod\.rs:1\), Disk \(src\/store\/mod\.rs:5\)/);
+  assert.doesNotMatch(ask(RUST, 'def run', { json: false }).out, /only a module/);
+});
+
+test('a Rust file nothing imports is said to be possibly reached through #[path]', (t) => {
+  const run = ask(join(FIXTURES, 'twins-rust'), 'importers crates/two/src/check.rs', { exec: version('0.51.4'), json: false });
+  assert.equal(run.code, 1);
+  assert.match(run.out, /A module reached through `#\[path\]` is not followed\./);
+});
+
 test('an empty answer says what was searched and that text search may find more', () => {
   const run = ask(RUST, 'def nothing', { exec: version('0.51.4'), json: false });
   assert.equal(run.code, 1);

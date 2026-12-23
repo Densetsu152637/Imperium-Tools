@@ -8,4 +8,4 @@ It prints JSON: `clean`, `head`, `reviewedHeadMatches`, `aheadOfReviewed`, `path
 
 A project with a report format of its own can have it checked too. It imports `main` or `runCheck` and passes `checkResult(file, pointer, env)`, which returns `{ match, problem }`. Then `--result <file>` is required, `--pointer <line>` is accepted and the report has `pointerMatchesFile`. Without a checker both options are refused.
 
-`git` and `gh` are started by absolute path from `PATH`, never from the current folder or the repository.
+`git` and `gh` are started by absolute path, found in the absolute entries of `PATH`: relative and empty entries are skipped, so none is taken from the current folder by name.
