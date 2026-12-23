@@ -2,7 +2,7 @@
 // returns a Result of { text, data }; on an error the caller discards the clone, so nothing is half-applied.
 import { findCycle, findGateCycle } from './graph.mjs';
 import { err, idCompare, ok, uniqSorted } from './result.mjs';
-import { GROUP_RE, ID_RE, KINDS, REF_RE, SIZES, STATUSES, newNode } from './schema.mjs';
+import { GROUP_RE, ID_RE, KINDS, REF_RE, SIZES, STATUSES, isDay, newNode } from './schema.mjs';
 import { isReservedSlug, slug } from './store.mjs';
 
 const SIZE_RANK = Object.fromEntries(SIZES.map((s, i) => [s, i]));
@@ -52,6 +52,7 @@ export function addNode(state, f) {
   if (f.status && !STATUSES.includes(normStatus(f.status))) return err(`status must be one of ${STATUSES.join(', ')}`);
   for (const d of f.depends ?? []) if (!state.nodes.has(d)) return err(`unknown dependency ${d}`);
   if (f.security && !f.reason?.trim()) return err('--security needs --reason');
+  if (f.requested !== undefined && !isDay(f.requested)) return err('--requested needs the date the owner asked, YYYY-MM-DD');
   const group = f.group || 'default';
   const g = ensureGroup(state, group);
   if (!g.ok) return g;
@@ -60,6 +61,7 @@ export function addNode(state, f) {
     security: Boolean(f.security), securityReason: f.security ? f.reason.trim() : '',
     repos: f.repos ?? [], paths: (f.paths ?? []).map(normPath), depends: f.depends ?? [],
     acceptance: (f.accept ?? []).map((t) => item(t, f.id)), notes: f.notes ?? '',
+    ...(f.requested && { requested: f.requested }),
   });
   state.nodes.set(node.id, node);
   return ok({ text: `added ${node.id}`, data: { id: node.id } });
@@ -85,6 +87,12 @@ const SETTERS = {
   'blocked-reason': (n, v) => { n.blockedReason = v; return ''; },
   notes: (n, v) => { n.notes = v; return ''; },
   repos: (n, v) => { n.repos = list(v); return ''; },
+  requested: (n, v) => {
+    if (v === 'none') delete n.requested;
+    else if (isDay(v)) n.requested = v;
+    else return 'requested must be a date, YYYY-MM-DD, or none';
+    return '';
+  },
   paths: (n, v) => { n.paths = list(v).map(normPath); return ''; },
 };
 export const SETTABLE = Object.keys(SETTERS);
@@ -97,6 +105,7 @@ export const SETTABLE = Object.keys(SETTERS);
 export function setFields(state, id, pairs, extra = {}) {
   const n = state.nodes.get(id);
   if (!n) return err(`no node ${id}`);
+  const before = n.status;
   for (const [k, v] of pairs) {
     if (!SETTERS[k]) return err(`cannot set ${k}; settable fields: ${SETTABLE.join(', ')}`);
     const bad = SETTERS[k](n, v);
@@ -125,7 +134,9 @@ export function setFields(state, id, pairs, extra = {}) {
     return err(`${id} still has unticked checks (${unticked.join(', ')}); use accept, or say why with --force --note <why>`);
   }
   for (const t of extra.note ?? []) n.notes = n.notes ? `${n.notes}\n${t}` : t;
-  if (n.status !== 'blocked' && !pairs.some(([k]) => k === 'blocked-reason')) n.blockedReason = '';
+  // A postponed node keeps the reason it was given, through later edits.
+  const keepsReason = n.status === 'blocked' || (n.status === 'owner-deferred' && before === n.status);
+  if (!keepsReason && !pairs.some(([k]) => k === 'blocked-reason')) n.blockedReason = '';
   if (!n.security) n.securityReason = '';
   if (!state.plan.groups.some((g) => g.id === n.group)) {
     const g = ensureGroup(state, n.group);
@@ -187,6 +198,8 @@ export function mergeNodes(state, ids, as, now) {
     securityReason: uniqSorted(ordered.map((m) => m.securityReason).filter(Boolean)).join('; '),
     notes: ordered.map((m, i) => (i === 0 ? m.notes : m.notes && `[from ${m.id}] ${m.notes}`)).filter(Boolean).join('\n'),
   };
+  const [requested] = members.map((m) => m.requested).filter(Boolean).sort();
+  if (requested) merged.requested = requested;
   for (const id of ids) state.nodes.delete(id);
   state.nodes.set(as, merged);
   for (const g of state.plan.gates) {

@@ -215,6 +215,36 @@ test('a source that is only half matched cannot be checked', (t) => {
   assert.match(result.err, /only part of a value at s\.js:1/);
 });
 
+test('a copy that goes on across a space, dash or range sign is partial', (t) => {
+  const after = ['8 000', '8-10', '8 - 10', '8\u201310', '8 \u2013 10', '8..10', '8~10'];
+  const before = ['1 8', '10-8', '10 - 8', '10 \u2013 8', '10..8'];
+  const lines = [...after.map((text) => `trays: ${text}`), ...before.map((text) => `${text} shelves`)];
+  const whole = ['trays: 8 per oven', 'trays: 8 - ask first', 'step - 8 shelves'];
+  const files = [...lines, ...whole].map((text, i) => [`c${i}.md`, `${text}\n`]);
+  const copies = files.map(([file, text]) => ({ file, pattern: text.startsWith('trays') ? 'trays: (\\d+)' : '(\\d+) shelves' }));
+  const root = project(t, { 's.js': 'N = 8\n', ...Object.fromEntries(files), 'docs.config.json': config({ facts: { n: { source: { file: 's.js', pattern: 'N = (\\d+)' }, copies } } }) });
+  const found = findings(root);
+  assert.deepEqual(found.map((f) => f.file).sort(), lines.map((_, i) => `c${i}.md`).sort());
+  assert.ok(found.every((f) => f.partial));
+  write(root, { 's.js': 'N = 8 000\n' });
+  assert.match(docs(root, 'check').err, /only part of a value at s\.js:1/);
+});
+
+test('with no facts or sets declared, the report says what was not compared', (t) => {
+  const root = project(t, { 'a.md': '# Trays\n\nEight trays.\n' });
+  const { out, code } = docs(root, 'check');
+  assert.equal(code, 0);
+  assert.match(out, /^no deleted paths found; checked 1 document, 0 facts, 0 sets, no docs\.config\.json\n/);
+  assert.match(out, /\nno facts or sets declared: versions, counts and lists were not compared\n/);
+  assert.match(out, /\ncandidates for facts: [^\n]+\n$/);
+  write(root, { 'docs.config.json': config({}) });
+  assert.match(docs(root, 'check').out, /versions, counts and lists were not compared/);
+  write(root, { 's.js': 'N = 8\n', 'docs.config.json': config({ facts: { n: { source: { file: 's.js', pattern: 'N = (\\d+)' } } } }) });
+  const declared = docs(root, 'check').out;
+  assert.match(declared, /^nothing stale;/);
+  assert.doesNotMatch(declared, /not compared|candidates/);
+});
+
 test('two places that claim the same characters are a configuration error', (t) => {
   const source = (name) => ({ file: 's.js', pattern: `${name} = (\\d+)` });
   const copies = [{ file: 'a.md', pattern: 'trays: (\\d+)' }];

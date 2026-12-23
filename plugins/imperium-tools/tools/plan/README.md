@@ -16,7 +16,8 @@
 A plan folder holds `plan.json` (schema version, title, groups, gates, revision log, moves to issues, optional repository aliases and confirmations) and `nodes/<id-slug>.json`, one file per node, so parallel pull requests rarely conflict. Both files are written with sorted keys, two-space indent and LF, so diffs stay small and the same plan always serialises the same way. A node holds:
 
 - `id`, `title`, `group`, `kind` (`pr`, `decision`, `input`, `review`, `task`, `unrefined`), `status` (`pending`, `in progress`, `in review`, `blocked`, `done`, `owner-deferred`), `size` (`minor-set`, `few-medium`, `large`, or unset).
-- `security` (true or false) with a `securityReason`, and a `blockedReason` while blocked.
+- `security` (true or false) with a `securityReason`, and a `blockedReason` while blocked or postponed.
+- Optional `requested`: the day (`YYYY-MM-DD`) the owner asked for the work. Only a plan that uses it needs a tool that knows the field; earlier releases refuse it as unknown.
 - `repos`, `paths`, `depends` (hard dependencies only), `aliases` (retired IDs), `issues` and `prs` (`owner/repo#N`), `notes`.
 - `acceptance`: a checklist of `{ text, done, origin }`, where `origin` is the node ID the item came from, kept through merges and splits. `accept` adds `evidence` (the merged pull requests) to a met item and `unmet` (the reason) to one that is not.
 
@@ -34,9 +35,10 @@ Every command takes `--plan <dir>`. An edit either changes the plan or changes n
 | ------- | ---- |
 | `revision` | Print the SHA-256 fingerprint of the plan and all nodes as 64 lowercase hexadecimal characters. The revision of the graph goes to stderr, or to `graph` with `--json`. |
 | `init --title <t>` | Start a plan in the folder. |
-| `add <ID> --title <t> [--group g --kind k --size s --status s --depends A,B --repo r --path p --accept text --security --reason r --notes n]` | Add a node. `--repo`, `--path` and `--accept` repeat. A new group is created on first use. |
-| `set <ID> <field> <value>... [--pr o/r#N --issue o/r#N --accept text --check n --uncheck n --note text]` | Set `title`, `group`, `kind`, `status`, `size`, `security`, `security-reason`, `blocked-reason`, `notes`, `repos` or `paths`; link a PR or issue; add, tick or untick acceptance items (numbered from 1); append a note. `--check`, `--uncheck` and `notes` need [`--if-node`](#many-agents-on-one-plan). `in-progress` and `in progress` both work. A node with unticked checks becomes `done` only with `--force --note <why>`; the normal way is `accept`. |
-| `sync [--repo r] [--overlaps] [--max-seconds <n>]` | Compare the plan with GitHub and print what would change. See [following work on GitHub](#following-work-on-github). |
+| `add <ID> --title <t> [--group g --kind k --size s --status s --depends A,B --repo r --path p --accept text --security --reason r --notes n --requested YYYY-MM-DD]` | Add a node. `--repo`, `--path` and `--accept` repeat. A new group is created on first use. |
+| `set <ID> <field> <value>... [--pr o/r#N --issue o/r#N --accept text --check n --uncheck n --note text]` | Set `title`, `group`, `kind`, `status`, `size`, `security`, `security-reason`, `blocked-reason`, `notes`, `repos`, `paths` or `requested` (a date or `none`); link a PR or issue; add, tick or untick acceptance items (numbered from 1); append a note. `--check`, `--uncheck` and `notes` need [`--if-node`](#many-agents-on-one-plan). `in-progress` and `in progress` both work. A node with unticked checks becomes `done` only with `--force --note <why>`; the normal way is `accept`. |
+| `status` | Show [where the plan stands](#status). Writes nothing and asks GitHub nothing. |
+| `sync [--repo r] [--overlaps] [--releases] [--max-seconds <n>]` | Compare the plan with GitHub and print what would change. See [following work on GitHub](#following-work-on-github). |
 | `sync --apply [--if-revision <revision>]` | The same, then write the printed `RECORD` and `MOVE` lines. |
 | `sync --accept-history <owner/repo> <branch>` | Accept a gap in a branch's history after you have looked for reverts. |
 | `complete <ID> --prs <owner/repo#N,...>` | Confirm that these are all pull requests of the node. |
@@ -119,6 +121,21 @@ An optional file beside `plan.json`. Without it no branch is listed, so only `do
 - `bases`: the branches of each repository whose merges count, best first. `*` stands for any text without `/`.
 - `consumes`: `release` means that work in the first repository waits until a published release of the second contains the commit. The default is `merged`.
 - `areas`, `hot`, `caps` and `priority` are checked but not used yet, except that `hot` files (`{ "repo", "path", "closeOut" }`) are left out when `sync` compares changed files.
+
+## Status
+
+`status` prints one row for each group, with the number of its nodes in each state, then what waits on you and the postponed requests. It reads the plan and what the last `sync` saw; how old that is goes to stderr.
+
+| State | A node is in it when |
+| ----- | -------------------- |
+| `waiting` | it is an unfinished `decision` or `input`, or `owner-deferred` without `requested` |
+| `postponed` | it has `requested` and is `owner-deferred`; listed with date and reason (`set <ID> status owner-deferred blocked-reason "<why>"`) |
+| `released` | its confirmed merge commits are each in a published release |
+| `merged` | its pull requests are merged (and confirmed, unless it is `done`), but it is not `released` |
+| `done` | it is finished and nothing is known to be merged for it |
+| `left` | anything else |
+
+The `version` column names the releases only when every node of the group that has code is released; otherwise it says `not released` or `unknown`, and `-` when there is nothing to release. `sync --releases` reads the published releases; a repository that `policy.json` consumes by `release` is read without it. A Git tag without a published release does not count, and only the 50 newest releases are looked at.
 
 ## Repository names
 

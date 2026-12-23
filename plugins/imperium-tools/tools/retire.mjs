@@ -22,7 +22,7 @@ const OPTIONS = {
 /** Run a command; { ok, out } with stdout, or the error text. Never throws. */
 export function runCommand(cmd, args, opts = {}) {
   try {
-    const out = execFileSync(programPath(cmd, [opts.cwd]), args, { cwd: opts.cwd, env: withoutGitLocation(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+    const out = execFileSync(programPath(cmd), args, { cwd: opts.cwd, env: withoutGitLocation(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
     return { ok: true, out: out.trim() };
   } catch (e) {
     return { ok: false, out: String(e.stderr || e.stdout || e.message).trim() };

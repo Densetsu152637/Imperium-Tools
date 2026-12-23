@@ -56,7 +56,7 @@ export function known(ctx, state) {
 }
 
 /** What one repository's refresh has to cover, worked out from the plan. Only numbers leave this function for a request. */
-function needOf({ plan, nodes }, policy, key, name) {
+function needOf({ plan, nodes }, policy, key, name, releases) {
   const all = [...nodes.values()];
   const here = (n) => n.prs.map((r) => parseRef(plan, r)).filter((r) => r.repo === key).map((r) => r.number);
   const isOpen = (n) => n.status !== 'done';
@@ -67,7 +67,7 @@ function needOf({ plan, nodes }, policy, key, name) {
     isBase: (branch) => isListed(policy, key, branch),
     confirmable: (pull) => placed.has(pull.number),
     oldest: (pulls) => [...watched].map((n) => pulls[n]?.mergedAt).filter(Boolean).sort()[0] ?? null,
-    released: [...policy.consumes.values()].some((m) => m.get(key) === 'release'),
+    released: releases || [...policy.consumes.values()].some((m) => m.get(key) === 'release'),
   };
 }
 
@@ -103,7 +103,7 @@ function readRepo(ctx, client, key, before, need) {
 }
 
 /** Refresh each repository; one that fails keeps its old facts. Returns [{ key, name, ok, kind, error, fetchedAt }]. */
-function refreshAll(ctx, state, { policy, facts, repos }, only, seconds) {
+function refreshAll(ctx, state, { policy, facts, repos }, only, seconds, releases) {
   const wanted = [...repos.found].filter(([key]) => !only || only.includes(key));
   if (wanted.length === 0) return [];
   const progress = progressOf(ctx, wanted.length);
@@ -115,7 +115,7 @@ function refreshAll(ctx, state, { policy, facts, repos }, only, seconds) {
     if (stopped) return { ...entry, ok: false, kind: stopped.kind, error: stopped.error };
     const asked = client.value.requests();
     progress.begin(name, i);
-    const need = needOf(state, policy, key, name);
+    const need = needOf(state, policy, key, name, releases);
     const read = readRepo(ctx, client.value, key, before, need);
     const requests = client.value.requests() - asked;
     progress.end(read.ok ? `${Object.keys(read.value.pulls).length} pull requests known, ${need.recorded.length} recorded in the plan, ${requests} requests` : read.error);
@@ -297,7 +297,7 @@ export function syncCommand(ctx, pos, f) {
   if (stranger) return err(`the plan uses no repository ${stranger}`);
   const seconds = f['max-seconds'] ? Number(last(f, 'max-seconds')) : RUN_SECONDS;
   if (!(seconds > 0)) return usageErr('--max-seconds needs a number above 0');
-  const repos = refreshAll(ctx, state, before.value, only, seconds);
+  const repos = refreshAll(ctx, state, before.value, only, seconds, f.releases);
   const now = known(ctx, state);
   if (!now.ok) return now;
   const fresh = new Set(repos.filter((r) => r.ok).map((r) => r.key));

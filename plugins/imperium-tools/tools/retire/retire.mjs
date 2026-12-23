@@ -4,7 +4,7 @@
 // and it never forces a removal. git runs from the primary checkout, never from inside the worktree.
 import fs from 'node:fs';
 import path from 'node:path';
-import { classifyStatus, isInside, listWorktrees, mergedPrHead, proveSafe, samePath, shownMerged } from './inspect.mjs';
+import { classifyStatus, isInside, listWorktrees, fetchedRefs, mergedPrHead, proveSafe, samePath, shownMerged } from './inspect.mjs';
 
 const BUSY_RE = /permission denied|device or resource busy|being used by another process|resource temporarily unavailable/i;
 
@@ -56,22 +56,24 @@ function excluded(wt, opts) {
 
 /**
  * Delete the branch after its worktree is gone: -d, then -D only when its commits are shown to be elsewhere: a head
- * the merge train saw merged, a fetched remote-tracking ref, or a merged PR gh reports. A head the caller only claims
+ * the merge train saw merged, a tracking ref of the fetched remote, or a merged PR gh reports. A head the caller only claims
  * was merged (--merged-head) is not enough, nor is a branch that moved since the worktree was listed.
  */
 function deleteBranch(run, wt, opts, proof) {
   if (!wt.branch) return { deleted: false, note: 'detached HEAD' };
   const cwd = opts.repo;
-  if (run('git', ['branch', '-d', wt.branch], { cwd }).ok) return { deleted: true, note: '-d' };
+  // -d takes the branch's upstream as proof, so an upstream on a remote not fetched here must not decide, unless the
+  // head is in the integration ref anyway.
+  const upstream = run('git', ['rev-parse', '--symbolic-full-name', `${wt.branch}@{upstream}`], { cwd });
+  const unfetched = upstream.ok && upstream.out.startsWith('refs/remotes/') &&
+    !(opts.remoteFresh && upstream.out.startsWith(`refs/remotes/${opts.remote ?? 'origin'}/`));
+  const trusted = !unfetched || proof.startsWith('head is in ');
+  if (trusted && run('git', ['branch', '-d', wt.branch], { cwd }).ok) return { deleted: true, note: '-d' };
   const kept = { deleted: false, note: 'kept: git branch -d refused' };
   if (!/merged PR|pushed/.test(proof)) return kept;
   const tip = run('git', ['rev-parse', `refs/heads/${wt.branch}`], { cwd });
   if (!tip.ok || tip.out.trim() !== wt.head) return { deleted: false, note: 'kept: the branch moved' };
-  const onRemote = () => {
-    const r = opts.remoteFresh ? run('git', ['branch', '-r', '--contains', wt.head], { cwd }) : null;
-    return Boolean(r?.ok && r.out.trim());
-  };
-  if (!opts.confirmedHeads?.has(wt.head) && !onRemote() && !mergedPrHead(run, wt, opts)) {
+  if (!opts.confirmedHeads?.has(wt.head) && !fetchedRefs(run, wt.head, opts).length && !mergedPrHead(run, wt, opts)) {
     return { deleted: false, note: 'kept: its commits are not shown to be on a remote or merged' };
   }
   if (run('git', ['branch', '-D', wt.branch], { cwd }).ok) return { deleted: true, note: `-D (${proof}; head ${wt.head})` };

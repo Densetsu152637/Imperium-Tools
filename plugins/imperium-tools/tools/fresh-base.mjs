@@ -24,7 +24,7 @@ const OPTIONS = {
 export function runGit(cmd, args) {
   try {
     const env = { ...withoutGitLocation(), GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
-    const out = execFileSync(programPath(cmd, args[0] === '-C' ? [args[1]] : []), args, { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+    const out = execFileSync(programPath(cmd), args, { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
     return { ok: true, status: 0, out: out.trim() };
   } catch (e) {
     return { ok: false, status: typeof e.status === 'number' ? e.status : null, out: String(e.stderr || e.stdout || e.message).trim() };

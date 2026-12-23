@@ -19,7 +19,7 @@ const gitEnv = () => ({ ...withoutGitLocation(), GIT_OPTIONAL_LOCKS: '0', LC_ALL
 
 function git(repo, args) {
   try {
-    return ok(execFileSync(programPath('git', [repo]), ['-c', 'core.quotepath=off', ...args], { cwd: repo, env: gitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 }).trim());
+    return ok(execFileSync(programPath('git'), ['-c', 'core.quotepath=off', ...args], { cwd: repo, env: gitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 }).trim());
   } catch (e) {
     return err(String(e.stderr || e.message).trim().split('\n')[0]);
   }

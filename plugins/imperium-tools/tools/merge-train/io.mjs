@@ -9,7 +9,7 @@ export const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Run a command and return its trimmed stdout; throws on failure. */
 export function realSh(cmd, args, opts = {}) {
-  return execFileSync(programPath(cmd, [opts.cwd]), args, {
+  return execFileSync(programPath(cmd), args, {
     cwd: opts.cwd, env: withoutGitLocation(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024,
   }).trim();
 }

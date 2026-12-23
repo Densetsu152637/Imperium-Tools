@@ -226,4 +226,29 @@ describe('retire', () => {
     assert.deepEqual(classifyStatus('!! target/\n!! web/node_modules/\n!! pkg/__pycache__/\n'), { build: ['__pycache__', 'node_modules', 'target'], other: [] });
     assert.deepEqual(classifyStatus('!! .env\n?? a.txt\n M b.txt').other, ['!! .env', '?? a.txt', 'M b.txt']);
   });
+
+  test('a stale ref of a remote that was not fetched proves nothing, and its branch stays', () => {
+    const second = path.join(root, 'second.git');
+    fs.mkdirSync(second);
+    git(second, 'init', '-q', '--bare');
+    git(repo, 'remote', 'add', 'second', second);
+    // Pushed to the second remote and then removed there, so this repository still holds the old ref.
+    const stale = (name, ...push) => {
+      const w = worktree(name);
+      git(w.wt, 'push', '-q', ...push, 'second', name);
+      git(second, 'update-ref', '-d', `refs/heads/${name}`);
+      return w;
+    };
+    const unproved = stale('feat-stale');
+    const kept = byName(cli(['--path', unproved.wt]).json, 'feat-stale');
+    assert.equal(kept.status, 'retained');
+    assert.equal(kept.reason, 'head is not merged or pushed');
+    for (const [name, push] of [['feat-oldclaim', []], ['feat-oldupstream', ['-u']]]) {
+      const w = stale(name, ...push);
+      const rec = byName(cli(['--path', w.wt, '--merged-head', w.head]).json, name);
+      assert.equal(rec.status, 'retired', name);
+      assert.equal(rec.branchDeleted, false, name);
+      assert.equal(git(repo, 'rev-parse', `refs/heads/${name}`), w.head);
+    }
+  });
 });

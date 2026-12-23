@@ -38,14 +38,14 @@ export function isMain(metaUrl) {
 }
 
 /**
- * The absolute path of a program such as git or gh, never one in the current folder or in `folders` (the repository
- * worked on). Throws when there is none, so call it inside the runner's own error handling.
+ * The absolute path of a program such as git or gh, from the absolute entries of PATH only, so none is taken from the
+ * current folder by name. Throws when there is none, so call it inside the runner's own error handling.
  */
-export function programPath(name, folders = []) {
-  // A caller that already names the file is not looked up: only a bare name can be taken from the current folder.
+export function programPath(name) {
+  // A caller that already names the file is not looked up.
   if (path.isAbsolute(name)) return name;
-  const file = process.platform === 'win32' ? `${name}.exe` : name;
-  const found = findProgram((folder, join) => [join(folder, file)], { env: process.env, untrusted: [process.cwd(), ...folders.filter(Boolean)] });
-  if (!found) throw new Error(`${name} was not found on PATH outside the current folder and the repository`);
+  const found = findProgram(name, { env: process.env });
+  // The code of a failed start, which the callers already explain.
+  if (!found) throw Object.assign(new Error(`${name} was not found on PATH`), { code: 'ENOENT' });
   return found;
 }
