@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { classifyStatus, isInside, listWorktrees, fetchedRefs, mergedPrHead, proveSafe, samePath, shownMerged } from './inspect.mjs';
+import { realPath } from '../lib/real-path.mjs';
 
 const BUSY_RE = /permission denied|device or resource busy|being used by another process|resource temporarily unavailable/i;
 
@@ -36,11 +37,6 @@ function linksUnder(root, inside = '') {
     if (e.isSymbolicLink()) return [rel];
     return e.isDirectory() ? linksUnder(root, rel) : [];
   });
-}
-
-/** The path with every junction and symbolic link in it resolved, so two spellings of one folder compare equal. */
-function realPath(p) {
-  try { return fs.realpathSync.native(p); } catch { return path.resolve(p); }
 }
 
 /** Why a worktree may not be retired before looking at its files, or null. */

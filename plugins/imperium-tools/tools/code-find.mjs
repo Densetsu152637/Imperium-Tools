@@ -67,7 +67,7 @@ const count = (value, fallback, label) => {
 const within = (root, value, label) => {
   let real;
   try {
-    real = realpathSync(resolve(root, value));
+    real = realpathSync.native(resolve(root, value));
   } catch {
     throw new UsageError(`${label}: no such file or folder under the root.`);
   }
@@ -108,7 +108,7 @@ const answer = (argv, { env, cwd, exec }) => {
 
   let root;
   try {
-    root = realpathSync(resolve(cwd, options.root ?? '.'));
+    root = realpathSync.native(resolve(cwd, options.root ?? '.'));
   } catch {
     throw new UsageError('--root: no such folder.');
   }

@@ -2,6 +2,7 @@
 // proof that its head is safe elsewhere. Every git call goes through `run(cmd, args, { cwd })`, which returns
 // { ok, out } (the merge train's tryRun shape), so tests and the merge train can supply their own.
 import path from 'node:path';
+import { entryPath, realPath } from '../lib/real-path.mjs';
 
 /** Ignored directory names that are disposable build or test output; any other ignored file blocks retirement. */
 export const BUILD_DIRS = new Set([
@@ -11,7 +12,7 @@ export const BUILD_DIRS = new Set([
 
 /** A path in the form git prints (forward slashes, no trailing slash), compared case-insensitively on Windows. */
 export function samePath(a, b) {
-  const norm = (p) => path.resolve(String(p)).replace(/\\/g, '/').replace(/\/+$/, '');
+  const norm = (p) => entryPath(String(p)).replace(/\\/g, '/').replace(/\/+$/, '');
   return process.platform === 'win32' ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
 }
 

@@ -2,6 +2,7 @@
 // outside one it is every file but those under .git and node_modules. Links are never followed.
 import fs from 'node:fs';
 import path from 'node:path';
+import { realPath } from '../lib/real-path.mjs';
 import { gitWith } from './git.mjs';
 
 export const DOC_EXTENSIONS = Object.freeze(['.md', '.markdown', '.mdx', '.rst', '.txt']);
@@ -59,7 +60,9 @@ export const insideRoot = (root, from, written) => {
     return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? null : toPosix(rel);
   };
   const lexical = relative(full, root);
-  if (lexical === null || !fs.existsSync(full)) return lexical;
+  if (!fs.existsSync(full)) return lexical;
+  // Outside as written can still be the same folder under a short name or through a link: then the real paths say where.
+  if (lexical === null) return relative(realPath(full), realPath(root));
   return relative(fs.realpathSync.native(full), fs.realpathSync.native(root)) === null ? null : lexical;
 };
 
