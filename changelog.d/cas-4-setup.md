@@ -1,4 +1,4 @@
 ---
 section: Added
 ---
-- Computer algebra: a worker ends with its front on macOS, the Linux filter allows less, a time limit for standard input, and exit 4 when no worker can start. Not usable yet.
+- Computer algebra: a Node command with setup from a lock file, normalising of copied text and a request-file form. Workers end with their front on macOS and the Linux filter allows less. Not released yet.

@@ -7,6 +7,7 @@ protection table needs an entry for each system it names. Exit status 0 only if 
 """
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -38,8 +39,25 @@ def missing(entries: list[dict], readme: str) -> list[str]:
     return [f"not in both the table and protections.json: {row}" for row in have ^ claimed(readme)]
 
 
+def node_outcome(copy: Path, test: str) -> str:
+    """`outcome` for a test of `node --test`, named `file::name`."""
+    file, name = test.split("::")
+    command = [shutil.which("node"), "--test", "--test-reporter=tap"]
+    command += [f"--test-name-pattern=^{re.escape(name)}$", str(copy / "tests" / "cas" / file)]
+    done = subprocess.run(command, cwd=copy, capture_output=True, check=False, timeout=300)  # noqa: S603
+    text = done.stdout.decode("utf-8", "replace")
+    counts = dict(re.findall(r"^# (pass|fail) (\d+)$", text, re.MULTILINE))
+    if counts == {"pass": "1", "fail": "0"} and done.returncode == 0:
+        return "passed"
+    if counts == {"pass": "0", "fail": "1"} and "ERR_ASSERTION" in text:
+        return "asserted"
+    return f"status {done.returncode}, {counts}"
+
+
 def outcome(copy: Path, test: str) -> str:
     """`passed`, `asserted`, or what else happened."""
+    if ".test.mjs::" in test:
+        return node_outcome(copy, test)
     report = copy / "report.xml"
     report.unlink(missing_ok=True)
     command = [sys.executable, "-B", "-m", "pytest", f"{copy / 'tests' / 'cas'}/{test}", "-q"]
