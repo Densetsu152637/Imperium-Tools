@@ -59,7 +59,15 @@ function samePath(given, platform) {
   // Git Bash writes `C:\x` as `/c/x`.
   const local = platform === 'win32' ? given.replace(/^\/([A-Za-z])\//, '$1:/') : given;
   if (!isAbsolute(local)) return false;
-  const plain = (path) => (platform === 'win32' ? resolve(path).toLowerCase() : resolve(path));
+  // Links are followed: macOS reaches its temporary folder by one.
+  const real = (path) => {
+    try {
+      return realpathSync(path);
+    } catch {
+      return resolve(path);
+    }
+  };
+  const plain = (path) => (platform === 'win32' ? real(path).toLowerCase() : real(path));
   return plain(local) === plain(OWN);
 }
 
