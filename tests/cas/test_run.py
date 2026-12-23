@@ -19,11 +19,11 @@ from imperium_cas.parse import ParseError, dump, parse
 from imperium_cas.pool import Limits, Pool
 from imperium_cas.schemas import FUNCTION_SCHEMAS
 from imperium_cas.tools import TOOLS
-from support import WORKER_TIMEOUT, isolated_spawner, make_spawner
+from support import CONFINEMENT, WORKER_TIMEOUT, isolated_spawner, make_spawner
 
 HERE = Path(__file__).resolve().parent
 EXPECTED = json.loads((HERE / "expected_calls.json").read_text(encoding="ascii"))
-SHOWN = ("text", "latex", "kind", "note")
+SHOWN = ("text", "latex", "kind", "domain", "note")
 SPELLED_SIGNS = [
     ("Eq", "="),
     ("Ne", "!="),
@@ -51,7 +51,7 @@ def pools(limits: Limits | None = None):
 
 
 def call(data: bytes, *flags: str, make_pool=None, **batch):
-    return cli.execute(["run", *flags], lambda: data, "no-landlock", make_pool or pools(), **batch)
+    return cli.execute(["run", *flags], lambda: data, CONFINEMENT, make_pool or pools(), **batch)
 
 
 def no_worker(calculation: dict):
@@ -64,12 +64,12 @@ def results(out: str) -> dict:
 
 def test_the_functions_are_the_eleven():
     assert list(FUNCTION_SCHEMAS) == list(TOOLS)
-    status, out, _ = cli.execute(["functions", "--json"], no_worker, "no-landlock")
+    status, out, _ = cli.execute(["functions", "--json"], no_worker, CONFINEMENT)
     assert status == 0
     listed = json.loads(out)["functions"]
     assert [entry["name"] for entry in listed] == list(TOOLS)
     assert all(entry["input_schema"]["type"] == "object" for entry in listed)
-    status, out, _ = cli.execute(["functions"], no_worker, "no-landlock")
+    status, out, _ = cli.execute(["functions"], no_worker, CONFINEMENT)
     assert status == 0 and len(out.splitlines()) == 11
 
 
@@ -78,7 +78,7 @@ def test_the_functions_are_the_eleven():
     [[], ["serve"], ["run", "--latex", "--latex"], ["run", "--file"], ["functions", "--latex"]],
 )
 def test_a_bad_command_line_exits_2(argv):
-    status, out, err = cli.execute(argv, no_worker, "no-landlock", no_worker)
+    status, out, err = cli.execute(argv, no_worker, CONFINEMENT, no_worker)
     assert (status, out) == (2, "") and err.startswith("usage:")
 
 
@@ -343,7 +343,7 @@ def test_the_output_is_never_over_24_kib_and_nothing_shown_is_shortened(as_json)
     out, failed = output.render(
         calls,
         [reply(text) for text in texts],
-        {"landlock": "no-landlock"},
+        {"landlock": "landlock"},
         as_json=as_json,
         latex=True,
     )

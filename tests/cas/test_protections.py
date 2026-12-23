@@ -15,7 +15,7 @@ from imperium_cas.framing import REPLY_CAP, REQUEST_CAP, encode_frame, read_fram
 from imperium_cas.parse import parse
 from imperium_cas.pool import Limits, Pool
 from imperium_cas.runner import single_use_pools
-from support import WORKER_TIMEOUT, isolated_spawner, make_spawner, spawn_worker
+from support import CONFINEMENT, WORKER_TIMEOUT, isolated_spawner, make_spawner, spawn_worker
 
 
 def raised(function, *args, **kwargs) -> str:
@@ -32,7 +32,7 @@ def one_result(function: str, **args) -> dict:
     calculations = [{"id": "a", "function": function, "args": args}]
     data = json.dumps({"schema": "cas-request/1", "calculations": calculations}).encode()
     make_pool = single_use_pools(isolated_spawner(), Limits(wall_seconds=60))
-    _, out, _ = execute(["run", "--json"], lambda: data, "no-landlock", make_pool)
+    _, out, _ = execute(["run", "--json"], lambda: data, CONFINEMENT, make_pool)
     return json.loads(out)["results"][0]
 
 

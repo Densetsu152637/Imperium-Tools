@@ -65,7 +65,12 @@ FORBIDDEN_ATTRIBUTES = frozenset(
 
 # The only exceptions, per module.
 EXCEPTIONS = {
-    "pool.py": {"subprocess", "os"},
+    "pool.py": {"subprocess", "os", "open"},  # `open`: writing the probe file
+    "lockdown.py": {
+        "ctypes",
+        "os",
+        "open",
+    },  # the lock; `os.open` is what the probe must be refused
     "limits_macos.py": {"ctypes"},
     "limits_windows.py": {"ctypes"},
     "landlock.py": {"ctypes", "os", "open"},  # `os.open` of the interpreter and the roots
@@ -79,13 +84,24 @@ EXCEPTIONS = {
 # Attributes starting with `_` that a module may use (R2), each a documented need.
 R2_EXCEPTIONS = {
     "worker.py": {"_exit"},  # the audit hook and every exit: no interpreter shutdown runs
+    "pool.py": {"__name__"},  # an error is reported by its type's name, never its text
 }
 
 BASE_IMPORTS = {"re", "math", "dataclasses", "typing"}
 DEFAULT_IMPORTS = BASE_IMPORTS | {"types"}  # plus any `imperium_cas` module
 # Imports beyond the default, per module (the exceptions of R1, and what each stage needs).
 EXTRA_IMPORTS = {
-    "pool.py": {"subprocess", "os", "signal", "sys", "threading", "time"},
+    "pool.py": {
+        "subprocess",
+        "os",
+        "signal",
+        "sys",
+        "tempfile",
+        "threading",
+        "time",
+        "concurrent.futures",
+    },
+    "lockdown.py": {"ctypes", "ctypes.wintypes", "os", "resource", "sys"},
     "limits_macos.py": {"ctypes", "sys"},
     "limits_windows.py": {"ctypes", "ctypes.wintypes", "sys"},
     "limits_posix.py": {"resource", "signal", "sys"},

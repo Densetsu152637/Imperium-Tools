@@ -18,6 +18,8 @@ request and maps how it ended:
 - `REFUSED`: `refused`; anything else (`FRAME`, `CRASHED`, a signal): `crashed`;
 - a ready frame that does not match (no audit hook, another PID, or on Linux no address-space
   limit): the worker is killed and the call is `crashed`;
+- a ready frame without a lock the spawner requires (`REQUIRED`): the worker is killed before
+  the request is sent and the call is `unprotected`; `SIGSYS` (the Linux filter) is `refused`;
 - a usage poll that cannot read a live worker (macOS `proc_pid_rusage`): the worker is killed and
   the call is `refused`, because its memory would otherwise go unchecked.
 
@@ -37,8 +39,10 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -60,10 +64,11 @@ from .framing import (
 if sys.platform == "darwin":
     from .limits_macos import usage as macos_usage
 if sys.platform == "win32":
-    from .limits_windows import CREATE_SUSPENDED, WorkerJob
+    from .limits_windows import CREATE_SUSPENDED, DETACHED_PROCESS, WorkerJob
 
 WINDOWS_JOBS = "IMPERIUM_CAS_WINDOWS_JOBS"  # set to 1: the front's own Job Objects (see above)
 
+SIGSYS = 31  # Linux
 POLL_SECONDS = 0.05  # the macOS footprint and CPU poll
 CPU_GRACE = 1.0  # the poll kills this long past the CPU limit, as Linux's hard limit does
 EXIT_GRACE = 0.2  # how long a worker whose usage read failed may take to show it has exited
@@ -113,6 +118,26 @@ class WorkerProcess(Protocol):
     def wait(self, timeout: float | None = None) -> int: ...
 
 
+# What a worker must report on each system before it is sent a request (`lockdown.py`).
+SYSTEM = "linux" if sys.platform.startswith("linux") else sys.platform
+REQUIRED = {
+    "linux": frozenset({"parent_death", "landlock", "seccomp", "rlimits", "probe"}),
+    "darwin": frozenset({"seatbelt", "rlimits", "probe"}),
+    "win32": frozenset({"low_integrity", "probe"}),
+}
+# Linux kills a worker when the thread that started it ends (`PR_SET_PDEATHSIG`), so one thread
+# that lives as long as the front starts them all.
+STARTER = ThreadPoolExecutor(1, thread_name_prefix="cas-starter")
+
+
+def required_of(spawner) -> frozenset:
+    """What `spawner`'s workers must report; everything, if it does not say."""
+    try:
+        return spawner.required
+    except AttributeError:
+        return REQUIRED.get(SYSTEM, frozenset({"unknown system"}))
+
+
 class Spawner(Protocol):
     """Starts workers. `arm` runs when a worker reports ready, `exceeded` names the limit that
     ended it (if the spawner applied it), and `release` runs once its status is known."""
@@ -140,16 +165,42 @@ class PosixSpawner:
     the worker would run with no CPU or memory limit (only the wall clock).
     """
 
-    def __init__(self, command=None, env=None, stderr=None, unlimited_on_windows=False):
+    def __init__(
+        self, command=None, env=None, stderr=None, unlimited_on_windows=False, required=None
+    ):
         if sys.platform == "win32" and not unlimited_on_windows:
             raise RuntimeError("Windows workers need the broker for their limits")
         self.command = list(command or [sys.executable, "-I", "-B", "-m", "imperium_cas.worker"])
         self.env = {} if env is None else dict(env)
         self.stderr = subprocess.DEVNULL if stderr is None else stderr
+        self.required = required_of(self) if required is None else frozenset(required)
+        self.lock = threading.Lock()
+        self.folder = None  # the probe file's folder, removed when the spawner goes
+
+    def probe(self) -> list[str]:
+        """`--probe` and a file the worker's lock must keep it from changing. Without one (the
+        front may not write) the workers report no proof."""
+        with self.lock:
+            if self.folder is None:
+                try:
+                    self.folder = tempfile.TemporaryDirectory(
+                        prefix="imperium-cas-probe-", ignore_cleanup_errors=True
+                    )
+                    with open(os.path.join(self.folder.name, "probe"), "wb") as file:
+                        file.write(b"imperium-cas lock probe\n")
+                except OSError:
+                    return []
+            return ["--probe", os.path.join(self.folder.name, "probe")]
 
     def spawn(self, limits: Limits, creationflags: int = 0) -> WorkerProcess:
+        command = [*self.command, *limits.argv(), *self.probe()]
+        if SYSTEM == "linux":
+            return STARTER.submit(self.start, command, creationflags).result()
+        return self.start(command, creationflags)
+
+    def start(self, command: list[str], creationflags: int) -> WorkerProcess:
         return subprocess.Popen(  # noqa: S603 - a fixed interpreter, module and limits
-            [*self.command, *limits.argv()],
+            command,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=self.stderr,
@@ -180,13 +231,14 @@ class WindowsSpawner:
 
     def __init__(self, command=None, env=None, stderr=None):
         self.posix = PosixSpawner(command, env, stderr, unlimited_on_windows=True)
+        self.required = self.posix.required
         self.command = self.posix.command
         self.jobs: dict = {}
         self.lock = threading.Lock()
 
     def spawn(self, limits: Limits) -> WorkerProcess:
         # Started suspended, put in its job, then resumed: it runs no instruction outside it.
-        proc = self.posix.spawn(limits, creationflags=CREATE_SUSPENDED)
+        proc = self.posix.spawn(limits, creationflags=CREATE_SUSPENDED | DETACHED_PROCESS)
         job = None
         try:
             job = WorkerJob(proc.pid, limits.cpu_seconds, limits.memory_mib)
@@ -242,6 +294,8 @@ class BrokerSpawner:
     `limits` is not sent (nothing in a request can name one) and the front's usage poll is not
     needed. `arm` sets the baseline when the call is handed to the worker."""
 
+    required = frozenset()  # the launcher confines its workers (`--outer broker`)
+
     def __init__(self, client=None):
         self.client = client
         self.lock = threading.Lock()
@@ -296,6 +350,7 @@ class Run:
         self.memory_limit: int | None = None  # bytes of footprint, set when the call starts
         self.cpu_limit: float | None = None  # CPU seconds, set when the call starts
         self.peak: int | None = None  # the footprint seen when the poll killed the worker
+        self.missing: list[str] = []  # protections the ready frame did not report
         self.reason: str | None = None
         self.finished = threading.Event()
         self.lock = threading.Lock()
@@ -327,6 +382,7 @@ class Pool:
         self.serving = 0
         self.cond = threading.Condition()
         self.closed = False
+        self.last_ready: dict | None = None  # for `status`
 
     def call(
         self, request: dict, call_id=None, received: float | None = None, ends: float | None = None
@@ -412,8 +468,11 @@ class Pool:
             return error("parse", "the request is over 1 MiB")
         try:
             proc = self.take()
-        except (OSError, NotImplementedError) as exc:
-            return error("crashed", f"no worker could be started ({exc})")
+        except (OSError, NotImplementedError, ValueError) as exc:
+            # The error's type only: its text can name the interpreter's path and the user.
+            return error(
+                "crashed", f"no worker could be started ({type(exc).__name__})", unstarted=True
+            )
         run = Run(proc, call_id, deadline)
         watcher = None
         try:
@@ -448,6 +507,11 @@ class Pool:
             ready = read_frame(proc.stdout, REPLY_CAP)  # warm, limited and hooked
             if not ready_matches(ready, proc.pid):
                 run.stop("ready")
+                return None
+            self.last_ready = ready
+            run.missing = missing_protections(ready, required_of(self.spawner))
+            if run.missing:
+                run.stop("unprotected")  # before the request is sent
                 return None
             self.spawner.arm(proc)
             if self.usage is not None:
@@ -512,6 +576,11 @@ class Pool:
         cpu = error("limit", f"CPU time ({self.limits.cpu_seconds} s)", limit="cpu")
         if run.reason == "cancelled":
             return error("cancelled", "the call was cancelled")
+        if run.reason == "unprotected":
+            names = ", ".join(run.missing)
+            return error("unprotected", f"the worker lacks: {names}", missing=run.missing)
+        if status == -SIGSYS:  # the seccomp filter
+            return error("refused", "the call did something the CAS does not allow")
         if run.reason == "wall clock":
             return self.wall_clock()
         if run.reason == "memory":
@@ -545,6 +614,13 @@ class Pool:
                 shown = f" (audit event {event} from {where})"
             return error("refused", f"the call did something the CAS does not allow{shown}")
         return error("crashed", f"the worker exited with status {status}", status=status)
+
+
+def missing_protections(ready: dict, required: frozenset) -> list[str]:
+    """The required protections the ready frame does not report as set."""
+    locks = ready.get("locks")
+    locks = locks if isinstance(locks, dict) else {}
+    return sorted(name for name in required if locks.get(name) is not True)
 
 
 def ready_matches(ready: dict, pid: int) -> bool:

@@ -19,7 +19,7 @@ from imperium_cas.cli import execute
 from imperium_cas.pool import Limits, Pool
 from imperium_cas.request import MAX_CALCULATIONS, SCHEMA
 from imperium_cas.tools import TOOLS
-from support import MEASUREMENTS, make_spawner, tool_requests
+from support import CONFINEMENT, MEASUREMENTS, make_spawner, tool_requests
 from test_hostile import ENTRIES
 
 CHUNKS = 8  # each chunk well inside the per-test watchdog
@@ -81,7 +81,7 @@ def test_the_hostile_corpus_through_the_functions(chunk):
         status, out, err = execute(
             ["run", "--json"],
             lambda data=data: data,
-            "no-landlock",
+            CONFINEMENT,
             lambda calculation: Kept(calculation["id"]),
             call_seconds=270,
             workers=PARALLEL,

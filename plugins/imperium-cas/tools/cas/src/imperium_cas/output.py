@@ -11,7 +11,6 @@ import re
 SCHEMA = "cas-result/1"
 TOTAL_CAP = 24 * 1024
 FIELDS = ("text", "kind", "latex", "domain", "note")
-NO_LANDLOCK_NOTE = "note: Landlock unavailable: the front's execute rule is not applied"
 CONTROLS = "[\x00-\x1f\x7f-\x9f\u2028\u2029]+"
 
 
@@ -106,14 +105,13 @@ def render(
     def write(entry: dict) -> str:
         return dump(entry) if as_json else line(entry, functions[entry["id"]], latex)
 
-    note = NO_LANDLOCK_NOTE + "\n" if protections.get("landlock") == "no-landlock" else ""
     head = {
         "schema": SCHEMA,
         "counts": {"total": total, "answered": total, "failed": total},
         "protections": protections,
         "results": [],
     }
-    frame = size(dump(head)) if as_json else size(note) + 64
+    frame = size(dump(head)) if as_json else 64
     kept = fitted(entries, write, TOTAL_CAP - frame - 1)
     failed = sum(not entry["ok"] for entry, _ in kept)
     if as_json:
@@ -121,4 +119,4 @@ def render(
         opening = dump(head)[: -len("]}")]
         return opening + ",".join(text for _, text in kept) + "]}\n", failed
     lines = "".join(text + "\n" for _, text in kept)
-    return f"{lines}{note}complete: {total} of {total}, {failed} failed\n", failed
+    return f"{lines}complete: {total} of {total}, {failed} failed\n", failed

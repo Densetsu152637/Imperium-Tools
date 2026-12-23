@@ -12,7 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE)]
 
-from support import SRC, isolated_spawner  # noqa: E402
+from support import SRC, isolated_command  # noqa: E402
 
 sys.path.insert(0, str(SRC))
 
@@ -23,12 +23,22 @@ def broken(*args, **kwargs):
     raise RuntimeError("a front failure made by a test")
 
 
+REAL = runner.standalone_spawner
+
+
+def production(outer=None):
+    """The real spawner, with only its command changed so the package is found."""
+    spawner = REAL(outer)
+    spawner.command[:] = isolated_command("imperium_cas.worker")
+    return spawner
+
+
 def main() -> None:
     os.chdir(HERE)
     if sys.argv[1:2] == ["--break"]:
         del sys.argv[1]
         runner.run_batch = broken
-    runner.standalone_spawner = isolated_spawner
+    runner.standalone_spawner = production
     runpy.run_module("imperium_cas.__main__", run_name="__main__")
 
 
