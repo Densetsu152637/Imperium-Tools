@@ -99,6 +99,15 @@ const manifestProblems = (folder, manifests, catalogues) => {
   return [...unread, ...unlisted, ...fields];
 };
 
+// A plugin being brought in: code only, which no host can load. Remove the name when its manifests arrive.
+const STAGED = new Set(['plugins/imperium-cas']);
+
+/** Staged, listed in no catalogue, and holding only a licence and tools. Anything else is checked as a plugin. */
+const isStaged = (folder, files, catalogues) =>
+  STAGED.has(folder) &&
+  !catalogues.some(({ entries }) => entries.some((item) => item.folder.value === folder)) &&
+  files.every((path) => pluginOf(path) !== folder || path === `${folder}/LICENSE` || path.startsWith(`${folder}/tools/`));
+
 const licenceProblems = (root, folder) => {
   const own = join(root, folder, 'LICENSE');
   const top = join(root, 'LICENSE');
@@ -121,7 +130,9 @@ const mcpProblems = (manifests) =>
 /** `{ problems, manifests }`; `manifests` lists every plugin manifest that could be read. */
 export const checkPlugins = (root, files) => {
   const catalogues = CATALOGUES.map((catalogue) => readCatalogue(root, catalogue));
-  const perFolder = pluginFolders(root).map((folder) => ({ folder, pair: readManifests(root, folder) }));
+  const folders = pluginFolders(root);
+  const staged = folders.filter((folder) => isStaged(folder, files, catalogues));
+  const perFolder = folders.filter((folder) => !staged.includes(folder)).map((folder) => ({ folder, pair: readManifests(root, folder) }));
   const manifests = perFolder.flatMap(({ pair }) => pair).filter((manifest) => manifest.ok);
   const versions = new Set(manifests.map(({ value }) => value.version).filter((version) => typeof version === 'string'));
   const acrossPlugins = perFolder.length > 1 && versions.size > 1 ? ['plugins: manifest: versions differ between plugins'] : [];
@@ -129,6 +140,7 @@ export const checkPlugins = (root, files) => {
     ...catalogues.flatMap((catalogue) => catalogue.problems),
     ...(listing(catalogues[0]) === listing(catalogues[1]) ? [] : ['catalogue: the two catalogues list different plugins']),
     ...perFolder.flatMap(({ folder, pair }) => [...manifestProblems(folder, pair, catalogues), ...licenceProblems(root, folder)]),
+    ...staged.flatMap((folder) => licenceProblems(root, folder)),
     ...acrossPlugins,
     ...layoutProblems(files),
     ...manifests.flatMap(({ host, path, value }) => keyProblems(path, value, MANIFEST_KEYS[host])),

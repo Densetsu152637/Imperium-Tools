@@ -11,7 +11,7 @@ export const SYSTEMS = Object.freeze({
   full: Object.freeze(['ubuntu-latest', 'windows-latest', 'macos-latest']),
 });
 /** Jobs the gate waits for; the workflow's `gate` job must list exactly these in `needs`. */
-export const JOBS = Object.freeze(['scope', 'repo', 'node']);
+export const JOBS = Object.freeze(['scope', 'repo', 'node', 'python']);
 const TRAIN_BASE = /^release\/.+/;
 
 export const decideScope = ({ eventName, baseRef } = {}) =>
