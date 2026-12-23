@@ -1,0 +1,4 @@
+interface:
+  display_name: "Exact maths"
+policy:
+  allow_implicit_invocation: true

@@ -1,7 +1,7 @@
 {
   "name": "imperium-tools",
   "displayName": "Imperium Tools",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Command-line tools for plans, usage reports, changelogs, document search and checks, stored large output, merge trains, worktree retirement and creation, and pre-push checks. No hooks and no background work.",
   "author": { "name": "Nicholas Bisset" },
   "homepage": "https://github.com/Densetsu152637/Imperium-Tools",
