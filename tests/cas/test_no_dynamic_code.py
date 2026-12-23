@@ -72,6 +72,7 @@ EXCEPTIONS = {
     # Handles to files (`os.fdopen`, `os.O_*`) and the environment value; `subprocess` only
     # for `TimeoutExpired`, which `Pool` catches. The broker itself is in the launcher (Rust).
     "broker.py": {"os", "subprocess"},  # test_broker_uses_os_and_subprocess_narrowly
+    "runner.py": {"os"},  # test_runner_uses_os_narrowly
     "worker.py": {"os"},  # `os._exit`, `os.getpid` and `os.write` (test_worker_uses_os_narrowly)
     "limits_posix.py": {"open"},  # `/proc/self/statm` only, before the hook (test below)
 }
@@ -95,6 +96,11 @@ EXTRA_IMPORTS = {
     "__main__.py": {"sys"},
     # Stage 3: the tools and the result printer use SymPy.
     "tools.py": {"random", "sympy"},
+    # The command (front): the request, the batch and the output.
+    "request.py": {"json"},
+    "runner.py": {"os", "sys", "time", "concurrent.futures"},
+    "output.py": {"json"},
+    "cli.py": {"sys"},
     "format.py": {"sympy"},
     "nocodegen.py": {"sympy.polys", "mpmath"},
 }
@@ -420,6 +426,12 @@ def test_the_front_never_imports_sympy_or_the_worker():
         "__main__.py",
         "limits_macos.py",
         "framing.py",
+        "cli.py",
+        "request.py",
+        "runner.py",
+        "output.py",
+        "checker.py",
+        "schemas.py",
     ):
         tree = ast.parse((PACKAGE / name).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -454,6 +466,13 @@ def test_broker_uses_os_and_subprocess_narrowly():
     assert used["os"] == {"O_WRONLY", "O_RDONLY", "fdopen", "environ"}
     assert used["subprocess"] == {"TimeoutExpired"}
     assert used["msvcrt"] == {"open_osfhandle"}
+
+
+def test_runner_uses_os_narrowly():
+    """The runner reads the core count and the environment, nothing else."""
+    bypasses, used = guarded_uses((PACKAGE / "runner.py").read_text(encoding="utf-8"))
+    assert bypasses == []
+    assert used["os"] == {"cpu_count", "environ"}
 
 
 def test_the_narrow_pins_catch_each_bypass():

@@ -1,0 +1,119 @@
+[
+  {
+    "id": "P1",
+    "protection": "names are checked",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/build.py",
+    "remove": "if not isinstance(name, str) or not is_identifier(name):",
+    "with": "if not isinstance(name, str):",
+    "test": "test_protections.py::test_a_name_that_is_not_an_identifier_is_refused"
+  },
+  {
+    "id": "P1",
+    "protection": "fixed function table",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/parse.py",
+    "remove": "function = FUNCTIONS.get(name)\n",
+    "with": "function = FUNCTIONS.get(name, FUNCTIONS[\"sin\"])\n",
+    "test": "test_protections.py::test_a_function_outside_the_table_is_refused"
+  },
+  {
+    "id": "P2",
+    "protection": "size guard",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/build.py",
+    "remove": "            check(root, expand=expand)\n",
+    "with": "",
+    "test": "test_protections.py::test_a_function_refuses_what_the_guard_refuses"
+  },
+  {
+    "id": "P2",
+    "protection": "expansion estimate",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/build.py",
+    "remove": "if self.max_terms is not None:",
+    "with": "if False:",
+    "test": "test_protections.py::test_an_expansion_over_the_estimate_is_refused"
+  },
+  {
+    "id": "P2",
+    "protection": "output cap",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/format.py",
+    "remove": "if size > OUTPUT_CAP:",
+    "with": "if False:",
+    "test": "test_protections.py::test_a_result_over_the_output_cap_is_refused"
+  },
+  {
+    "id": "P3",
+    "protection": "audit hook",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/worker.py",
+    "remove": "sys.addaudithook(hook)",
+    "with": "del hook",
+    "test": "test_audit_hook.py::test_forbidden_events_end_the_worker_with_refused[open]"
+  },
+  {
+    "id": "P4",
+    "protection": "no generated code inside SymPy",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/nocodegen.py",
+    "remove": "    rings.MonomialOps = MonomialOps\n",
+    "with": "",
+    "test": "test_audit_hook.py::test_a_new_polynomial_ring_generates_no_code_under_the_hook"
+  },
+  {
+    "id": "P5",
+    "protection": "a worker answers one call",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/worker.py",
+    "remove": "        answer(handler, stdin, stdout)\n",
+    "with": "        answer(handler, stdin, stdout)\n        answer(handler, stdin, stdout)\n",
+    "test": "test_protections.py::test_a_worker_answers_one_request_only"
+  },
+  {
+    "id": "P8",
+    "protection": "wall clock",
+    "systems": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/pool.py",
+    "remove": "            if time.monotonic() >= run.deadline:\n                run.stop(\"wall clock\")",
+    "with": "            if False:\n                run.stop(\"wall clock\")",
+    "test": "test_protections.py::test_a_worker_that_hangs_is_stopped_at_the_wall_clock"
+  }
+]

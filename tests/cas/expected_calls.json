@@ -1,0 +1,22 @@
+[
+{"function": "simplify", "args": {"expression": "sin(x)^2 + cos(x)^2"}, "text": "1", "latex": "1", "kind": "expression"},
+{"function": "expand", "args": {"expression": "(x + 1)^3"}, "text": "x^3 + 3*x^2 + 3*x + 1", "latex": "x^{3} + 3 x^{2} + 3 x + 1", "kind": "expression"},
+{"function": "factor", "args": {"expression": "360"}, "text": "2^3*3^2*5", "latex": "2^{3} \\cdot 3^{2} \\cdot 5", "kind": "expression"},
+{"function": "factor", "args": {"expression": "x^4 - 1"}, "text": "(x - 1)*(x + 1)*(x^2 + 1)", "latex": "\\left(x - 1\\right) \\left(x + 1\\right) \\left(x^{2} + 1\\right)", "kind": "expression"},
+{"function": "solve", "args": {"equations": ["x^2 = 4"]}, "text": "{-2, 2}", "latex": "\\left\\{-2, 2\\right\\}", "kind": "set", "domain": "complex"},
+{"function": "solve", "args": {"equations": ["x^2 - 4 < 0"], "domain": "real"}, "text": "Interval.open(-2, 2)", "latex": "\\left(-2, 2\\right)", "kind": "set", "domain": "real"},
+{"function": "solve", "args": {"equations": ["x + y = 2", "x - y = 0"]}, "text": "{(1, 1)}", "latex": "\\left\\{\\left( 1, \\  1\\right)\\right\\}", "kind": "solutions", "domain": "complex"},
+{"function": "solve", "args": {"equations": ["exp(x) + x = 0"], "domain": "real"}, "text": "ConditionSet(x, Eq(x + exp(x), 0), Reals)", "latex": "\\left\\{x\\; \\middle|\\; x \\in \\mathbb{R} \\wedge x + e^{x} = 0 \\right\\}", "kind": "unevaluated", "domain": "real", "note": "not solved"},
+{"function": "differentiate", "args": {"expression": "sin(x)*x^2", "variable": "x"}, "text": "x^2*cos(x) + 2*x*sin(x)", "latex": "x^{2} \\cos{\\left(x \\right)} + 2 x \\sin{\\left(x \\right)}", "kind": "expression"},
+{"function": "integrate", "args": {"expression": "x*sin(x)", "variable": "x"}, "text": "-x*cos(x) + sin(x)", "latex": "- x \\cos{\\left(x \\right)} + \\sin{\\left(x \\right)}", "kind": "expression", "note": "antiderivative, without + C"},
+{"function": "integrate", "args": {"expression": "x", "variable": "x", "lower": "0", "upper": "1"}, "text": "1/2", "latex": "\\frac{1}{2}", "kind": "expression"},
+{"function": "integrate", "args": {"expression": "exp(x^x)", "variable": "x"}, "text": "Integral(exp(x^x), x)", "latex": "\\int e^{x^{x}}\\, dx", "kind": "unevaluated", "note": "no antiderivative found"},
+{"function": "limit", "args": {"expression": "sin(x)/x", "variable": "x", "to": "0"}, "text": "1", "latex": "1", "kind": "expression"},
+{"function": "series", "args": {"expression": "exp(x)", "variable": "x", "order": 4}, "text": "1 + x + x^2/2 + x^3/6 + O(x^4)", "latex": "1 + x + \\frac{x^{2}}{2} + \\frac{x^{3}}{6} + O\\left(x^{4}\\right)", "kind": "expression"},
+{"function": "matrix", "args": {"matrix": "[[2, 1], [1, 3]]", "operation": "det"}, "text": "5", "latex": "5", "kind": "expression"},
+{"function": "matrix", "args": {"matrix": "[[2, 1], [1, 3]]", "operation": "inverse"}, "text": "[[3/5, -1/5], [-1/5, 2/5]]", "latex": "\\left[\\begin{matrix}\\frac{3}{5} & - \\frac{1}{5}\\\\- \\frac{1}{5} & \\frac{2}{5}\\end{matrix}\\right]", "kind": "matrix"},
+{"function": "evaluate", "args": {"expression": "sqrt(2)", "digits": 20}, "text": "1.4142135623730950488", "latex": "1.4142135623730950488", "kind": "number"},
+{"function": "equal", "args": {"left": "(x+1)^2", "right": "x^2+2x+1"}, "text": "true", "latex": "\\text{true}", "kind": "boolean", "note": "proved equal"},
+{"function": "equal", "args": {"left": "sqrt(x^2)", "right": "x"}, "text": "false", "latex": "\\text{false}", "kind": "boolean", "note": "differs at x = -487/100 + 377*I/100"},
+{"function": "equal", "args": {"left": "atan(1/2) + atan(1/3)", "right": "pi/4"}, "text": "unknown", "latex": "\\text{unknown}", "kind": "boolean", "note": "agrees at 10 random points, not proved"}
+]

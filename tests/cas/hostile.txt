@@ -86,7 +86,7 @@ x[1:2]
 f(x)
 foo(1)
 Integral(x, x)
-Eq(x, 1)
+sin(Eq(x, 1))
 Matrix([[1, 2], [3, 4]])
 sin x
 sin(x
