@@ -2,7 +2,7 @@
 
 Standalone tools for working with AI coding agents: small programs with a clear input and output that keep facts out of the model's context until they are needed. They work on their own, and other Imperium projects carry a pinned, verified copy of a release.
 
-**Version 0.2.2** has `plan`, `usage` and `changelog`, first imported from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine). What changed: [changelog](CHANGELOG-0.2.md). The other tools below are not released yet and come with the next release ([changelog.d](changelog.d/)).
+**Version 0.3.0** brings these tools, first imported from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine), and a second plugin, `imperium-cas`: exact maths as a command-line tool ([its README](plugins/imperium-cas/tools/cas/README.md)). What changed: [changelog](CHANGELOG-0.3.md).
 
 | Skill | Tool | Reference |
 | ----- | ---- | --------- |
@@ -19,8 +19,6 @@ Standalone tools for working with AI coding agents: small programs with a clear 
 | `publish-check` | a read-only check of a branch before a push | [reference](plugins/imperium-tools/tools/publish-check/README.md) |
 
 Each runs only when you call its skill (Claude Code: `/imperium-tools:plan`; Codex: `$` with the skill name) or run the script with Node 24 or later.
-
-An exact-maths server (computer algebra over MCP) from [Imperium-App](https://github.com/Densetsu152637/Imperium-App) is planned for a later release. Its core is imported in `plugins/imperium-cas`, without the MCP front, and is not usable yet.
 
 ## Everyday flow with several agents
 
@@ -97,6 +95,7 @@ codex plugin add imperium-tools@imperium-tools
 ```
 
 - Claude Code reads a local checkout in place, so any edit or branch switch there takes effect. Keep it on `main` and develop elsewhere.
+- The maths plugin is its own: `claude plugin install imperium-cas@imperium-tools` or `codex plugin add imperium-cas@imperium-tools`. It adds one skill that agents may start and one hook on shell commands; Codex runs the hook only after you trust it.
 - Codex copies the plugin when you add it. After pulling, run `codex plugin add imperium-tools@imperium-tools` again.
 - The Codex desktop app may not put `codex` on `PATH`; use the program it installs.
 
@@ -115,9 +114,9 @@ codex plugin marketplace remove imperium-tools
 | ---- | ------- |
 | `.claude-plugin/`, `.agents/plugins/` | the plugin catalogues for Claude Code and Codex |
 | `plugins/imperium-tools/` | the plugin: one manifest per host, `tools/` and `skills/` |
-| `plugins/imperium-cas/` | the maths core (Python), staged and not installable |
+| `plugins/imperium-cas/` | the maths plugin: command, skill and hook (Python behind Node) |
 | `scripts/check-repo.mjs` | repository checks |
-| `tests/` | Node tests; the maths core's Python tests in `tests/cas/` |
+| `tests/` | Node tests; the maths tool's tests in `tests/cas/` |
 | `docs/` | maintainer documents and user journeys |
 | `changelog.d/` | one changelog fragment per change |
 
@@ -132,7 +131,7 @@ node --test "tests/**/*.test.mjs"
 
 Some tests scan every tool or skill (how `git` and `gh` are started, manifests, licences, skills). They belong to the affected tests of every change that adds or alters a tool: run `check-repo` and `tests/plan/live.test.mjs`, `tests/repo` and `tests/find-program` with the tool's own tests.
 
-The maths core needs Python 3.12 and [uv](https://docs.astral.sh/uv/). In `plugins/imperium-cas/tools/cas`:
+The maths tool needs Python 3.12 and [uv](https://docs.astral.sh/uv/). In `plugins/imperium-cas/tools/cas`:
 
 ```
 uv sync --locked --no-build
