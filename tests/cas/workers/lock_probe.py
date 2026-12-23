@@ -67,7 +67,7 @@ def attempt(action: str, request: dict) -> None:
     elif action == "chmod":
         os.chmod(path, 0o444)
     elif action == "chown":
-        os.chown(path, os.getuid(), os.getgid())
+        os.chown(path, -1, -1)
     elif action == "utime":
         os.utime(path, (1, 1))
     elif action == "mkdir":
@@ -81,7 +81,10 @@ def attempt(action: str, request: dict) -> None:
     elif action == "socket":
         socket.socket().close()
     elif action == "connect":
-        socket.create_connection(("127.0.0.1", request["port"]), 10).close()
+        # The address as bytes: a `str` would import the `idna` codec, which opens a file.
+        with socket.socket() as client:
+            client.settimeout(10)
+            client.connect((b"127.0.0.1", request["port"]))
     elif action == "process":
         start_process()
     elif action == "signal_front":

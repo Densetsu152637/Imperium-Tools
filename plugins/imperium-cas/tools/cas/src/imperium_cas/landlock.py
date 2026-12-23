@@ -149,8 +149,8 @@ def confine() -> str:
     try:
         apply(exec_roots())
     except (OSError, ValueError) as exc:
-        # An `OSError`'s text can name a path and the user: its type and number only.
-        reason = str(exc) if isinstance(exc, ValueError) else f"OSError {exc.errno}"
+        # An `OSError`'s full text can name a path and the user: its number and reason only.
+        reason = str(exc) if isinstance(exc, ValueError) else f"OSError {exc.errno}, {exc.strerror}"
         sys.stderr.write(f"imperium_cas: Landlock is present but the ruleset failed: {reason}\n")
         sys.stderr.flush()
         raise SystemExit(FAILED) from None

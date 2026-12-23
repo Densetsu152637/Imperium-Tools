@@ -278,7 +278,9 @@ def test_a_killed_front_leaves_no_worker():
     """Linux and Windows within a second; macOS through the CPU limit."""
     cpu, within = (2, 2 + 2 + 3) if MAC else (60, 1)
     front = subprocess.Popen(  # noqa: S603 - a fixed interpreter and script
-        [BASE_PYTHON, "-B", str(HERE / "orphan.py"), str(cpu)], stdout=subprocess.PIPE
+        [BASE_PYTHON, "-B", str(HERE / "orphan.py"), str(cpu)],
+        stdout=subprocess.PIPE,
+        env=worker_env(),
     )
     pid = None
     try:
