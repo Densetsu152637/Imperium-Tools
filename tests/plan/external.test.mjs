@@ -9,7 +9,7 @@ import { makeTmp, rmTmp, TOOLS } from './helpers.mjs';
 
 const { run } = await import(pathToFileURL(path.join(TOOLS, 'plan.mjs')));
 
-const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
 /** Two repositories with a plan each in docs/plan, and no network anywhere. */
 function fixture(t) {
