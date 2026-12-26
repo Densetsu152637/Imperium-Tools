@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { attempt, err, ok } from './result.mjs';
+import { savePrimaryChanges } from './primary-commit.mjs';
 import { graphRevision, nodeRevision } from './revision.mjs';
 import { validateNode } from './schema.mjs';
 import { cloneState, loadPlan, nodeFile, planPaths, planRevision, readNodeFile, readPlanDoc, saveState, withLock } from './store.mjs';
@@ -109,7 +110,8 @@ export function checkGuards(ctx, graphOf, { allowMalformed = false } = {}) {
  * another read. `before.revisions` gives the node revisions before the edit, as far as they are known.
  */
 export function saveAndReport(ctx, before, after, done, mode) {
-  const saved = saveState(ctx.dir, before, after, ctx.io, mode);
+  const write = ctx.live?.mode === 'primary' ? (changes) => savePrimaryChanges(ctx.primaryCommit, changes, ctx.io) : undefined;
+  const saved = saveState(ctx.dir, before, after, ctx.io, mode, write);
   if (!saved.ok) return saved;
   const revisionNow = (id) => attempt(() => nodeRevision(whenFree(() => fs.readFileSync(nodeFile(ctx.dir, id))))).value ?? null;
   const nodeRevisions = Object.fromEntries(saved.value.written.map((id) => [id, revisionNow(id)]));
