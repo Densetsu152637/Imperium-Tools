@@ -29,7 +29,7 @@
 //   claim drop <ID> --note <why> [--force]
 //   claim reconcile [--held A,B] [--free C|rest] | claim reset --note <why>
 //   claim renew | claim end --pr <ref> | claim release    for the claim of the current folder
-//   update [--status s --reason r] [--note t] [--pr ref] [--evidence "2=<text>" --if-node <rev>]    about the claimed node
+//   update [--status s --reason r] [--note t] [--pr ref] [--check 2 --evidence "2=<text>" --if-node <rev>]    about the claimed node
 //   history [<ID>] [--actor a] [--since <ISO time>] | history --verify    who changed what in the live plan
 //   gate add <ID> [--title t --group g --node n]... | gate show|open|close|set <ID>
 //   group show|set <ID> | artifact list|register|retire
@@ -163,7 +163,7 @@ const showNode = (n, revision, outside = []) => {
   const text = [`${n.id}: ${n.title}`, `status ${n.status}${n.blockedReason ? ` (${n.blockedReason})` : ''}, group ${n.group}, kind ${n.kind}, size ${n.size ?? 'unset'}${n.security ? `, security: ${n.securityReason}` : ''}`,
     `depends on: ${n.depends.join(', ') || 'none'}`, n.aliases.length ? `aliases: ${n.aliases.join(', ')}` : '', n.repos.length ? `repos: ${n.repos.join(', ')}` : '', n.paths.length ? `paths: ${n.paths.join(', ')}` : '',
     n.prs.length ? `prs: ${n.prs.join(', ')}` : '', n.issues.length ? `issues: ${n.issues.join(', ')}` : '',
-    ...n.acceptance.map((a, i) => `  ${i + 1}. [${a.done ? 'x' : ' '}] ${a.text}${a.origin !== n.id ? ` (from ${a.origin})` : ''}${!a.done && a.unmet ? ` (unmet: ${a.unmet})` : ''}${!a.done && a.reported ? ` (reported by ${a.reported.by}: ${a.reported.text})` : ''}`), n.notes ? `notes: ${n.notes}` : '',
+    ...n.acceptance.map((a, i) => `  ${i + 1}. [${a.done ? 'x' : ' '}] ${a.text}${a.origin !== n.id ? ` (from ${a.origin})` : ''}${!a.done && a.unmet ? ` (unmet: ${a.unmet})` : ''}${(!a.done || a.reported?.checked) && a.reported ? ` (reported by ${a.reported.by}: ${a.reported.text})` : ''}`), n.notes ? `notes: ${n.notes}` : '',
     ...outside.flatMap((e) => [`other plan: ${describeRef(e)}`, e.renamed && `  ${e.renamed}`]),
     `revision: ${revision}`].filter(Boolean).join('\n');
   return ok({ text, data: { ...n, nodeRevision: revision, ...(outside.length ? { externalDependencies: outside } : {}) } });

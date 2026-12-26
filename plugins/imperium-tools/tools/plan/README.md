@@ -200,7 +200,7 @@ Any number of processes can read and edit one plan folder at the same time. Read
 | `--if-graph <rev>` | a dependency, gate, move, confirmation or security mark changed, or a node became `done`, `blocked` or `owner-deferred`, or stopped being so | `graph` of `revision --json` |
 | `--if-revision <rev>` | anything changed | `revision`; see [one person alone](#guarding-every-step) |
 
-- **Required:** `set --check`, `set --uncheck`, `set <ID> notes`, `accept --met`, `accept --unmet` and `split --part` need `--if-node` for their node. Item numbers move when a node is split, merged or edited, so number 3 may be another check by now.
+- **Required:** `set --check`, `set --uncheck`, `set <ID> notes`, `accept --met`, `accept --unmet`, `split --part`, `update --check` and `update --evidence` need `--if-node` for their node. Item numbers move when a node is split, merged or edited, so number 3 may be another check by now.
 - **Free:** `--note`, `--pr`, `--issue` and `--accept <text>` only add something and need no revision. Prefer `--note` to replacing `notes`.
 - Give the revision with every other value that you replace because of what you read.
 
@@ -272,12 +272,15 @@ A claim says that one worktree works on one node. Nobody else can claim the node
 | ---- | ------- |
 | at the start, and after a long pause | `claim renew` shows your node, its checks and its revision |
 | to report | `update --status "in progress"`, `update --note "<text>"`, `update --pr <owner/repo#N>` |
-| a check is met | `update --evidence "2=<what shows it>" --if-node <revision>` |
+| you have evidence to report | `update --evidence "2=<what you observed>" --if-node <revision>` |
+| you completed a check | `update --check 2 --evidence "2=<what shows it>" --if-node <revision>` |
 | you cannot go on | `update --status blocked --reason "<what is missing>"` |
 | to hand in | `update --status "in review"`, then `claim end --pr <owner/repo#N>` |
 | to give the node back | `claim release --note "<why>"` |
 
-- `update` changes your own node only. The status moves forward, up to `in review`. Evidence is shown beside the check, and the coordinating session decides whether the check is met. Everything else, such as dependencies or other nodes, belongs into a note.
+- `update` changes your own node only. The status moves forward, up to `in review`. Run `claim renew` to get a fresh revision before referring to checks by number.
+- Repeat `--check <number>` to tick multiple items in one update. Supply one `--evidence "<number>=<text>"` for each tick in that update. Evidence alone records a report beside the item and leaves the checkbox as it was. Checkoff is available on a node whose status is `pending`, `in progress` or `in review`, for an unchecked item the coordinator has not yet judged.
+- The coordinating session decides whether to accept the node after confirming its merged pull requests. Its `accept` decision can accept worker ticks with the rest of the node or override individual judgments with `--unmet "<number>=<reason>"`.
 - **Exit code 7** means that you may not do this, or that your claim has ended. If it has ended, stop work on the node, push nothing more and report that.
 - With `--json`, errors have a `code`: `not-allowed`, `no-claim`, `other-node`, `claim-ended`, `claim-elsewhere`, `claim-invalid`, `too-many-updates`.
 - Limits: 40 updates for each claim, 2,000 characters for a note, 500 for evidence.

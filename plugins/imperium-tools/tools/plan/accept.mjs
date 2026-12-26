@@ -96,7 +96,11 @@ export function accept(state, id, input, facts, policy, now) {
   store(state, id, input.covered ? entry : { ...entry, titleUncovered: input.reason.trim() });
   const left = node.acceptance.flatMap((a, i) => (a.done ? [] : [i + 1]));
   const isDone = left.length === 0 && input.covered;
-  if (isDone) Object.assign(node, { status: 'done', blockedReason: '' });
+  if (isDone) {
+    // Accepting the whole node endorses any worker ticks the coordinator left standing.
+    node.acceptance = node.acceptance.map((item) => item.reported?.checked && !item.evidence ? { ...item, evidence } : item);
+    Object.assign(node, { status: 'done', blockedReason: '' });
+  }
   const open = [left.length ? `check(s) ${left.join(', ')} not met` : '', input.covered ? '' : 'title not covered'].filter(Boolean).join('; ');
   const outcome = isDone ? 'done' : `not done: ${open}`;
   logRevision(state, now, 'accept', `${id}: ${outcome}`, { node: id });

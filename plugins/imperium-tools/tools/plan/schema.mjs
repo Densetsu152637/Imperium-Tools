@@ -20,7 +20,8 @@ const isStr = (v) => typeof v === 'string';
 const strList = (v) => Array.isArray(v) && v.every(isStr);
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isAcceptance = (a) => isObj(a) && isStr(a.text) && Boolean(a.text.trim()) && typeof a.done === 'boolean' && isStr(a.origin) && ID_RE.test(a.origin) && ['evidence', 'unmet'].every((k) => !(k in a) || isStr(a[k]))
-  && (!('reported' in a) || (isObj(a.reported) && ['text', 'by', 'at'].every((k) => isStr(a.reported[k]))));
+  && (!('reported' in a) || (isObj(a.reported) && ['text', 'by', 'at'].every((k) => isStr(a.reported[k]))
+    && (!Object.hasOwn(a.reported, 'checked') || a.reported.checked === true)));
 
 function checklistProblems(items, at, schema, allowMalformed = false) {
   if (!Array.isArray(items)) return [`${at}: acceptance must be a checklist`];

@@ -146,13 +146,21 @@ export function setFields(state, id, pairs, extra = {}) {
       const i = Number(s);
       if (!Number.isInteger(i) || i < 1 || i > n.acceptance.length) return err(`${id} has no acceptance item ${s} (1 to ${n.acceptance.length})`);
       const { evidence: _e, unmet: _u, ...bare } = n.acceptance[i - 1];
+      if (bare.reported?.checked) {
+        const { checked: _checked, ...report } = bare.reported;
+        bare.reported = report;
+      }
       n.acceptance[i - 1] = { ...bare, done };
     }
   }
   const unticked = n.acceptance.flatMap((a, i) => (a.done ? [] : [i + 1]));
   const finishes = pairs.some(([k]) => k === 'status') && n.status === 'done';
-  if (finishes && unticked.length && !(extra.force && extra.note?.some((t) => t.trim()))) {
+  const guardedFinish = finishes && !(extra.force && extra.note?.some((t) => t.trim()));
+  if (guardedFinish && unticked.length) {
     return err(`${id} still has unticked checks (${unticked.join(', ')}); use accept, or say why with --force --note <why>`);
+  }
+  if (guardedFinish && n.acceptance.some((a) => a.reported?.checked && !a.evidence)) {
+    return err(`${id} has worker checks awaiting acceptance; use accept, or say why with --force --note <why>`);
   }
   for (const t of extra.note ?? []) n.notes = n.notes ? `${n.notes}\n${t}` : t;
   // A postponed node keeps the reason it was given, through later edits.
