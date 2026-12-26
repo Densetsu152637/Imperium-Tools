@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { attempt, err, ok } from './result.mjs';
-import { checkPrimary, cleanGraph, graphPathsChanged, indexGraph, localGit, primaryGraph, sameEntries, treeGraph } from './primary-git.mjs';
+import { blobId, checkPrimary, cleanGraph, graphPathsChanged, indexGraph, localGit, primaryGraph, sameEntries, treeGraph } from './primary-git.mjs';
 
 const oid = (value) => typeof value === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(value);
 
@@ -13,8 +13,8 @@ function readCheckpoint(site) {
   });
   if (!read.ok || read.value === null) return read;
   const item = read.value;
-  const valid = (file) => typeof file?.name === 'string' && site.isGraphFile(file.name) && (file.after === null || oid(file.after));
-  return item?.format === 1 && oid(item.parent) && Array.isArray(item.files) && item.files.every(valid) &&
+  const valid = (file) => typeof file?.name === 'string' && site.isGraphFile(file.name) && ((file.after === null && file.disk === null) || (oid(file.after) && oid(file.disk)));
+  return item?.format === 2 && oid(item.parent) && Array.isArray(item.files) && item.files.every(valid) &&
     new Set(item.files.map(({ name }) => name)).size === item.files.length ? read : err('the primary roadmap checkpoint is malformed');
 }
 
@@ -70,22 +70,32 @@ export function inspectPrimaryBatch(site, { interrupted = null } = {}) {
     const matched = reconciled(site, checkpoint, base.value);
     if (!matched.ok) return matched;
   }
-  const expected = checkpoint && !previous ? updateGraph(base.value, checkpoint.files) : base.value;
-  const unaffected = (files) => interrupted === null ? files : new Map([...files].filter(([name]) => !interrupted.has(name)));
-  if (!cleanGraph(unaffected(graph.value), unaffected(expected), site.parent)) return err('the primary roadmap has edits outside the verified batch');
+  const batchFiles = checkpoint && !previous ? checkpoint.files : [];
+  const expected = updateGraph(base.value, batchFiles);
+  const literal = batchFiles.filter(({ name }) => !interrupted?.has(name));
+  const changed = literal.find(({ name, disk }) => {
+    const bytes = graph.value.get(name);
+    return (bytes === undefined ? null : blobId(bytes, site.parent)) !== disk;
+  });
+  if (changed) return err('the current roadmap bytes differ from the verified checkpoint at ' + changed.name);
+  const guarded = new Set([...literal.map(({ name }) => name), ...(interrupted ?? [])]);
+  const unguarded = (files) => new Map([...files].filter(([name]) => !guarded.has(name)));
+  if (!cleanGraph(unguarded(graph.value), unguarded(expected), site.parent)) return err('the primary roadmap has edits outside the verified batch');
   return ok({ base: base.value, expected, disk: graph.value, checkpoint, previous });
 }
 
 /** Record only verified batch paths. The marker is local Git metadata and never enters the working index. */
-export function storePrimaryBatch(site, base, goal) {
-  const files = ownedFiles(base, goal);
+export function storePrimaryBatch(site, base, goal, disk) {
+  const files = ownedFiles(base, goal).map((file) => ({
+    ...file, disk: file.after === null ? null : blobId(disk.get(file.name), site.parent),
+  }));
   return attempt(() => {
     if (!files.length) {
       if (fs.existsSync(site.marker)) fs.unlinkSync(site.marker);
       return files;
     }
     const temp = site.marker + '.' + randomUUID() + '.tmp';
-    fs.writeFileSync(temp, JSON.stringify({ format: 1, parent: site.parent, files }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    fs.writeFileSync(temp, JSON.stringify({ format: 2, parent: site.parent, files }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
     fs.renameSync(temp, site.marker);
     return files;
   });

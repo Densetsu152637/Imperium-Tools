@@ -8,6 +8,10 @@ import { makeTmp, rmTmp } from './helpers.mjs';
 import { plantAt } from './shared-helpers.mjs';
 import { HISTORY_FILE, readHistory } from '../../plugins/imperium-tools/tools/plan/history.mjs';
 import { recordEdit } from '../../plugins/imperium-tools/tools/plan/place.mjs';
+import { run } from '../../plugins/imperium-tools/tools/plan.mjs';
+import { realPath } from '../../plugins/imperium-tools/tools/plan/git.mjs';
+import { nodeRevision } from '../../plugins/imperium-tools/tools/plan/revision.mjs';
+import { planKey } from '../../plugins/imperium-tools/tools/plan/state.mjs';
 import { repairPrimary } from '../../plugins/imperium-tools/tools/plan/primary-repair.mjs';
 import { editing, editNodeLocked } from '../../plugins/imperium-tools/tools/plan/snapshot.mjs';
 import { withLock } from '../../plugins/imperium-tools/tools/plan/store.mjs';
@@ -20,7 +24,7 @@ const changeTitle = (id, title) => (state) => {
   return ok({ text: '' });
 };
 
-function seed(t) {
+function seed(t, { crlf = false } = {}) {
   const top = fs.realpathSync.native(makeTmp('plan-primary-commit-'));
   t.after(() => rmTmp(top));
   git(top, 'init', '-q', '-b', 'main');
@@ -28,13 +32,15 @@ function seed(t) {
   git(top, 'config', 'user.email', 'primary@example.test');
   git(top, 'config', 'commit.gpgsign', 'false');
   git(top, 'config', 'core.hooksPath', '.git/hooks');
+  git(top, 'config', 'core.autocrlf', String(crlf));
   const plan = path.join(top, roadmap);
   plantAt(plan, [{ id: 'A' }, { id: 'B' }]);
   const write = (file, content) => fs.writeFileSync(path.join(top, file), content);
   write('staged.txt', 'initial\n');
   write('unstaged.txt', 'initial\n');
   write('.git/info/exclude', HISTORY_FILE + '\n.plan.lock\n');
-  git(top, 'add', '--', roadmap, 'staged.txt', 'unstaged.txt');
+  if (crlf) write('.gitattributes', '*.json text eol=crlf\n');
+  git(top, 'add', '--', roadmap, 'staged.txt', 'unstaged.txt', ...(crlf ? ['.gitattributes'] : []));
   git(top, 'commit', '-qm', 'initial');
   const parent = git(top, 'rev-parse', 'HEAD');
   write('staged.txt', 'staged\n');
@@ -50,7 +56,18 @@ function seed(t) {
   const head = () => git(top, 'rev-parse', 'HEAD');
   const read = (file) => fs.readFileSync(path.join(top, file), 'utf8');
   const hook = (name, body) => fs.writeFileSync(path.join(top, '.git', 'hooks', name), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
-  return { top, plan, ctx, marker, transaction, parent, head, read, hook, write };
+  const state = path.join(top, '.git', 'plan-test-state');
+  fs.mkdirSync(state);
+  fs.writeFileSync(path.join(plan, HISTORY_FILE), '');
+  const key = planKey(plan).value;
+  const entry = { ...ctx.live, name: 'roadmap', auditBase: parent, worktree: realPath(top), plan: realPath(plan) };
+  fs.writeFileSync(path.join(state, 'live.json'), JSON.stringify({ format: 1, plans: { [key]: entry } }));
+  // Accept the legacy and primary readers so this public CLI regression also runs before the registration PR is integrated.
+  fs.writeFileSync(path.join(top, '.git', 'plan-live.json'), JSON.stringify({ ...entry, format: 2, key, planKey: key, inside: roadmap }));
+  const cli = (...args) => run([...args, '--plan', '@roadmap', '--json'], {
+    cwd: top, env: { ...process.env, IMPERIUM_PLAN_STATE_DIR: state }, now: ctx.now,
+  });
+  return { top, plan, ctx, marker, transaction, parent, head, read, hook, write, cli };
 }
 
 function unrelated(w) {
@@ -191,6 +208,79 @@ test('an interruption immediately after journal installation can be inspected an
   assert.equal(JSON.parse(w.read(nodePath('A'))).title, 'A');
   assert.ok(editing(w.ctx, changeTitle('B', 'After repair')).ok);
   assert.deepEqual(batch(w).files.map(({ name }) => name), [nodePath('B')]);
+  assert.equal(w.head(), w.parent);
+  unrelated(w);
+});
+
+test('the public root repair command keeps CRLF bytes after the coordinator moves a distinct recovery copy', (t) => {
+  const w = seed(t, { crlf: true });
+  const original = w.read(nodePath('A'));
+  const displaced = original.replace('"title": "A"', '"title": "Intervening"');
+  const kept = original.replace('"title": "A"', '"title": "Kept"').replace(/\r?\n/g, '\r\n');
+  const opts = { ...w.ctx, io: { onStep: (step) => { if (step === 'before-primary-file') w.write(nodePath('A'), displaced); } } };
+  assert.match(editing(opts, changeTitle('A', 'Discarded')).error, /source changed/);
+  fs.unlinkSync(path.join(w.top, nodePath('A')));
+  w.write(nodePath('A'), kept);
+  const inspected = w.cli('repair');
+  assert.ok(inspected.ok, inspected.error);
+  const [file] = JSON.parse(inspected.value).files;
+  assert.equal(file.state, 'other');
+  assert.equal(fs.readFileSync(file.original, 'utf8'), displaced);
+  const args = ['repair', '--as', 'root', '--keep-current', '--note', 'Verified the kept edit'];
+  assert.match(w.cli('repair', '--keep-current', '--note', 'Wrong role').error, /coordinating session/);
+  assert.match(w.cli(...args).error, /move the distinct recovery files/);
+  const preserved = path.join(w.top, 'preserved-original.json');
+  fs.renameSync(file.original, preserved);
+  const repaired = w.cli(...args);
+  assert.ok(repaired.ok, repaired.error);
+  assert.equal(fs.readFileSync(preserved, 'utf8'), displaced);
+  assert.equal(w.read(nodePath('A')), kept);
+  const [owned] = JSON.parse(repaired.value).files;
+  assert.notEqual(owned.disk, owned.after);
+  assert.equal(owned.after, git(w.top, 'hash-object', '--', nodePath('A')));
+  w.write(nodePath('A'), kept.replace(/\r\n/g, '\n'));
+  assert.match(w.cli('repair').error, /current roadmap bytes differ from the verified checkpoint/);
+  w.write(nodePath('A'), kept);
+  const verified = w.cli('history', '--verify', '--as', 'root');
+  assert.equal(verified.code, 0, verified.error ?? verified.value);
+  git(w.top, 'commit', '-qm', 'coordinator commit', '--only', '--', nodePath('A'));
+  assert.equal(git(w.top, 'rev-parse', 'HEAD:' + nodePath('A')), owned.after);
+  assert.equal(w.read(nodePath('A')), kept);
+  const next = editing(w.ctx, changeTitle('B', 'After coordinator commit'));
+  assert.ok(next.ok, next.error);
+  assert.equal(batch(w).parent, w.head());
+  unrelated(w);
+});
+
+test('repair writes scoped node and plan revisions before releasing the interruption, and can retry audit failure', (t) => {
+  const w = seed(t);
+  const opts = { ...w.ctx, io: { onStep: (step) => { if (step === 'change') throw new Error('interrupted after first file'); } } };
+  const failed = editing(opts, (state) => {
+    state.plan.title = 'Intended';
+    return changeTitle('A', 'Landed')(state);
+  });
+  assert.match(failed.error, /interrupted after first file/);
+  const planFile = roadmap + '/plan.json';
+  w.write(planFile, w.read(planFile).replace('"title": "Shared"', '"title": "Kept plan"'));
+  const args = ['repair', '--as', 'root', '--keep-current', '--note', 'Verified the landed files'];
+  const originalOpen = fs.openSync;
+  const failAudit = t.mock.method(fs, 'openSync', (file, flags, ...rest) => {
+    if (file === path.join(w.plan, HISTORY_FILE) && flags === 'a+') throw new Error('private history temporarily unavailable');
+    return originalOpen(file, flags, ...rest);
+  });
+  const failedAudit = w.cli(...args);
+  failAudit.mock.restore();
+  assert.match(failedAudit.error, /transaction is still pending/);
+  assert.equal(fs.existsSync(w.transaction), true);
+  const repaired = w.cli(...args);
+  assert.ok(repaired.ok, repaired.error);
+  assert.equal(fs.existsSync(w.transaction), false);
+  const [line] = readHistory(w.plan).value.lines;
+  assert.deepEqual(line.nodes.map(({ id, after }) => [id, after]), [['A', nodeRevision(w.read(nodePath('A')))]]);
+  assert.equal(line.planAfter, nodeRevision(w.read(planFile)));
+  const verified = w.cli('history', '--verify', '--as', 'root');
+  assert.equal(verified.code, 0, verified.error ?? verified.value);
+  assert.deepEqual(batch(w).files.map(({ name }) => name), [nodePath('A'), planFile]);
   assert.equal(w.head(), w.parent);
   unrelated(w);
 });

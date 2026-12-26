@@ -1,7 +1,7 @@
 // Save only the exact graph file changes handed over by saveState. Git publication belongs to the coordinator.
 import path from 'node:path';
 import { err, ok } from './result.mjs';
-import { checkPrimary, indexGraph, primaryGraph, sameEntries, sameGraph } from './primary-git.mjs';
+import { canonicalBlobId, checkPrimary, indexGraph, primaryGraph, sameEntries, sameGraph } from './primary-git.mjs';
 import { inspectPrimaryBatch, storePrimaryBatch, updateGraph } from './primary-checkpoint.mjs';
 import { applyPrimaryFiles, finishPrimaryFiles, preparePrimaryFiles } from './primary-files.mjs';
 
@@ -34,6 +34,12 @@ function verifyApplied(site, before, expectedDisk) {
 }
 
 function saveFiles(site, before, files, io) {
+  const updates = [];
+  for (const { name, bytes } of files) {
+    const canonical = bytes === null ? ok(null) : canonicalBlobId(site, name, bytes);
+    if (!canonical.ok) return canonical;
+    updates.push({ name, after: canonical.value });
+  }
   const pending = preparePrimaryFiles(site, files, before.disk);
   const prepared = pending.ok ? pending.value : pending;
   if (!prepared.ok) return needsRepair(prepared.error);
@@ -44,8 +50,8 @@ function saveFiles(site, before, files, io) {
   const expectedDisk = updateGraph(before.disk, files.map(({ name, bytes }) => ({ name, after: bytes })));
   const verified = verifyApplied(site, before, expectedDisk);
   if (!verified.ok) return needsRepair(verified.error);
-  const expected = updateGraph(before.expected, journal.files);
-  const saved = storePrimaryBatch(site, before.base, expected);
+  const expected = updateGraph(before.expected, updates);
+  const saved = storePrimaryBatch(site, before.base, expected, expectedDisk);
   if (!saved.ok) return needsRepair(saved.error);
   const finished = finishPrimaryFiles(site, journal);
   return finished.ok ? ok(files.length) : needsRepair(finished.error);
@@ -62,7 +68,7 @@ export function savePrimaryChanges(locked, changes, io) {
   const files = exactChanges(site, changes);
   if (!files.ok) return files;
   if (before.value.previous) {
-    const cleared = storePrimaryBatch(site, before.value.base, before.value.base);
+    const cleared = storePrimaryBatch(site, before.value.base, before.value.base, before.value.disk);
     if (!cleared.ok) return cleared;
   }
   return saveFiles(site, before.value, files.value, io);

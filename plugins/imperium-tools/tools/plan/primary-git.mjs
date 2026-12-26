@@ -16,8 +16,8 @@ const relative = (dir, file) => path.relative(dir, file).split(path.sep).join('/
 const graphFile = (name) => name === 'plan.json' || NODE.test(name);
 const present = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
 
-export function localGit(top, args) {
-  return gitWith(top, { noLazyFetch: true }, '--no-optional-locks', '--literal-pathspecs', ...args);
+export function localGit(top, args, input = '') {
+  return gitWith(top, { input, noLazyFetch: true }, '--no-optional-locks', '--literal-pathspecs', ...args);
 }
 
 const entries = (text) => text.split('\0').filter(Boolean);
@@ -107,6 +107,17 @@ export const indexGraph = (site) => filesInGit(site, ['ls-files', '-v', '--stage
 
 export function blobId(bytes, parent) {
   return createHash(parent.length === 64 ? 'sha256' : 'sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
+}
+
+/** Hash supplied bytes using the repo's path-specific text conversion without writing an object or running an external filter. */
+export function canonicalBlobId(site, name, bytes) {
+  const attr = localGit(site.top, ['check-attr', '-z', 'filter', '--', name]);
+  if (!attr.ok) return attr;
+  const [, , value] = attr.value.split('\0');
+  if (!['unspecified', 'unset'].includes(value)) return err('an external Git filter prevents verifying the roadmap blob for ' + name);
+  const hash = localGit(site.top, ['hash-object', '--path=' + name, '--stdin'], bytes);
+  if (!hash.ok) return hash;
+  return ok(hash.value.trim());
 }
 
 export const sameEntries = (a, b, equal = (value, other) => value === other) =>

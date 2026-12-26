@@ -1,12 +1,12 @@
 // Coordinator inspection of primary write interruptions and of the verified paths ready for a local Git commit.
 import { checkPlan } from './check.mjs';
-import { appendHistory } from './history.mjs';
+import { recordPrimaryRepair } from './primary-audit.mjs';
 import { err, ok } from './result.mjs';
 import { readPlanDir, withLock } from './store.mjs';
 import { forgetTransaction, hasTransaction, inspectTransaction } from './transaction.mjs';
-import { blobId, cleanGraph } from './primary-git.mjs';
+import { canonicalBlobId, sameGraph } from './primary-git.mjs';
 import { inspectPrimaryBatch, ownedFiles, storePrimaryBatch, updateGraph } from './primary-checkpoint.mjs';
-import { finishPrimaryFiles, primaryFileStates, readPrimaryJournal } from './primary-files.mjs';
+import { finishPrimaryFiles, primaryFileStates, readPrimaryJournal, verifyPrimaryCopies } from './primary-files.mjs';
 
 function inspectJournal(site) {
   const primary = readPrimaryJournal(site);
@@ -26,13 +26,19 @@ function readyBatch(site, keep) {
   if (!batch.ok) return batch;
   if (batch.value.previous) {
     if (keep) {
-      const closed = storePrimaryBatch(site, batch.value.base, batch.value.base);
+      const closed = storePrimaryBatch(site, batch.value.base, batch.value.base, batch.value.disk);
       if (!closed.ok) return closed;
     }
     return ok({ text: 'The recorded roadmap batch matches the commit on local main.', data: { verdict: 'committed', parent: site.parent, files: [] } });
   }
   const files = ownedFiles(batch.value.base, batch.value.expected);
   if (!files.length) return ok({ text: 'No primary roadmap batch or interrupted write.', data: { verdict: 'none', parent: site.parent, files } });
+  for (const { name, after } of files) {
+    if (after === null) continue;
+    const current = canonicalBlobId(site, name, batch.value.disk.get(name));
+    if (!current.ok) return current;
+    if (current.value !== after) return err('Git conversion for the roadmap changed after it was saved: ' + name);
+  }
   return ok({
     text: ['The verified primary roadmap batch is ready for a coordinator commit.', ...files.map(({ name }) => name)].join('\n'),
     data: { verdict: 'batch', parent: site.parent, files },
@@ -48,21 +54,29 @@ function keepInterrupted(ctx, site, seen, note) {
   const problem = checkPlan(graph.value).find(({ level }) => level === 'error');
   if (problem) return err('the current primary roadmap does not pass check: ' + problem.message);
   const { base, expected, disk } = batch.value;
-  const updates = [...affected].map((name) => {
+  if (seen.journal) {
+    const safe = verifyPrimaryCopies(site, seen.journal);
+    if (!safe.ok) return safe;
+  }
+  const updates = [];
+  for (const name of affected) {
     const bytes = disk.get(name);
-    const prior = expected.get(name);
-    const matches = bytes && prior && cleanGraph(new Map([[name, bytes]]), new Map([[name, prior]]), site.parent);
-    return { name, after: !bytes ? null : matches ? prior : blobId(bytes, site.parent) };
-  });
-  const saved = storePrimaryBatch(site, base, updateGraph(expected, updates));
+    const canonical = bytes === undefined ? ok(null) : canonicalBlobId(site, name, bytes);
+    if (!canonical.ok) return canonical;
+    updates.push({ name, after: canonical.value });
+  }
+  const verified = inspectPrimaryBatch(site, { interrupted: affected });
+  if (!verified.ok) return verified;
+  if (!sameGraph(disk, verified.value.disk)) return err('the current roadmap bytes changed while verifying the repair');
+  const saved = storePrimaryBatch(site, base, updateGraph(expected, updates), disk);
   if (!saved.ok) return saved;
+  const audit = recordPrimaryRepair(ctx, site, seen, disk, note);
+  if (!audit.ok) return err('could not record the repair in private history; the transaction is still pending: ' + audit.error);
   const closed = seen.journal ? finishPrimaryFiles(site, seen.journal) : forgetTransaction(site.dir);
   if (!closed.ok) return closed;
-  const audit = appendHistory(site.dir, { v: 1, at: ctx.now.toISOString(), ...ctx.who, command: 'repair', nodes: [], note });
   return ok({
     text: 'Kept the checked primary graph and recorded its coordinator batch.',
     data: { verdict: 'kept', parent: site.parent, files: saved.value },
-    ...(audit.ok ? {} : { notes: ['The repair was kept, but its audit line could not be written: ' + audit.error] }),
   });
 }
 
@@ -81,7 +95,7 @@ export function repairPrimary(ctx, keep, note) {
       text: [
         ...seen.value.files.map(({ name, state, original, candidate }) =>
           [name + ': ' + state, ...(original ? ['original at ' + original] : []), ...(candidate ? ['candidate at ' + candidate] : [])].join('; ')),
-        'Review the current files and recovery copies. Retain a valid graph with repair --keep-current --note <why>.',
+        'Review the current files and recovery copies. Retain a valid graph with repair --as root --keep-current --note <why>.',
       ].join('\n'),
       data: { verdict: 'interrupted', parent: site.parent, files: seen.value.files },
     });

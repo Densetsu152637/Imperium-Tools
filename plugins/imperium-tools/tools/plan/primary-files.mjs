@@ -115,17 +115,23 @@ export function primaryFileStates(site, journal) {
   return read.ok ? read.value : read;
 }
 
+/** Require operator custody for distinct recovery files before acknowledging the kept worktree. */
+export function verifyPrimaryCopies(site, journal) {
+  const states = primaryFileStates(site, journal);
+  if (!states.ok) return states;
+  const copies = states.value.flatMap(({ saved, prepared, current, original, candidate }, i) => [
+    ...(saved !== null && saved !== current && saved !== journal.files[i].before ? [original] : []),
+    ...(prepared !== null && prepared !== current && prepared !== journal.files[i].after ? [candidate] : []),
+  ]);
+  return copies.length ? err('verify and move the distinct recovery files out of scratch: ' + copies.join(', ')) : ok(null);
+}
+
 /** Remove only transaction-owned scratch paths after their captured bytes have been reconciled. */
 export function finishPrimaryFiles(site, journal) {
+  const safe = verifyPrimaryCopies(site, journal);
+  if (!safe.ok) return safe;
   const removed = attempt(() => {
     const scratch = scratchAt(site, journal);
-    const states = primaryFileStates(site, journal);
-    if (!states.ok) return states;
-    const copies = states.value.flatMap(({ saved, prepared, current, original, candidate }, i) => [
-      ...(saved !== null && saved !== current && saved !== journal.files[i].before ? [original] : []),
-      ...(prepared !== null && prepared !== current && prepared !== journal.files[i].after ? [candidate] : []),
-    ]);
-    if (copies.length) return err('preserve the intervening bytes at ' + copies.join(', ') + ' before clearing the transaction');
     const stat = exists(scratch);
     if (stat?.isDirectory()) {
       const files = journal.files.flatMap((_, i) => [savedAt(site, journal, i), nextAt(site, journal, i)]);

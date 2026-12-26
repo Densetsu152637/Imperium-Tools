@@ -2,7 +2,7 @@
 
 Authorized primary roadmap edits save the changed graph files under the roadmap
 writer lock. Consecutive writers can contribute to the same batch. The plan tool
-records the exact batch paths and blob IDs in local Git metadata. The Git index,
+records the exact worktree bytes by fingerprint and the blob IDs Git will stage. The Git index,
 local main and private history are outside that batch. A claim holder's graph
 update records its normal audit line in the ignored `.plan.history.jsonl` file.
 
@@ -35,10 +35,11 @@ path. If a genuine staged graph change is present, decide how to preserve it wit
 Git before acknowledging the interrupted write.
 
 Once the current graph is coherent, use
-`plan repair --plan @roadmap --keep-current --note "reason"`. This validates the
+`plan repair --plan @roadmap --as root --keep-current --note "reason"`. This validates the
 current graph, records the kept paths in the batch and releases the interruption
-so the next authorized edit can proceed. If a recovery copy contains distinct
-intervening bytes, preserve that copy outside the transaction's scratch folder
-before rerunning the command. Unreadable journals or a moved parent require manual
-inspection. Keep their records and copies until the coordinator can establish the
+so the next authorized edit can proceed. The command records the kept graph
+revisions in private history before releasing the interruption. If a recovery
+entry contains distinct intervening bytes, verify it and move that entry from the
+scratch folder to a safe location before retrying. Unreadable journals and moved
+parents require manual inspection. Keep their records and copies until the coordinator can establish the
 working tree's ownership.
