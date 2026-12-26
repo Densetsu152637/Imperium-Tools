@@ -2,7 +2,9 @@
 // GitHub is asked before the plan lock is taken. Without --apply no plan file changes; the facts cache always may.
 import fs from 'node:fs';
 import { complete, accept } from './accept.mjs';
-import { activeClaims } from './claims.mjs';
+import { activeClaims, membersOfClaim } from './claims.mjs';
+import { membersOf } from './forest.mjs';
+import { REF_RE } from './schema.mjs';
 import { acceptHistory, cacheDir, journalFile, openPullFiles, readFacts, refreshRepo, writeRepoFacts } from './facts.mjs';
 import { connect, RUN_SECONDS, runGh, stopsEverything } from './github.mjs';
 import { readyNodes } from './graph.mjs';
@@ -43,7 +45,7 @@ function heldNodes(ctx) {
   const key = ctx.live ? ok(ctx.live.key) : planKey(ctx.dir);
   if (!key.ok) return ok(Object.assign(new Map(), { isUnsure: key.error }));
   const claims = withStore(ctx.env, key.value, (db) => ok(activeClaims(db)));
-  return claims.ok ? ok(new Map((claims.value ?? []).map((c) => [c.node, c]))) : claims;
+  return claims.ok ? ok(new Map((claims.value ?? []).flatMap((c) => membersOfClaim(c).map((id) => [id, c])))) : claims;
 }
 
 /** The cached facts and the policy for a plan state, with the owners of the pull requests worked out. */
@@ -335,7 +337,39 @@ export function completeCommand(ctx, pos, f) {
   if (!f.prs && !f['revert-cleared']) return usageErr('complete needs --prs <owner/repo#N,...> or --revert-cleared <pull request or commit> --note <why>');
   if (f.prs && csv(f.prs).length === 0) return usageErr('--prs needs at least one pull request');
   if (f['revert-cleared']?.length > 1) return usageErr('clear one revert at a time');
+  const forest = last(f, 'forest');
+  if (forest !== undefined) return pos[1] || !f.prs || f['revert-cleared'] ? usageErr('usage: complete --forest <F> --prs <owner/repo#N,...>') : completeForest(ctx, forest, f);
+  if (!pos[1]) return usageErr('complete needs a node ID or --forest <F>');
   return judged(ctx, pos[1], (s, k) => complete(s, pos[1], { prs: f.prs && csv(f.prs), revert: last(f, 'revert-cleared'), note: last(f, 'note') }, k.facts, ctx.now));
+}
+
+/** Record the pull requests on every open member of a forest, all of them in review, or on none. `accept` stays one node at a time. */
+function completeForest(ctx, forest, f) {
+  return editing(ctx, (state) => {
+    const members = state.plan.forests && membersOf(state.plan, state.nodes).get(forest);
+    if (!members) return err(`no forest ${forest}`);
+    const open = members.filter((n) => n.status !== 'done');
+    if (!open.length) return err(`forest ${forest} has no open member`);
+    // A member that was never built must not count as delivered, or what depends on it is released.
+    const unbuilt = open.filter((n) => n.status !== 'in review');
+    if (unbuilt.length) return err(`nothing was recorded: every open member of ${forest} has to be in review, but ${unbuilt.map((n) => `${n.id} is ${n.status}`).join(', ')}`);
+    const facts = known(ctx, state);
+    if (!facts.ok) return facts;
+    const texts = [];
+    const notes = [];
+    const prs = csv(f.prs);
+    const bad = prs.find((ref) => !REF_RE.test(ref));
+    if (bad) return usageErr(`${bad} is not a pull request reference (owner/repo#N)`);
+    for (const node of open) {
+      const { id } = node;
+      node.prs.push(...prs.filter((ref) => !node.prs.includes(ref)));
+      const done = complete(state, id, { prs, note: last(f, 'note') }, facts.value.facts, ctx.now);
+      if (!done.ok) return done;
+      texts.push(done.value.text);
+      notes.push(...(done.value.notes ?? []));
+    }
+    return ok({ text: texts.join('\n'), data: { forest, nodes: open.map((n) => n.id) }, notes });
+  });
 }
 
 export function acceptCommand(ctx, pos, f) {

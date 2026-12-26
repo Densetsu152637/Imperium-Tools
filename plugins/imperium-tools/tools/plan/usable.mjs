@@ -118,7 +118,7 @@ export function usable(plan, node, facts, policy, dependent = null) {
  * May a node start, as far as its dependencies go? { ok, code, detail, dep, provisional: [id], bases, external, notices }.
  * `bases` holds one branch for each repository of the node that its dependencies decide: one that contains all of them.
  */
-export function startable({ plan, nodes }, node, facts, policy, schedule = buildSchedule(plan, nodes)) {
+export function startable({ plan, nodes }, node, facts, policy, schedule = buildSchedule(plan, nodes), together = new Set()) {
   const problem = schedule.blocked.get(node.id);
   if (problem) return { ...refusal(problem.code, problem.message), dep: problem.path[1] ?? null, provisional: false, bases: [], external: [], notices: [] };
   const outside = facts.external;
@@ -128,7 +128,8 @@ export function startable({ plan, nodes }, node, facts, policy, schedule = build
     if (found) return usable(judged, found, facts, policy, node);
     return { ...refusal('external-unknown', outside?.why.get(id) ?? 'nothing is known about it'), provisional: false, bases: [], external: [], notices: [] };
   };
-  const verdicts = schedule.dependencies.get(node.id).map((id) => ({ id, ...verdict(id) }));
+  // `together`: the members of the forest that is worked on as one; a dependency among them is met by build order.
+  const verdicts = schedule.dependencies.get(node.id).filter((id) => !together.has(id)).map((id) => ({ id, ...verdict(id) }));
   const refused = verdicts.find((v) => !v.ok);
   const provisional = verdicts.filter((v) => v.provisional).map((v) => v.id);
   const notices = verdicts.flatMap((v) => v.notices.map((text) => ({ id: v.id, text })));

@@ -10,7 +10,7 @@ import path from 'node:path';
 import { attempt, err, ok } from './result.mjs';
 import { nodeRevision } from './revision.mjs';
 import { primaryAtLock } from './primary-git.mjs';
-import { malformedRequirements, REQUIREMENTS_SCHEMA_VERSION } from './requirements.mjs';
+import { FOREST_SCHEMA_VERSION, malformedRequirements, requirementsOn } from './requirements.mjs';
 import { ID_RE, normalizeNode, renameNodeRepos, renamePlanRepos, validateNode, validatePlanDoc } from './schema.mjs';
 import { commitChanges, hasTransaction, pidGone, repairTransaction, sleep, whenFree } from './transaction.mjs';
 
@@ -237,7 +237,7 @@ export function readPlanDir(dir, { onUnreadable = () => {}, source = onDisk(dir)
       for (const field of malformedRequirements(item, ID_RE)) bad('malformed-requirement', `${id} check ${offset + 1}: malformed ${field}`);
     });
   };
-  if (!planProblems.length && plan.schema === REQUIREMENTS_SCHEMA_VERSION) {
+  if (!planProblems.length && requirementsOn(plan)) {
     for (const gate of plan.gates) badRequirements(`gate ${gate.id}`, gate.acceptance);
   }
   let names = [];
@@ -269,7 +269,7 @@ export function readPlanDir(dir, { onUnreadable = () => {}, source = onDisk(dir)
       bad('duplicate-id', `duplicate id ${raw.id} in nodes/${files.get(raw.id)} and nodes/${f}`);
       continue;
     }
-    if (plan.schema === REQUIREMENTS_SCHEMA_VERSION) badRequirements(raw.id, raw.acceptance);
+    if (requirementsOn(plan)) badRequirements(raw.id, raw.acceptance);
     files.set(raw.id, f);
     nodes.push(renameNodeRepos(raw));
     revisions.set(raw.id, nodeRevision(bytes));
@@ -291,7 +291,7 @@ export function loadPlan(dir, { forScheduling = false, ...options } = {}) {
 export function readNodeFile(dir, id, { allowMalformed = false } = {}) {
   const read = attempt(() => whenFree(() => fs.readFileSync(nodeFile(dir, id))));
   const raw = read.ok ? attempt(() => parseJson(read.value)) : read;
-  if (!raw.ok || validateNode(raw.value, REQUIREMENTS_SCHEMA_VERSION, { allowMalformed }).length || raw.value.id !== id) return null;
+  if (!raw.ok || validateNode(raw.value, FOREST_SCHEMA_VERSION, { allowMalformed }).length || raw.value.id !== id) return null;
   return { node: renameNodeRepos(raw.value), revision: nodeRevision(read.value) };
 }
 

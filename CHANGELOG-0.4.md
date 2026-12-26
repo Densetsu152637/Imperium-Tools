@@ -1,5 +1,13 @@
 # Changelog 0.4
 
+### Unreleased
+
+What is new for you:
+
+- **Plans can group their work into forests.** One pair of agents builds a whole set of related tasks as one pull request. `forest group` proposes the sets, and you can change them by hand.
+- You can start and hand in a whole forest at once. `ready --forests` shows which can start now, one claim covers all its tasks and can change hands with a note, and you still accept each task on its own.
+- Plans without forests work as before. Update every copy of the plugin before you make the first forest.
+
 ### 0.4.0
 
 What is new for you:
