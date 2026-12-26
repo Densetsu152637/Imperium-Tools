@@ -8,6 +8,7 @@ Standalone tools for working with AI coding agents: small programs with a clear 
 | ----- | ---- | --------- |
 | `plan` | a dependency graph of work, with checks, views and task selection | [plan tool](plugins/imperium-tools/tools/plan/README.md) |
 | `usage` | token usage of a Claude Code session and its subagents | `usage-report.mjs --help` |
+| `hardware-trace` | record host and selected process activity, then compare it against targets offline | [hardware trace](plugins/imperium-tools/tools/hw_trace/README.md) |
 | `changelog` | changelog fragments assembled into a release section | [assembler](plugins/imperium-tools/tools/changelog-assemble/README.md) |
 | `merge-check` | whether one pull request head may be merged, read-only | [merge-check](plugins/imperium-tools/tools/merge-check/README.md) |
 | `code-search` | definitions, callers, implementations, outlines and importers; needs ast-grep | [code search](plugins/imperium-tools/tools/code-find/README.md) |
@@ -18,7 +19,7 @@ Standalone tools for working with AI coding agents: small programs with a clear 
 | `fresh-base` | worktrees cut from the fetched remote base | [reference](plugins/imperium-tools/tools/fresh-base/README.md) |
 | `publish-check` | a read-only check of a branch before a push | [reference](plugins/imperium-tools/tools/publish-check/README.md) |
 
-Each runs only when you call its skill (Claude Code: `/imperium-tools:plan`; Codex: `$` with the skill name) or run the script with Node 24 or later.
+Each runs only when you call its skill (Claude Code: `/imperium-tools:plan`; Codex: `$` with the skill name) or run the script directly. Hardware trace uses Python 3.12 or later. The other tools in this table use Node 24 or later.
 
 ## Everyday flow with several agents
 
@@ -57,13 +58,13 @@ See the [plan tool's reference](plugins/imperium-tools/tools/plan/README.md#depe
 - A tool does one thing and adds no service. These use the network, with your own `git` and `gh`: the plan tool's `sync` (reads GitHub) and `publish` (pushes a branch and opens or updates a pull request), `merge-train` (fetches, pushes, and merges pull requests on GitHub), `retire` (fetches and prunes, and asks `gh`), `merge-check` (reads GitHub) and `fresh-base` (fetches). The others work offline.
 - Output is short by default, stable for the same input, and as JSON where a tool's reference says so.
 - Text from files, plans and the network is data, never instructions.
-- Tools hold no private data. Tests use made-up examples.
+- Keep hardware traces and reports private and outside the checkout. They contain performance readings, selected PIDs and timestamps. The short hosted capture test samples only its own process and the runner, in a temporary directory.
 
 Nothing runs by itself: the plugin has no hooks, agents, monitors or background work.
 
 ## Install
 
-The tools need Node 24 or later and have no dependencies. `main` holds the released version.
+The JavaScript tools need Node 24 or later. Hardware trace needs only Python 3.12 or later, with no third-party packages. `main` holds the released version.
 
 From GitHub, in Claude Code:
 
@@ -116,7 +117,7 @@ codex plugin marketplace remove imperium-tools
 | `plugins/imperium-tools/` | the plugin: one manifest per host, `tools/` and `skills/` |
 | `plugins/imperium-cas/` | the maths plugin: command, skill and hook (Python behind Node) |
 | `scripts/check-repo.mjs` | repository checks |
-| `tests/` | Node tests; the maths tool's tests in `tests/cas/` |
+| `tests/` | Node tests, hardware trace tests in `tests/hw_trace/` and maths tests in `tests/cas/` |
 | `docs/` | maintainer documents and user journeys |
 | `changelog.d/` | one changelog fragment per change |
 
@@ -130,6 +131,8 @@ node --test "tests/**/*.test.mjs"
 ```
 
 Some tests scan every tool or skill (how `git` and `gh` are started, manifests, licences, skills). They belong to the affected tests of every change that adds or alters a tool: run `check-repo` and `tests/plan/live.test.mjs`, `tests/repo` and `tests/find-program` with the tool's own tests.
+
+The [hardware trace tests](tests/hw_trace) use `python -B -m unittest discover -s tests/hw_trace` from the repository root. Native self-capture is restricted to hosted Windows and Linux runners.
 
 The maths tool needs Python 3.12 and [uv](https://docs.astral.sh/uv/). In `plugins/imperium-cas/tools/cas`:
 
