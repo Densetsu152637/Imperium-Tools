@@ -128,6 +128,8 @@ def network(use: str, port: int) -> dict:
                 made.connect((b"127.0.0.1", port))
             elif use == "bind":
                 made.bind((b"127.0.0.1", 0))
+            elif use == "listen":  # with no bind first: the system then picks the port
+                made.listen(1)
             elif use == "udp_send":
                 made.sendto(b"x", (b"127.0.0.1", port))
     except OSError as exc:

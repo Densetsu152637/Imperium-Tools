@@ -48,7 +48,7 @@ The environment, and `settings.json`, are in `imperium-tools/cas` below a folder
 Each worker locks itself after it has warmed up and before it reads the expression. If a step cannot be set up, nothing is calculated.
 
 - Linux (x86-64 and arm64, with Landlock and seccomp): no file can be opened or changed, no socket or process made, no signal sent to another process; the worker dies with its front.
-- macOS: a sandbox profile that denies everything. Memory is only polled by the front, so a worker can go over the limit for a moment. A worker ends with its front; one stuck inside C code ends at its CPU limit at the latest.
+- macOS: a Seatbelt sandbox profile that denies by default, so no file can be opened or changed, no process made and no signal sent to another process, and a descriptor limit of 0. For the network, Seatbelt denies network use, the descriptor limit denies socket creation: under the profile alone a bare socket can still be made, but connecting, binding, listening and sending a UDP datagram are refused (tested with IPv4). Memory is only polled by the front, so a worker can go over the limit for a moment. A worker ends with its front; one stuck inside C code ends at its CPU limit at the latest.
 - Windows: low integrity, and a job with one process, memory and CPU limits and no desktop access.
 
 **On Windows the workers can still read your files, send data over the network and write to the few folders marked low integrity.**
@@ -83,6 +83,7 @@ The app and other callers may start the Python package directly: `python -I -B -
 | P12 | no change to files (seccomp) | linux |
 | P12 | no change to files (low integrity) | windows |
 | P13 | no new descriptor or process | linux, macos |
+| P13 | no socket made (descriptor limit) | macos |
 | P13 | no core files | linux, macos |
 | P13 | no desktop access | windows |
 | P14 | no worker outlives the front | linux, windows, macos |

@@ -215,12 +215,6 @@ def test_seatbelt_refuses_to_reach_out(action, listener):
 
 
 @pytest.mark.skipif(not MAC, reason="Seatbelt is macOS")
-def test_seatbelt_refuses_bare_socket_creation() -> None:
-    """A descriptor request without a destination is a separate case from connecting."""
-    assert_denied("socket", ask("socket"))
-
-
-@pytest.mark.skipif(not MAC, reason="Seatbelt is macOS")
 def test_bare_socket_creation_succeeds_without_seatbelt() -> None:
     """The same destination-free fixture succeeds in the permission control."""
     assert_done("socket", ask("socket", ("seatbelt",)))
@@ -228,7 +222,10 @@ def test_bare_socket_creation_succeeds_without_seatbelt() -> None:
 
 # --- macOS network refusal, layer by layer ---
 
-NETWORK_USES = ["socket", "connect", "bind", "udp_send"]
+# `socket` only makes one; the others are what a worker could do with it. `accept` needs a
+# listening socket: with `bind` refused, only `listen` without it could give one.
+SOCKET_USES = ["connect", "bind", "listen", "udp_send"]
+NETWORK_USES = ["socket", *SOCKET_USES]
 
 
 def refused_by(layer: str, use: str, errors: set[str], outcome) -> None:
@@ -240,10 +237,24 @@ def refused_by(layer: str, use: str, errors: set[str], outcome) -> None:
 
 
 @pytest.mark.skipif(not MAC, reason="Seatbelt is macOS")
-@pytest.mark.parametrize("use", ["bind", "udp_send"])
-def test_seatbelt_alone_refuses_bind_and_udp_send(use, listener):
-    """Layer: Seatbelt. No descriptor limit and no audit hook."""
-    refused_by("Seatbelt alone", use, {"EPERM"}, ask("network", use=use, port=listener))
+def test_seatbelt_alone_may_let_a_bare_socket_be_made() -> None:
+    """Layer: Seatbelt. A platform fact, not a protection: macOS 26 lets `socket()` through
+    `deny default`. Either answer passes, so a macOS that starts to refuse it does too; the
+    summary records which. What keeps a worker from a socket is the descriptor limit, below."""
+    reply, status = ask("network", use="socket")
+    assert reply is not None, status
+    assert reply["done"] is True or reply["errno"] == "EPERM", (reply, status)
+    made = "allowed" if reply["done"] else "refused"
+    MEASUREMENTS.append(f"macOS Seatbelt alone, bare socket: {made}")
+
+
+@pytest.mark.skipif(not MAC, reason="Seatbelt is macOS")
+@pytest.mark.parametrize("use", SOCKET_USES)
+def test_seatbelt_alone_refuses_every_use_of_a_socket(use, listener):
+    """Layer: Seatbelt. No descriptor limit and no audit hook. Refused at the use, or already
+    when the socket is made."""
+    outcome = ask("network", use=use, port=listener)
+    refused_by("Seatbelt alone", use, {"EPERM", "EACCES"}, outcome)
 
 
 @pytest.mark.skipif(not MAC, reason="the macOS stack")
@@ -257,11 +268,12 @@ def test_descriptor_limit_alone_refuses_every_socket(use, listener):
 
 @pytest.mark.skipif(not MAC, reason="the macOS stack")
 @pytest.mark.parametrize("use", NETWORK_USES)
-def test_system_layers_together_refuse_network_use(use, listener):
-    """Layers: Seatbelt and the descriptor limit, as production sets them; no audit hook. It does
-    not say which of the two refused: the two tests of one layer do."""
+def test_the_production_locks_refuse_socket_creation(use, listener):
+    """Layers: Seatbelt and the descriptor limit, as production sets them; no audit hook. No use
+    gets as far as a socket. Which of the two refuses is not asserted."""
     outcome = ask("network", limited=True, use=use, port=listener)
     refused_by("Seatbelt and descriptor limit", use, {"EPERM", "EMFILE"}, outcome)
+    assert outcome[0]["stage"] == "create", outcome
 
 
 @pytest.mark.skipif(not MAC, reason="the macOS stack")
@@ -277,6 +289,8 @@ def test_full_stack_audit_hook_ends_a_worker_that_makes_a_socket(use, listener):
 @pytest.mark.parametrize("use", NETWORK_USES)
 def test_without_the_lock_the_worker_can_use_the_network(use, listener):
     """The control for the tests above: the same calls succeed with no lock and no limit."""
+    if WINDOWS and use == "listen":
+        pytest.skip("Windows does not listen on a socket with no address")
     assert_done(use, ask("network", NO_LOCK[SYSTEM], use=use, port=listener))
 
 
