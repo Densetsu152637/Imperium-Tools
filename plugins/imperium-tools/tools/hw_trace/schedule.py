@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from math import floor
 from time import monotonic, sleep
 
-from .core import Observation, Plan, Reader, measure
+from .core import Observation, Plan, Reader, measure, within_capacity
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,5 +66,10 @@ def samples(plan: Plan, reader: Reader, clock: Clock, start: float) -> Iterator[
                 issues["schedule"] = "missed"
             if data.topology != previous.data.topology:
                 issues["machine"] = "topology"
-        yield Sample("host", slot, elapsed, span, measure(current, previous), issues)
+        values = measure(current, previous)
+        if not within_capacity(values):
+            issues["cpu"] = "capacity"
+            values = {key: value for key, value in values.items()
+                      if not (key.startswith("pid.") and key.endswith("/cpu"))}
+        yield Sample("host", slot, elapsed, span, values, issues)
         previous = current

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from time import monotonic
 
 from .core import MIB, delta
-from .providers import Reading
+from .core import Reading
 from .windows import bind, system_dll
 
 _U32, _PTR = c.c_uint32, c.c_void_p
@@ -188,8 +188,27 @@ def _disks(counts: dict[str, dict[str, float]]) -> dict[int, DiskPoint]:
     return {index: point for index, point in result.items() if index not in duplicate}
 
 
+class DiskHistory:
+    """Split reused disk numbers into generations, without persisting drive labels."""
+
+    def __init__(self):
+        self.previous = {}
+        self.generations = {}
+
+    def update(self, current: dict[int, DiskPoint], elapsed: float) -> Reading:
+        """A disappeared or relabelled drive always starts with a new baseline."""
+        for index, disk in current.items():
+            old = self.previous.get(index)
+            if old is None or old.instance != disk.instance:
+                self.generations[index] = self.generations.get(index, -1) + 1
+        reading = disk_values(current, self.previous, elapsed, self.generations)
+        self.previous = current
+        return reading
+
+
 def disk_values(
-    current: dict[int, DiskPoint], before: dict[int, DiskPoint], elapsed: float
+    current: dict[int, DiskPoint], before: dict[int, DiskPoint], elapsed: float,
+    generations: dict[int, int] | None = None,
 ) -> Reading:
     """Use monotonic elapsed time for byte rates and the provider's idle timer for busy."""
     values, issues = {}, {}
@@ -197,7 +216,8 @@ def disk_values(
         return Reading({}, {"disk": "baseline"})
     for index, point in current.items():
         old = before.get(index)
-        scope = f"disk.{index}"
+        generation = (generations or {}).get(index, 0)
+        scope = f"disk.{index}" + (f".{generation}" if generation else "")
         if old is None or point.instance != old.instance:
             issues[scope] = "topology"
             continue
@@ -241,7 +261,7 @@ class PdhReader:
             handle = _PTR()
             if add(self.query, path, 0, c.byref(handle)) == 0:
                 self.handles[key] = handle
-        self.previous = {}
+        self.disks = DiskHistory()
         self.last = None
 
     def read(self) -> Reading:
@@ -249,7 +269,8 @@ class PdhReader:
         active = self.active()
         began = monotonic()
         if self.collect(self.query) != 0:
-            self.previous, self.last = {}, None
+            self.disks.update({}, 0)
+            self.last = None
             return Reading({}, {"pdh": "unavailable"})
         collected = (began + monotonic()) / 2
         elapsed = collected - self.last if self.last is not None else 0
@@ -259,6 +280,6 @@ class PdhReader:
             counts[key] = _array(self.raw if raw else self.formatted, handle, raw)
         values = selected_values(counts, active & self.active(), elapsed > 0)
         current = _disks(counts)
-        disk = disk_values(current, self.previous, elapsed)
-        self.previous, self.last = current, collected
-        return Reading({**values, **disk.values}, disk.issues)
+        disk = self.disks.update(current, elapsed)
+        self.last = collected
+        return Reading({**values, **disk.values}, disk.issues, collected)

@@ -3,7 +3,7 @@
 import ctypes as c
 from contextlib import ExitStack
 
-from .providers import Reading
+from .core import Reading
 from .windows import bind, system_dll
 
 _U32, _U64, _PTR = c.c_uint32, c.c_uint64, c.c_void_p

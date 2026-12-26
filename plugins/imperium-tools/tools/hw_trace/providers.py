@@ -3,20 +3,13 @@
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from queue import Empty, Full, Queue
 from threading import Event
 from time import monotonic
 
+from .core import Reading
 from .schedule import Sample
-
-
-@dataclass(frozen=True, slots=True)
-class Reading:
-    """Fresh optional values and scoped failure reasons, without carry-forward."""
-
-    values: dict[str, float]
-    issues: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

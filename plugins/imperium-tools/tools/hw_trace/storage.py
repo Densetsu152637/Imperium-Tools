@@ -10,7 +10,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
 
-from .core import MAX_ROWS, MIB, Plan
+from .core import MAX_ROWS, MIB, Plan, within_capacity
+from .paths import local_path
 from .metrics import METRICS, SOURCES, valid_channel
 from .schedule import Sample
 
@@ -21,10 +22,10 @@ MAX_POINTS = 1_500_000
 MAX_SERIES = 1024
 _ERRORS = {
     "unavailable", "denied", "reused", "exited", "partial", "topology", "groups",
-    "baseline", "missed", "reset",
+    "baseline", "missed", "reset", "capacity", "stale",
 }
 _ISSUE_KEY = re.compile(
-    r"machine|cores|ram|disk|schedule|pdh|nvapi|nvml|wddm|"
+    r"machine|cores|cpu|host|ram|disk|schedule|pdh|nvapi|nvml|wddm|"
     r"(?:pid|disk|(?:nvapi\.|nvml\.)?gpu)(?:\.[0-9]{1,20}){1,3}"
 )
 
@@ -54,14 +55,9 @@ class Trace:
     status: str
 
 
-def _local(path: Path) -> None:
-    if str(path).startswith(("//", "\\\\")) or (os.name == "nt" and ":" in str(path)[2:]):
-        raise ValueError("use a local regular file")
-
-
 def create(path: Path) -> BinaryIO:
     """Create a new file exclusively with a private Unix mode. Never replace a trace."""
-    _local(path)
+    path = local_path(path)
     return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
                             getattr(os, "O_BINARY", 0), 0o600), "wb")
 
@@ -127,6 +123,8 @@ class Budget:
         self.seen = {}
         self.points = 0
         self.channels = {}
+        self.last_observation = {}
+        self.terminal = {}
 
     def accept(self, row: Sample) -> None:
         """Validate times, status and channel identity before accepting a sample."""
@@ -162,7 +160,27 @@ class Budget:
                 raise ValueError("invalid measurement or source")
         if len(self.channels) > MAX_SERIES:
             raise LimitExceeded("too many distinct channels")
+        if not within_capacity(row.values):
+            raise ValueError("selected processes exceed machine CPU capacity")
+        self._lifetimes(row)
         self.seen[row.source] = row
+
+    def _lifetimes(self, row: Sample) -> None:
+        # Arrival order is independent across providers. Compare observation times
+        # in both directions, including a GPU row received before an earlier exit.
+        for scope, reason in row.issues.items():
+            if scope.startswith("pid.") and reason in ("exited", "reused"):
+                end = min(row.elapsed, self.terminal.get(scope, math.inf))
+                if self.last_observation.get(scope, -1) >= end:
+                    raise ValueError("process reading at or after identity loss")
+                self.terminal[scope] = end
+        for key in row.values:
+            if not key.startswith("pid."):
+                continue
+            scope = "pid." + key.split(".")[1].partition("/")[0]
+            if row.elapsed >= self.terminal.get(scope, math.inf):
+                raise ValueError("process reading at or after identity loss")
+            self.last_observation[scope] = max(row.elapsed, self.last_observation.get(scope, -1))
 
 
 def _pairs(pairs: list[tuple[str, object]]) -> dict:
@@ -184,7 +202,7 @@ def _decode(line: bytes) -> dict:
 
 def load(path: Path) -> Trace:
     """Reject bad complete rows. A torn final row leaves earlier observations readable."""
-    _local(path)
+    path = local_path(path)
     if not stat.S_ISREG(path.stat().st_mode):
         raise ValueError("expected a regular input file")
     with path.open("rb") as stream:

@@ -28,6 +28,8 @@ _REASONS = {
     "baseline": "Waiting for a second sample",
     "unavailable": "Source unavailable",
     "missed": "Missed sampling deadline",
+    "capacity": "PID shares exceeded capacity, interval excluded",
+    "stale": "Source read took too long, readings excluded",
 }
 
 
@@ -176,7 +178,9 @@ def _section_body(name: str, signals: list[Series], panel: Panel) -> Iterator[st
     partitions = defaultdict(list)
     for (_, _, metric), members in groups.items():
         partitions[metric].append(members)
-    for metric, partitions_for_metric in partitions.items():
+    # Prefer measured frequency over the power manager's nominal reading.
+    for metric in sorted(partitions, key=lambda name: name == "reported_clock"):
+        partitions_for_metric = partitions[metric]
         if name != "compare":
             yield (f'<details><summary>{escape(METRICS[metric].title)} · '
                    f'{len(partitions_for_metric)} charts</summary><div class="cards">')

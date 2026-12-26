@@ -1,11 +1,28 @@
 """Capture contracts and adjacent-counter arithmetic, independent of the OS."""
 
+from math import fsum
 from dataclasses import dataclass, field
 from typing import Protocol
 
 MIB = 1024**2
 MAX_ROWS = 36_001
 MAX_PIDS = 16
+CPU_TOLERANCE = 0.000001  # Floating-point percentage points.
+
+
+def within_capacity(values: dict[str, float]) -> bool:
+    """Only the PID shares in the same observation may consume machine capacity."""
+    total = fsum(value for key, value in values.items() if key.startswith("pid.") and key.endswith("/cpu"))
+    return total <= 100 + CPU_TOLERANCE
+
+
+@dataclass(frozen=True, slots=True)
+class Reading:
+    """Sensor values, scoped issues and optional monotonic acquisition time."""
+
+    values: dict[str, float]
+    issues: dict[str, str] = field(default_factory=dict)
+    observed: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

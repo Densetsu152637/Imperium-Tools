@@ -4,7 +4,7 @@ import ctypes as c
 from contextlib import ExitStack
 
 from .core import MIB
-from .providers import Reading
+from .core import Reading
 from .windows import bind, system_dll
 
 _U32 = c.c_uint32
