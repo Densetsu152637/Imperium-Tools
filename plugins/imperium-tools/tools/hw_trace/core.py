@@ -38,12 +38,17 @@ class Plan:
             raise ValueError("interval must be 100–60000 ms")
         if type(self.duration_ms) is not int or not self.interval_ms <= self.duration_ms <= 86_400_000:
             raise ValueError("duration must span at least one interval and at most 24 hours")
-        if self.duration_ms // self.interval_ms >= MAX_ROWS:
+        if self.last_slot >= MAX_ROWS:
             raise ValueError("increase interval or reduce duration to at most 36000 intervals")
         if any(type(pid) is not int or not 1 <= pid <= 0xFFFFFFFF for pid in self.pids):
             raise ValueError("PID must be a positive 32-bit integer")
         if len(self.pids) > MAX_PIDS or len(set(self.pids)) != len(self.pids):
             raise ValueError("specify at most 16 distinct PIDs")
+
+    @property
+    def last_slot(self) -> int:
+        """Include the exact duration even when the final interval is shorter."""
+        return (self.duration_ms + self.interval_ms - 1) // self.interval_ms
 
 
 @dataclass(frozen=True, slots=True)

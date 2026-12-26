@@ -78,7 +78,7 @@ class StorageTests(unittest.TestCase):
         with TemporaryDirectory() as directory, patch("hw_trace.capture.samples", interrupt):
             path = Path(directory) / "trace.jsonl"
             with create(path) as stream, self.assertRaises(KeyboardInterrupt):
-                Recorder(stream, HEADER).run(Plan(1000, (8,)), None, [])
+                Recorder(stream, HEADER).run(Plan(1000, (8,)), None)
             with self.assertRaises(FileExistsError):
                 create(path)
             self.assertEqual(load(path).status, "cancelled")
@@ -88,7 +88,7 @@ class StorageTests(unittest.TestCase):
         with TemporaryDirectory() as directory, patch("hw_trace.capture.samples", return_value=[FIRST, SECOND]):
             path = Path(directory) / "short.jsonl"
             with create(path) as stream, patch("hw_trace.storage.MAX_POINTS", 2), self.assertRaises(LimitExceeded):
-                Recorder(stream, HEADER).run(Plan(1000, (8,)), None, [])
+                Recorder(stream, HEADER).run(Plan(1000, (8,)), None)
             self.assertEqual(load(path).status, "limit")
             self.assertEqual(load(path).samples, [FIRST])
 

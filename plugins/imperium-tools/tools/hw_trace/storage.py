@@ -120,6 +120,7 @@ class Budget:
 
     def __init__(self, header: Header):
         self.header = header
+        self.last_slot = Plan(header.duration_ms, (), header.periods["host"]).last_slot
         self.seen = {}
         self.points = 0
         self.channels = {}
@@ -135,16 +136,23 @@ class Budget:
         if not _number(row.elapsed, self.header.duration_ms / 1000 + 61) or not _number(row.span, 86400):
             raise ValueError("invalid sample time")
         period = self.header.periods[row.source] / 1000
-        if not row.slot * period - 1e-6 <= row.elapsed < (row.slot + 1) * period + 1e-6:
+        due = row.slot * period
+        if row.source == "host":
+            if row.slot > self.last_slot:
+                raise ValueError("host deadline outside capture plan")
+            due = min(due, self.header.duration_ms / 1000)
+        # Provider timestamps are at acquisition, which may cross a slot boundary.
+        allowance = 0 if row.source == "host" else row.span
+        if not due - 1e-6 <= row.elapsed < due + period + allowance + 1e-6:
             raise ValueError("source slot does not match elapsed time")
-        if row.source == "host" and row.slot * self.header.periods["host"] > self.header.duration_ms:
-            raise ValueError("host deadline outside capture plan")
         last = self.seen.get(row.source)
         if last and (row.slot <= last.slot or row.elapsed <= last.elapsed):
             raise ValueError("out-of-order sample")
         if not isinstance(row.values, dict) or len(row.values) > MAX_SERIES:
             raise LimitExceeded("too many channels")
         _check_issues(row, self.header)
+        if row.values and (row.span >= period or row.issues.get(row.source) == "stale"):
+            raise ValueError("stale observation has readings")
         self.points += len(row.values) + len(row.issues)
         if self.points > MAX_POINTS:
             raise LimitExceeded("too many samples")
@@ -229,7 +237,7 @@ def read_trace(stream: BinaryIO) -> Trace:
         if header is None:
             header = _header(row)
             budget = Budget(header)
-        elif row.keys() == {"end"} and row["end"] in ("complete", "cancelled", "limit"):
+        elif row.keys() == {"end"} and row["end"] in ("complete", "cancelled", "limit", "timeout", "worker-error", "missed"):
             status = row["end"]
         elif row.keys() == Sample.__annotations__.keys():
             sample = Sample(**row)
@@ -239,6 +247,8 @@ def read_trace(stream: BinaryIO) -> Trace:
             raise ValueError("invalid trace row")
     if header is None or "host" not in budget.seen:
         raise ValueError("trace contains no complete host observations")
+    if status == "complete" and budget.seen["host"].slot != budget.last_slot:
+        status = "missed"
     return Trace(header, samples, status)
 
 

@@ -9,7 +9,7 @@ from pathlib import Path
 if not __package__:  # Python's directory entry point puts hw_trace itself on sys.path.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from hw_trace.capture import capture
+from hw_trace.capture import IncompleteCapture, capture
 from hw_trace.core import Plan
 from hw_trace.storage import LimitExceeded
 
@@ -65,6 +65,9 @@ def main(argv: list[str] | None = None) -> int:
     except LimitExceeded as error:
         print(f"Stopped at a size limit. {error}. Try a shorter capture.", file=sys.stderr)
         return 3
+    except IncompleteCapture as error:
+        print(error, file=sys.stderr)
+        return 4
     except FileExistsError:
         print("Output already exists. Choose a new file.", file=sys.stderr)
     except OSError:

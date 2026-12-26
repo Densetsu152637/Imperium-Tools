@@ -30,9 +30,10 @@ class FakeReader:
 
 class SamplingTests(unittest.TestCase):
     def test_late_observation_uses_actual_time_and_whole_machine_capacity(self):
-        reader = FakeReader([0, 0])
+        reader = FakeReader([0, 0, 0])
         clock = Clock(lambda: reader.time, lambda delay: reader.wait(delay + 0.25))
-        baseline, point = samples(Plan(750, (9,)), reader, clock, 0)
+        baseline, point, tail = samples(Plan(1000, (9,)), reader, clock, 0)
+        self.assertEqual(tail.slot, 2)
         self.assertEqual(baseline.values, {"pid.9/ram": 1})
         self.assertEqual(point.elapsed, 0.75)
         self.assertEqual(point.values["machine/cpu"], 25)
@@ -45,6 +46,8 @@ class SamplingTests(unittest.TestCase):
         rows = list(samples(Plan(2000, (9,)), reader, clock, 0))
         self.assertEqual([row.slot for row in rows], [0, 3, 4])
         self.assertEqual(rows[0].span, 1.2)
+        self.assertEqual(rows[0].issues["host"], "stale")
+        self.assertFalse(rows[0].values)
         self.assertEqual(rows[1].issues["schedule"], "missed")
         self.assertEqual(rows[1].values, {"pid.9/ram": 1})
         self.assertEqual(rows[2].values["pid.9/cpu"], 25)
@@ -86,6 +89,13 @@ class SamplingTests(unittest.TestCase):
         self.assertEqual(measure(Observation(1, 1, changed), Observation(0, 0, initial)), {})
         self.assertEqual(measure(Observation(2, 2, final), Observation(1, 1, changed)),
                          {"machine/cpu": 75})
+
+    def test_incomplete_final_interval_lands_on_duration_and_uses_actual_delta(self):
+        reader = FakeReader([0, 0, 0])
+        rows = list(samples(Plan(119000, (9,), 60000), reader, Clock(lambda: reader.time, reader.wait), 0))
+        self.assertEqual([row.elapsed for row in rows], [0, 60, 119])
+        self.assertEqual([row.slot for row in rows], [0, 1, 2])
+        self.assertEqual(rows[-1].values["pid.9/read"], 1000)
 
     def test_invalid_plans(self):
         self.assertEqual(Plan(1000).interval_ms, 500)

@@ -26,7 +26,7 @@ class Window:
 def time_range(trace: Trace, start: float, stop: float | None) -> Window:
     """Validate the requested elapsed window, retaining missed final slots as gaps."""
     end = max(row.elapsed for row in trace.samples)
-    if trace.status == "complete":
+    if trace.status in ("complete", "missed", "timeout", "worker-error"):
         end = max(end, trace.header.duration_ms / 1000)
     end = max(end, trace.header.periods["host"] / 1000)
     right = stop if stop is not None else end
@@ -103,7 +103,7 @@ def statistics(series: Series) -> Stats | None:
 def _point(row: Sample, previous: Sample | None, window: Window, signal: Series,
            value: float) -> Point | None:
     if signal.interval:
-        if previous is None or row.slot != previous.slot + 1:
+        if previous is None or row.slot != previous.slot + 1 or previous.issues.get(row.source) == "stale":
             return None
         begin = max(previous.elapsed, window.start)
         end = min(row.elapsed, window.stop)

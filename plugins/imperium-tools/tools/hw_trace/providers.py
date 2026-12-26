@@ -1,14 +1,13 @@
-"""Independent, bounded Windows counter readers owned by the foreground capture."""
+"""Windows source factories and acquisition timing, independent of worker transport."""
 
-from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
-from queue import Empty, Full, Queue
 from threading import Event
 from time import monotonic
 
 from .core import Reading
+from .metrics import METRICS
 from .schedule import Sample
 
 
@@ -21,79 +20,90 @@ class Source:
     open_reader: Callable[[ExitStack], Callable[[], Reading]]
 
 
-def windows_sources(interval_ms: int, active: Callable[[], set[int]], os_only: bool) -> list[Source]:
-    """Use Windows counters and, unless excluded, direct system display-driver APIs."""
-    from .pdh import PdhReader
+def windows_periods(interval_ms: int, os_only: bool) -> dict[str, int]:
+    """Set the per-source cadence without probing or loading native interfaces."""
+    periods = {"host": interval_ms, "pdh": max(1000, interval_ms), "wddm": interval_ms}
+    if not os_only:
+        periods.update(nvapi=max(1000, interval_ms), nvml=max(500, interval_ms))
+    return periods
 
+
+def windows_sources(interval_ms: int, active: Callable[[], set[int]], os_only: bool) -> list[Source]:
+    """Use native Windows counters and, unless excluded, system display-driver APIs."""
+    from .pdh import PdhReader
     from .wddm import WddmReader
 
-    slow = max(1000, interval_ms)
-    result = [Source("pdh", slow, lambda stack: PdhReader(stack, active).read)]
-    result.append(Source("wddm", interval_ms, lambda stack: WddmReader(stack).read))
+    periods = windows_periods(interval_ms, os_only)
+    sources = [
+        Source("pdh", periods["pdh"], lambda stack: PdhReader(stack, active).read),
+        Source("wddm", periods["wddm"], lambda stack: WddmReader(stack).read),
+    ]
     if not os_only:
         from .nvidia import NvApi, Nvml
 
-        result.extend([
-            Source("nvapi", slow, lambda stack: NvApi(stack).read),
-            Source("nvml", max(500, interval_ms), lambda stack: Nvml(stack).read),
+        sources.extend([
+            Source("nvapi", periods["nvapi"], lambda stack: NvApi(stack).read),
+            Source("nvml", periods["nvml"], lambda stack: Nvml(stack).read),
         ])
-    return result
+    return sources
 
 
-class Background:
-    """At most one in-flight call per source. A dropped row creates a visible slot gap."""
+@dataclass(frozen=True, slots=True)
+class Session:
+    """A shared monotonic timebase, cancellation signal and bounded record sink."""
 
-    def __init__(self, sources: list[Source], start: float, stack: ExitStack):
-        self.start = start
-        self.stop = Event()
-        self.queues = [Queue(maxsize=4) for _ in sources]
-        pool = stack.enter_context(ThreadPoolExecutor(max_workers=max(1, len(sources))))
-        # Stop workers and join before closing the process handles they consult.
-        stack.callback(self.stop.set)
-        self.futures = [pool.submit(self._worker, source, queue)
-                        for source, queue in zip(sources, self.queues, strict=True)]
+    start: float
+    deadline: float
+    stop: Event
+    emit: Callable[[Sample], None]
 
-    def _worker(self, source: Source, queue: Queue[Sample]) -> None:
-        period = source.period_ms / 1000
-        with ExitStack() as resources:
-            try:
-                read = source.open_reader(resources)
-            except (OSError, AttributeError):
-                elapsed = monotonic() - self.start
-                queue.put_nowait(Sample(source.name, int(elapsed / period), elapsed, 0, {},
-                                       {source.name: "unavailable"}))
+
+def observation(source: Source, timing: Session, reading: Reading,
+                bounds: tuple[float, float], previous: Sample | None) -> Sample:
+    """Use PDH's collection midpoint or the completed gauge read, never a future value."""
+    began, end = bounds
+    period = source.period_ms / 1000
+    span = end - began
+    slot = int((began - timing.start) / period)
+    observed = reading.observed if reading.observed is not None else end
+    if span >= period or not began <= observed <= end or observed > timing.deadline:
+        return Sample(source.name, slot, end - timing.start, span, {}, {source.name: "stale"})
+    issues = dict(reading.issues)
+    values = reading.values
+    if previous is not None and previous.slot + 1 != slot:
+        issues["schedule"] = "missed"
+    if source.name == "pdh" and (
+        previous is None or previous.slot + 1 != slot or previous.issues.get("pdh") == "stale"
+    ):
+        # Don't charge a delta to the first useful point following a stale baseline.
+        values = {key: value for key, value in values.items()
+                  if not METRICS[key.split("/")[1]].interval and not key.endswith("/gpu")}
+    return Sample(source.name, slot, observed - timing.start, span, values, issues)
+
+
+def sample_source(source: Source, session: Session) -> None:
+    """One persistent reader per thread, scheduled no faster than its source permits."""
+    period = source.period_ms / 1000
+    with ExitStack() as resources:
+        try:
+            read = source.open_reader(resources)
+        except (OSError, AttributeError):
+            elapsed = monotonic() - session.start
+            session.emit(Sample(source.name, int(elapsed / period), elapsed, 0, {},
+                                {source.name: "unavailable"}))
+            return
+        previous = None
+        while not session.stop.is_set():
+            began = monotonic()
+            if began >= session.deadline:
                 return
-            slot = -1
-            while not self.stop.is_set():
-                began = monotonic()
-                elapsed = began - self.start
-                slot = max(slot + 1, int(elapsed / period))
-                try:
-                    point = read()
-                except (OSError, ValueError):
-                    point = Reading({}, {source.name: "unavailable"})
-                span = monotonic() - began
-                try:
-                    queue.put_nowait(Sample(source.name, slot, elapsed, span,
-                                            point.values, point.issues))
-                except Full:
-                    pass  # Slot indices disclose exactly where samples were dropped.
-                while (remaining := began + period - monotonic()) > 0:
-                    if self.stop.wait(remaining):
-                        return
-
-    def drain(self) -> Iterator[Sample]:
-        """Return available rows in per-source order without blocking the host."""
-        for queue in self.queues:
-            for _ in range(queue.maxsize):
-                try:
-                    yield queue.get_nowait()
-                except Empty:
-                    break
-
-    def finish(self) -> Iterator[Sample]:
-        """Stop readers, surface unexpected errors and return their last available rows."""
-        self.stop.set()
-        for future in self.futures:
-            future.result()
-        yield from self.drain()
+            try:
+                point = read()
+            except (OSError, ValueError):
+                point = Reading({}, {source.name: "unavailable"})
+            previous = observation(source, session, point, (began, monotonic()), previous)
+            session.emit(previous)
+            due = min(began + period, session.deadline)
+            while (remaining := due - monotonic()) > 0:
+                if session.stop.wait(remaining):
+                    return

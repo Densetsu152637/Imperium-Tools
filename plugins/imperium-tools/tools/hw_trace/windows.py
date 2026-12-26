@@ -2,6 +2,7 @@
 
 import ctypes as c
 import struct
+from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
 
@@ -157,6 +158,20 @@ def _pin(calls: _Calls, pid: int, stack: ExitStack) -> WindowsTarget:
     return WindowsTarget(calls, handle, times[0] if times else None, "unavailable")
 
 
+def pinned_processes(tokens: dict[str, str | None], stack: ExitStack) -> Callable[[], set[int]]:
+    """Recheck creation tokens after opening fresh handles in the provider process."""
+    calls = _Calls()
+    pinned = {}
+    for key, token in tokens.items():
+        if token is None:
+            continue
+        pid = int(key)
+        target = _pin(calls, pid, stack)
+        if target.start is not None and str(target.start) == token:
+            pinned[pid] = target
+    return lambda: {pid for pid, target in pinned.items() if target.active()}
+
+
 def _cpu_times(calls: _Calls, count: int) -> dict[str, Cpu]:
     if not 0 < count <= 64:
         return {}
@@ -194,10 +209,6 @@ class WindowsReader:
         self.targets = {pid: _pin(self.calls, pid, stack) for pid in pids}
         self.starts = {pid: value.start for pid, value in self.targets.items()}
         self.module_rates = _firmware(self.calls)
-
-    def active(self) -> set[int]:
-        """Return only explicit targets still bound to their original handles."""
-        return {pid for pid, target in self.targets.items() if target.active()}
 
     def read(self) -> Snapshot:
         """Get current machine, logical processor and bound process counters."""

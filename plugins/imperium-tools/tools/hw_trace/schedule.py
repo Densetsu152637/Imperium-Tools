@@ -30,23 +30,28 @@ class Sample:
 
 def _deadlines(plan: Plan, clock: Clock, start: float) -> Iterator[tuple[int, float]]:
     interval = plan.interval_ms / 1000
-    last = plan.duration_ms // plan.interval_ms
+    duration = plan.duration_ms / 1000
     slot = 0
-    while slot <= last:
-        remaining = start + slot * interval - clock.now()
-        while remaining > 0:
+    while slot <= plan.last_slot:
+        due = min(duration, slot * interval)
+        while (remaining := start + due - clock.now()) > 0:
             clock.wait(remaining)
-            remaining = start + slot * interval - clock.now()
         elapsed = clock.now() - start
-        # A late wake-up belongs to the current slot, never to missed deadlines.
-        slot = max(slot, floor(elapsed / interval))
-        if slot > last:
+        if elapsed >= duration + interval:
             break
+        # A late wake-up can cover the end, never several backdated samples.
+        if elapsed >= duration:
+            slot = plan.last_slot
+        else:
+            slot = max(slot, floor(elapsed / interval))
         yield slot, elapsed
-        # A slow read or flush must not cause an immediate burst of catch-up polls.
+        if slot == plan.last_slot:
+            break
         finished = clock.now() - start
-        slot = max(slot + 1, floor(finished / interval) + 1)
-        if slot * interval - elapsed < interval / 2:
+        if finished > duration:
+            break
+        slot = min(plan.last_slot, max(slot + 1, floor(finished / interval) + 1))
+        if slot != plan.last_slot and slot * interval - elapsed < interval / 2:
             slot += 1
 
 
@@ -66,6 +71,12 @@ def samples(plan: Plan, reader: Reader, clock: Clock, start: float) -> Iterator[
                 issues["schedule"] = "missed"
             if data.topology != previous.data.topology:
                 issues["machine"] = "topology"
+        if span >= plan.interval_ms / 1000:
+            yield Sample("host", slot, elapsed, span, {}, {**issues, "host": "stale"})
+            previous = None
+            continue
+        if previous is None and slot:
+            issues["schedule"] = "missed"
         values = measure(current, previous)
         if not within_capacity(values):
             issues["cpu"] = "capacity"

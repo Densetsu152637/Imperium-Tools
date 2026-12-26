@@ -1,4 +1,4 @@
-"""Explicit foreground recording. Never launch a workload, helper program or service."""
+"""Foreground recording. Only slow native APIs run in a private, bounded child."""
 
 import os
 import sys
@@ -10,9 +10,14 @@ from time import monotonic
 from typing import BinaryIO
 
 from .core import Plan, Reader
-from .providers import Background, Source, windows_sources
+from .providers import windows_periods
 from .schedule import Clock, Sample, samples
 from .storage import SCHEMA, Budget, Header, LimitExceeded, create, write_record
+from .transport import ProviderWorker
+
+
+class IncompleteCapture(ValueError):
+    """A terminal marker records why the requested period was not fully captured."""
 
 
 class Recorder:
@@ -23,69 +28,85 @@ class Recorder:
         self.budget = Budget(header)
         self.sync_after = monotonic() + 2
         self.host_count = 0
+        self.at_boundary = True
         write_record(stream, {"schema": SCHEMA, **asdict(header)})
 
     def append(self, sample: Sample) -> None:
-        """Commit a complete observation within all reader limits."""
+        """Commit one observation. A torn write must never receive a terminal marker."""
         self.budget.accept(sample)
-        write_record(self.stream, asdict(sample))
+        self.at_boundary = False
+        try:
+            write_record(self.stream, asdict(sample))
+        except LimitExceeded:
+            # Capacity rejection precedes the first byte of the line.
+            self.at_boundary = True
+            raise
+        self.at_boundary = True
         if sample.source == "host":
             self.host_count += 1
         if monotonic() >= self.sync_after:
             os.fsync(self.stream.fileno())
             self.sync_after = monotonic() + 2
 
-    def run(self, plan: Plan, reader: Reader, sources: list[Source]) -> int:
-        """Complete or mark the recoverable prefix as cancelled or capacity-limited."""
-        status = "complete"
-        try:
-            with ExitStack() as stack:
-                start = monotonic()
-                workers = Background(sources, start, stack)
-                for row in samples(plan, reader, Clock(), start):
-                    self.append(row)
-                    for extra in workers.drain():
-                        self.append(extra)
-                for extra in workers.finish():
+    def _collect(self, plan: Plan, reader: Reader) -> str:
+        with ExitStack() as stack:
+            worker = ProviderWorker(self.budget.header, stack)
+            start = monotonic()
+            worker.start(start)
+            for row in samples(plan, reader, Clock(wait=worker.wait), start):
+                self.append(row)
+                for extra in worker.drain():
                     self.append(extra)
+            worker.close()
+            for extra in worker.drain():
+                self.append(extra)
+            if worker.status:
+                return worker.status
+        last = self.budget.seen.get("host")
+        if last is None or last.slot != plan.last_slot or last.issues.get("host") == "stale":
+            return "missed"
+        return "complete"
+
+    def run(self, plan: Plan, reader: Reader) -> int:
+        """Complete or mark a recoverable prefix, including cancellation and timeouts."""
+        status = None
+        try:
+            status = self._collect(plan, reader)
         except KeyboardInterrupt:
             status = "cancelled"
             raise
         except LimitExceeded:
             status = "limit"
             raise
-        except BaseException:
-            # A partial file without a terminal marker is recognized on reopening.
-            status = None
-            raise
         finally:
-            if status and self.host_count:
+            if status and self.at_boundary and self.host_count:
                 write_record(self.stream, {"end": status})
                 os.fsync(self.stream.fileno())
         if not self.host_count:
-            raise ValueError("no host reading before the deadline, increase duration")
+            raise IncompleteCapture("No host observation. Try a longer duration.")
+        if status != "complete":
+            raise IncompleteCapture(f"Partial hardware trace saved ({status}).")
         return self.host_count
 
 
 def capture(plan: Plan, output: Path, os_only: bool = False) -> int:
     """Bind explicit targets for a single capture and close resources on every exit."""
     with ExitStack() as stack:
-        sources = []
         if sys.platform == "win32":
             from .windows import WindowsReader
 
             reader = WindowsReader(plan.pids, stack)
-            sources = windows_sources(plan.interval_ms, reader.active, os_only)
+            periods = windows_periods(plan.interval_ms, os_only)
         elif sys.platform == "linux":
             from .linux import LinuxReader
 
             reader = LinuxReader(plan.pids)
+            periods = {"host": plan.interval_ms}
         else:
             raise ValueError("capture requires Windows or Linux. Offline reports are portable")
-        periods = {"host": plan.interval_ms, **{source.name: source.period_ms for source in sources}}
         targets = {str(pid): str(start) if start is not None else None
                    for pid, start in reader.starts.items()}
         header = Header(sys.platform, datetime.now(timezone.utc).isoformat(), plan.duration_ms,
                         periods, targets, reader.module_rates)
         with create(output) as stream:
-            return Recorder(stream, header).run(plan, reader, sources)
+            return Recorder(stream, header).run(plan, reader)
