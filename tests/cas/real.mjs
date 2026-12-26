@@ -44,6 +44,7 @@ writeFileSync(determinant, JSON.stringify({
 }));
 const fileResult = expect(cas(['run', '--file', determinant]), 0).stdout;
 assert.match(fileResult, /^a: 18$/m);
+const rectangle = '[[1,2,3],[4,5,6]]';
 for (const [tool, shell, args] of [
   ['Bash', windows ? 'C:\\Program Files\\Git\\bin\\bash.exe' : 'bash', ['-c']],
   ['PowerShell', windows ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-NonInteractive', '-Command']],
@@ -60,6 +61,23 @@ for (const [tool, shell, args] of [
   const rewritten = answer({ tool_name: tool, tool_input: { command: corrected }, cwd: work }, { env });
   const direct = expect(spawnSync(shell, [...args, rewritten.updatedInput.command], { env, cwd: work, encoding: 'utf8', timeout: 600_000 }), 0);
   assert.equal(direct.stdout, fileResult);
+
+  const wrapped = `node '${join(TOOLS, 'cas.mjs')}' matrix 'Matrix(${rectangle})' --operation 'transpose' --json`;
+  const missing = `node '${join(TOOLS, 'cas.mjs')}' limit 'sin(x)/x' --variables 'x'`;
+  for (const [invalid, expected, example] of [
+    [wrapped, '[[1, 4], [2, 5], [3, 6]]', false],
+    [missing, '1', true],
+  ]) {
+    const refused = answer({ tool_name: tool, tool_input: { command: invalid }, cwd: work }, { env });
+    assert.equal(refused.permissionDecision, 'deny');
+    const advice = refused.permissionDecisionReason.split('\n').at(-1);
+    assert.equal(advice.startsWith('Example: '), example);
+    const command = advice.replace(/^Example: /, '');
+    const checked = answer({ tool_name: tool, tool_input: { command }, cwd: work }, { env });
+    const result = expect(spawnSync(shell, [...args, checked.updatedInput.command], { env, cwd: work, encoding: 'utf8', timeout: 600_000 }), 0).stdout;
+    if (example) assert.match(result, /^a: 1$/m);
+    else assert.equal(JSON.parse(result).results[0].text, expected);
+  }
 }
 const batch = join(work, 'batch.json');
 const calculations = Array.from({ length: 10 }, (_, index) => ({ id: `c${index}`, function: 'expand', args: { expression: `(x + ${index})^3` } }));

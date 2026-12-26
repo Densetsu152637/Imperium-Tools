@@ -5,7 +5,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { CAS_ENTRY as OWN, exampleCall, MATRIX_OPERATIONS } from './direct-examples.mjs';
 import { direct, FORMULAS, mark, Usage } from './main.mjs';
-import { CHANGES, MAX_LENGTH, normalise, Refused } from './normalise.mjs';
+import { CHANGES, normalise, Refused } from './normalise.mjs';
 import { inside, toolFolder } from './programs.mjs';
 
 
@@ -60,7 +60,6 @@ class Deny extends Error {}
 const shown = (character) => (/^[!-~]$/.test(character) ? `\`${character}\`` : `the character U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`);
 const HOW = 'write only the formula in single quotes, or use `run --file`';
 const wordLabel = (word) => /^[A-Za-z0-9_.,+-]{1,80}$/.test(word) ? `'${word}'` : 'the supplied word';
-const canQuote = (text) => FORMULA.test(text) && text.length <= MAX_LENGTH;
 
 /** The words of a line: plain, `'single'` or `"double"`, with nothing but spaces between them. */
 function words(line) {
@@ -176,20 +175,8 @@ function rebuild(name, { formulas, values }) {
     return result.text;
   };
   const unquoted = formulas.find((word) => word.quote !== "'");
-  if (unquoted) {
-    if (name === 'matrix' && unquoted === formulas[1] && OPERATIONS(unquoted.text)) {
-      const matrix = formulas[0].text.trim();
-      const corrected = formulas.length === 2 && !values.size && /^\[ *\[/.test(matrix) && canQuote(matrix)
-        ? exampleCall(name, `'${matrix}' --operation '${unquoted.text}'`)
-        : exampleCall(name);
-      throw new Deny(`matrix: write '${unquoted.text}' as --operation '${unquoted.text}'.\n${corrected}`);
-    }
-    throw new Deny(`write ${wordLabel(unquoted.text)} in plain single quotes`);
-  }
+  if (unquoted) throw new Deny(`write ${wordLabel(unquoted.text)} in plain single quotes`);
   const texts = formulas.map((word) => formula(word.text));
-  if (name === 'matrix' && /^Matrix *\(/.test(texts[0] ?? '')) {
-    throw new Deny("matrix: 'Matrix' is an unsupported wrapper. Write the rows in plain nested brackets.");
-  }
   const signed = {};
   const flags = [];
   for (const [key, value] of values) {
@@ -224,6 +211,74 @@ function rebuild(name, { formulas, values }) {
     }
   }
   return { items, check };
+}
+
+function missingInput(name, { formulas, values }) {
+  if (name === 'limit' && !values.get('to')?.trim()) return 'limit also needs --to followed by the point of approach.';
+  if (name === 'integrate' && values.has('lower') !== values.has('upper')) return 'A definite integral needs both --lower and --upper.';
+  if (name === 'matrix' && values.get('operation')?.trim() === 'solve' && !formulas[1]?.text.trim()) return "Matrix solve also needs a second quoted formula for the right-hand side.";
+  return null;
+}
+
+/** Recheck and serialize corrections through the same guards as a normal call. */
+function correction(name, split) {
+  const missing = missingInput(name, split);
+  if (missing) return { missing };
+  if (QUOTES.test(OWN)) return {};
+  try {
+    const { items } = rebuild(name, split);
+    const markIndex = items.findIndex((item) => item.option === 'changed' || item.option === 'check');
+    const unsigned = items.slice(0, markIndex).map((item) => item.option ? item : { value: item.value.trim() });
+    return { line: assemble('bash', null, name, unsigned) };
+  } catch (error) {
+    if (error instanceof Deny) return {};
+    throw error;
+  }
+}
+
+function optionCorrection(name, rest, extra) {
+  const following = rest[extra + 1];
+  const counts = following && (following.quote === "'" || !following.text.startsWith('--')) ? [1, 2] : [1];
+  const candidates = counts.flatMap((count) => {
+    try {
+      const split = parts(rest.toSpliced(extra, count), OPTIONS[name]);
+      return split.problem ? [] : [correction(name, split)];
+    } catch (error) {
+      if (error instanceof Deny) return [];
+      throw error;
+    }
+  });
+  const lines = new Set(candidates.map((candidate) => candidate.line).filter(Boolean));
+  if (lines.size === 1) return { line: [...lines][0] };
+  return { missing: !lines.size ? candidates.find((candidate) => candidate.missing)?.missing : undefined };
+}
+
+function matrixCorrection({ formulas, values }) {
+  const first = formulas[0]?.text.trim();
+  const wrapped = /^Matrix\s*\(/.test(first ?? '');
+  const inner = /^Matrix\s*\(\s*(\[\s*\[[\s\S]*\])\s*\)$/.exec(first ?? '')?.[1];
+  const bareIndex = formulas.findIndex((word, index) => index > 0 && word.quote !== "'" && OPERATIONS(word.text));
+  if (!wrapped && bareIndex < 0) return null;
+
+  const operation = formulas[bareIndex]?.text;
+  const duplicate = operation && values.has('operation');
+  const wrapperHint = wrapped ? "'Matrix' is an unsupported wrapper. Write the rows in plain nested brackets." : '';
+  const operationHint = duplicate
+    ? `Remove the positional '${operation}' and choose a single --operation value.`
+    : operation ? `Write '${operation}' as --operation '${operation}'.` : '';
+  const reason = [wrapperHint, operationHint].filter(Boolean).join(' ');
+  if ((wrapped && (!inner || formulas[0].quote !== "'")) || duplicate) return { reason };
+
+  const rows = wrapped ? formulas.with(0, { text: inner, quote: "'" }) : formulas;
+  const repaired = operation
+    ? { formulas: rows.toSpliced(bareIndex, 1), values: new Map([...values, ['operation', operation]]) }
+    : { formulas: rows, values };
+  return { reason, ...correction('matrix', repaired) };
+}
+
+function correctionReason(name, reason, { line, missing } = {}) {
+  const message = `${name}: ${reason}${missing ? ` ${missing}` : ''}`;
+  return line ? `${message}\n${line}` : message;
 }
 
 /** Automatic approval: off unless the user wrote it into the tool's settings file by hand. */
@@ -271,19 +326,16 @@ export function answer(input, given = {}) {
     const split = parts(rest, OPTIONS[name]);
     if (split.problem) {
       if (calculation || split.missing) {
-        const formula = rest[0];
-        const optionValue = rest[2];
-        const trailingOption = split.extra === 1 && rest.length <= 3 && (optionValue?.quote === "'" || !optionValue?.text.startsWith('--'));
-        const correction = FORMULAS[name]?.length === 1 && trailingOption && formula?.quote === "'" && canQuote(formula.text)
-          ? `\n${exampleCall(name, `'${formula.text}'`)}`
-          : '';
-        throw new Deny(`${name} ${split.problem}${correction}`);
+        const corrected = calculation && split.extra !== undefined ? optionCorrection(name, rest, split.extra) : undefined;
+        throw new Deny(correctionReason(name, split.problem, corrected));
       }
       return null;
     }
     // Non-calculation commands other than status stay as written and keep the host's usual checks.
     if (name !== 'status' && !calculation) return null;
     if (QUOTES.test(OWN)) throw new Deny('the plugin folder has a quote in its name, so the direct form is off; use `run --file`');
+    const matrix = name === 'matrix' ? matrixCorrection(split) : null;
+    if (matrix) throw new Deny(correctionReason(name, matrix.reason, matrix));
     const built = rebuild(name, split);
     const sent = split.values.get('check');
     if (sent !== undefined && sent.trim() !== built.check) throw new Deny('the --check mark does not fit the line; write the call without --check and --changed');

@@ -106,7 +106,7 @@ for (const shell of SHELLS) {
       assert.equal(ask(found.updatedInput.command, shell.tool), null);
       const unwritten = run(shell, raw);
       assert.equal(unwritten.status, 2, unwritten.stderr);
-      assert.match(unwritten.stderr, /hook is not active/);
+      assert.match(unwritten.stderr, /direct call arrived without the hook mark/);
       assert.equal(written.hit || unwritten.hit, false);
     }
   });
@@ -227,6 +227,7 @@ test('calculation option refusals name the option and give a runnable direct-for
     ["simplify 'x' --outer 'other'", /'other' for '--outer'/],
     ["differentiate 'x' --order 'two'", /'two' for '--order'/],
     ["simplify 'x' --variables 'x'", /does not take the option '--variables'/],
+    ["limit 'sin(x)/x' --variables 'x'", /'--variables'.*limit also needs --to/],
     ["evaluate 'x' --digits", /needs a value for '--digits'/],
   ]) {
     for (const shell of SHELLS) {
@@ -235,7 +236,11 @@ test('calculation option refusals name the option and give a runnable direct-for
       assert.equal(found.updatedInput, undefined);
       assert.match(found.permissionDecisionReason, reason);
       const suggested = found.permissionDecisionReason.split('\n').at(-1).replace(/^Example: /, '');
-      if (rest.includes('--variables')) assert.equal(suggested, call("simplify 'x'"));
+      if (rest.startsWith('simplify') && rest.includes('--variables')) assert.equal(suggested, call("simplify 'x'"));
+      if (rest.startsWith('limit')) {
+        assert.match(found.permissionDecisionReason, /\nExample: /);
+        assert.equal(suggested, call("limit 'sin(x)/x' --variable 'x' --to '0'"));
+      }
       assert.ok(ask(suggested, shell.tool)?.updatedInput, suggested);
     }
   }
@@ -250,17 +255,27 @@ test('unknown non-calculation options keep the host decision', () => {
 test('matrix refusals identify a bare operation and an unsupported wrapper', () => {
   const matrix = '[[2,1,0],[1,3,1],[0,1,4]]';
   for (const shell of SHELLS) {
-    const bare = ask(call(`matrix '${matrix}' det`), shell.tool);
+    const bare = ask(call(`matrix '${matrix}' det --json`), shell.tool);
     assert.equal(bare.permissionDecision, 'deny');
-    assert.match(bare.permissionDecisionReason, /write 'det' as --operation 'det'/);
+    assert.match(bare.permissionDecisionReason, /Write 'det' as --operation 'det'/);
     const corrected = bare.permissionDecisionReason.split('\n').at(-1);
-    assert.equal(corrected, call(`matrix '${matrix}' --operation 'det'`));
+    assert.equal(corrected, call(`matrix '${matrix}' --operation 'det' --json`));
     assert.ok(ask(corrected, shell.tool)?.updatedInput);
 
-    const wrapped = ask(call(`matrix 'Matrix(${matrix})' --operation 'det'`), shell.tool);
+    const wrapped = ask(call(`matrix 'Matrix(${matrix})' --operation 'transpose' --latex`), shell.tool);
     assert.equal(wrapped.permissionDecision, 'deny');
     assert.match(wrapped.permissionDecisionReason, /'Matrix'.*plain nested brackets/);
-    const example = wrapped.permissionDecisionReason.split('\n').at(-1).replace(/^Example: /, '');
-    assert.ok(ask(example, shell.tool)?.updatedInput);
+    const unwrapped = wrapped.permissionDecisionReason.split('\n').at(-1);
+    assert.equal(unwrapped, call(`matrix '${matrix}' --operation 'transpose' --latex`));
+    assert.ok(ask(unwrapped, shell.tool)?.updatedInput);
+
+    const unsuited = ask(call("matrix 'Matrix(2)' --operation 'rank'"), shell.tool);
+    assert.match(unsuited.permissionDecisionReason, /plain nested brackets.*\nExample: /);
   }
+});
+
+test('an unknown option correction keeps valid later arguments', () => {
+  const found = ask(call("limit 'sin(x)/x' --variables 'x' --to '0' --json"));
+  assert.equal(found.permissionDecision, 'deny');
+  assert.equal(found.permissionDecisionReason.split('\n').at(-1), call("limit 'sin(x)/x' --to '0' --json"));
 });
