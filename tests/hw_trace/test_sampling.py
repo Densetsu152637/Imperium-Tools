@@ -2,6 +2,7 @@
 
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins/imperium-tools/tools"))
@@ -69,6 +70,22 @@ class SamplingTests(unittest.TestCase):
         for target in (Target("denied"), Target("exited"), Target("reused"), Target("ok", 42, 20)):
             current = Snapshot({"machine": Cpu(50, 80)}, {9: target})
             self.assertEqual(set(measure(Observation(1, 1, current), old)), {"machine/cpu"})
+
+    def test_wall_clock_changes_do_not_perturb_elapsed_time_or_cpu(self):
+        reader = FakeReader([0, 0, 0])
+        clock = Clock(lambda: reader.time, reader.wait)
+        with patch("time.time", side_effect=[86400, 0, -86400]):
+            rows = list(samples(Plan(1000, (9,)), reader, clock, 0))
+        self.assertEqual([r.elapsed for r in rows], [0, 0.5, 1])
+        self.assertEqual([r.values["pid.9/cpu"] for r in rows[1:]], [25, 25])
+
+    def test_topology_change_requires_a_new_baseline(self):
+        initial = Snapshot({"machine": Cpu(0, 0)}, {}, topology=(1, 2))
+        changed = Snapshot({"machine": Cpu(4, 8)}, {}, topology=(1, 4))
+        final = Snapshot({"machine": Cpu(10, 16)}, {}, topology=(1, 4))
+        self.assertEqual(measure(Observation(1, 1, changed), Observation(0, 0, initial)), {})
+        self.assertEqual(measure(Observation(2, 2, final), Observation(1, 1, changed)),
+                         {"machine/cpu": 75})
 
     def test_invalid_plans(self):
         self.assertEqual(Plan(1000).interval_ms, 500)

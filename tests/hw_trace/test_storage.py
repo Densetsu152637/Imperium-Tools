@@ -60,7 +60,9 @@ class StorageTests(unittest.TestCase):
     def test_unknown_pid_out_of_bounds_and_false_zero(self):
         for row in (
             replace(FIRST, source="pdh"), replace(FIRST, span=-1), replace(FIRST, elapsed=True),
-            replace(FIRST, slot=False), replace(FIRST, values={"pid.9/ram": 1}),
+            replace(FIRST, slot=False), replace(FIRST, slot=3, elapsed=1.5),
+            replace(FIRST, slot=0, elapsed=0.75), replace(FIRST, slot=1, elapsed=0),
+            replace(FIRST, values={"pid.9/ram": 1}),
             replace(FIRST, values={"pid.8/cpu": 101}), replace(FIRST, values={"pid.8/cpu": False}),
             replace(FIRST, values={"pid.8/ram": 0}, issues={"pid.8": "denied"}),
             replace(FIRST, issues={"pid.9": "exited"}), replace(FIRST, issues={"machine": "<x>"}),

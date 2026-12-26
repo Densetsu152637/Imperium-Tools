@@ -1,4 +1,4 @@
-"""Exclusive, bounded JSON Lines storage. Each complete line is independently durable."""
+"""Exclusive, bounded JSON Lines storage with an independently readable prefix."""
 
 import json
 import math
@@ -71,15 +71,17 @@ def _number(value: object, maximum: float) -> bool:
 
 
 def _header(row: dict) -> Header:
-    if row.pop("schema", None) != SCHEMA or row.keys() != Header.__annotations__.keys():
+    fields = {key: value for key, value in row.items() if key != "schema"}
+    if row.get("schema") != SCHEMA or fields.keys() != Header.__annotations__.keys():
         raise ValueError("unknown trace version or header fields")
-    header = Header(**row)
+    header = Header(**fields)
     if header.platform not in ("win32", "linux"):
         raise ValueError("unknown recording platform")
     if not isinstance(header.started, str) or not re.fullmatch(r"[0-9T:+.-]{20,36}", header.started):
         raise ValueError("invalid recording timestamp")
-    if datetime.fromisoformat(header.started).tzinfo is None:
-        raise ValueError("missing time zone")
+    stamp = datetime.fromisoformat(header.started)
+    if stamp.tzinfo is None or stamp.utcoffset().total_seconds() != 0:
+        raise ValueError("expected a UTC timestamp")
     periods = header.periods
     if not isinstance(periods, dict) or "host" not in periods or not periods.keys() <= SOURCES.keys():
         raise ValueError("invalid source table")
@@ -134,6 +136,11 @@ class Budget:
             raise ValueError("invalid time slot")
         if not _number(row.elapsed, self.header.duration_ms / 1000 + 61) or not _number(row.span, 86400):
             raise ValueError("invalid sample time")
+        period = self.header.periods[row.source] / 1000
+        if not row.slot * period - 1e-6 <= row.elapsed < (row.slot + 1) * period + 1e-6:
+            raise ValueError("source slot does not match elapsed time")
+        if row.source == "host" and row.slot * self.header.periods["host"] > self.header.duration_ms:
+            raise ValueError("host deadline outside capture plan")
         last = self.seen.get(row.source)
         if last and (row.slot <= last.slot or row.elapsed <= last.elapsed):
             raise ValueError("out-of-order sample")
@@ -147,6 +154,8 @@ class Budget:
             if key not in self.channels:
                 if not valid_channel(row.source, key, self.header.targets):
                     raise ValueError("invalid channel")
+                if self.header.platform == "win32" and row.source == "host" and key.startswith("disk."):
+                    raise ValueError("unexpected source for physical disk")
                 self.channels[key] = row.source
             metric = METRICS[key.split("/")[1]]
             if self.channels[key] != row.source or not _number(value, 100 if metric.unit == "%" else 1e20):
