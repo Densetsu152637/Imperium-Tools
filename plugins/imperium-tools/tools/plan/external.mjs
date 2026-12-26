@@ -7,7 +7,7 @@ import path from 'node:path';
 import { howToDeclare, looksExternal, NAME_RE, externalProblems, splitRef } from './external-ref.mjs';
 import { git, gitWith, realPath } from './git.mjs';
 import { runGh } from './github.mjs';
-import { findCycle } from './graph.mjs';
+import { buildSchedule } from './schedule.mjs';
 import { repoKey } from './repos.mjs';
 import { attempt, err, idCompare, ok, usageErr } from './result.mjs';
 import { ID_RE, REF_RE, renameNodeRepos, renamePlanRepos, STATUSES, validateNode, validatePlanDoc } from './schema.mjs';
@@ -29,7 +29,9 @@ function readGit(checkout, ...args) {
   const r = readWith(checkout, {}, ...args);
   return r.ok ? ok(r.value.replace(/\r?\n$/, '')) : r;
 }
-const sameDecl = (a, b) => ['repo', 'path', 'branch'].every((k) => a?.[k] === b[k]);
+const sameDecl = (a, b) => typeof a?.repo === 'string' && typeof b?.repo === 'string' &&
+  a.repo.toLowerCase() === b.repo.toLowerCase() && a.path === b.path && a.branch === b.branch;
+const declaredAs = (plan, decl) => Object.entries(plan.externalPlans ?? {}).find(([, entry]) => sameDecl(entry, decl))?.[0];
 
 /** Whether a checkout comes from the declared repository: an error when GitHub says otherwise, `unchecked` when nothing does. */
 function originOf(checkout, decl) {
@@ -81,10 +83,13 @@ function parsePlan(planText, files, at) {
   if (!doc.ok || validatePlanDoc(doc.value).length) return err('its plan.json is not a plan this version can read');
   const plan = renamePlanRepos(doc.value);
   const nodes = [];
+  const raw = new Map();
   for (const text of files) {
     const read = json(text);
-    if (!read.ok || validateNode(read.value).length) return err('one of its node files cannot be read');
+    if (!read.ok || validateNode(read.value, plan.schema).length) return err('one of its node files cannot be read');
     const n = renameNodeRepos(read.value);
+    if (raw.has(n.id)) return err('the other plan lists a node twice');
+    raw.set(n.id, n);
     const d = Object.hasOwn(plan.delivery ?? {}, n.id) ? plan.delivery[n.id] : null;
     nodes.push({
       id: n.id, title: clean(n.title, 200), status: n.status, aliases: n.aliases.filter((a) => ID_RE.test(a)),
@@ -98,7 +103,9 @@ function parsePlan(planText, files, at) {
   }
   const moved = plan.moves.map((m) => ({ ids: [m.id, ...(m.aliases ?? [])], ref: clean(m.ref, 100) }));
   const declared = plan.externalPlans ?? {};
-  return ok({ ...at, nodes, moved, externalPlans: declared });
+  const { edges, blocked } = buildSchedule(plan, raw);
+  const schedule = { edges: [...edges], blocked: [...blocked] };
+  return ok({ ...at, nodes, moved, externalPlans: declared, schedule });
 }
 
 /** The plan at the counted branch of a linked checkout: the remote-tracking branch, else the local one. */
@@ -192,16 +199,12 @@ const oldNote = (name, source, now) => (now.getTime() - Date.parse(source.readAt
  */
 export function resolveExternal(ctx, plan, nodes) {
   const out = { nodes: new Map(), delivery: {}, why: new Map(), info: new Map(), notes: [], sources: new Map() };
-  const refs = externalRefs(plan, nodes);
+  const local = [...nodes];
+  const refs = externalRefs(plan, local);
   if (!refs.length) return out;
-  const store = readStore(ctx);
+  loadLinkedSources(ctx, plan, refs, out);
   for (const ref of refs) {
     const { name, id } = splitRef(plan, ref);
-    if (!out.sources.has(name)) {
-      const source = store.ok ? sourceOf({ ...ctx, plan }, store.value, name) : store;
-      out.sources.set(name, source);
-      if (source.ok) out.notes.push(...[source.value.note, source.value.unchecked && `plan ${name}: ${source.value.unchecked}`, oldNote(name, source.value, ctx.now)].filter(Boolean));
-    }
     const source = out.sources.get(name);
     const seen = { ref, plan: name, id, title: '', status: 'unknown', facts: '', renamed: '' };
     out.info.set(ref, seen);
@@ -219,6 +222,14 @@ export function resolveExternal(ctx, plan, nodes) {
     out.nodes.set(ref, { id: ref, title: seen.title, status: seen.status, group: '', kind: 'input', repos: [repo], prs: node.prs, acceptance: node.acceptance, depends: [], paths: [] });
     if (node.delivery) out.delivery[ref] = node.delivery;
   }
+  out.self = selfAddress(ctx);
+  out.scheduleLinks = linkedSchedule(out.self, plan, local, out);
+  for (const ref of refs) {
+    const problem = out.scheduleLinks.blockers.get(out.scheduleLinks.canonical(ref));
+    if (!problem) continue;
+    out.why.set(ref, problem.message);
+    out.nodes.delete(ref);
+  }
   return out;
 }
 
@@ -230,47 +241,94 @@ export const describeRef = (e) => `${e.ref}${e.title ? ` "${e.title}"` : ''} (pl
 
 // --- check -----------------------------------------------------------------------------------------------------------
 
-/** { home, inside } of the repository that holds this plan, as far as its origin says. */
-function selfAddress(dir) {
+/** Counted branch and repository identity of the current plan, when available. */
+function selfAddress({ dir, live }) {
   const url = git(dir, 'config', '--get', 'remote.origin.url');
   const prefix = git(dir, 'rev-parse', '--show-prefix');
-  return url.ok && prefix.ok ? { home: normalUrl(url.value), inside: prefix.value.replace(/\/+$/, '') || '.' } : null;
+  const ref = live?.base ? null : git(dir, 'symbolic-ref', '--quiet', 'HEAD').value;
+  const branch = live?.base ?? (ref?.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : null);
+  if (!url.ok || !prefix.ok || !branch) return null;
+  return { home: normalUrl(url.value), inside: prefix.value.replace(/\/+$/, '') || '.', branch };
 }
 
-const sameRepo = (decl, self) => self && self.home === `github.com/${decl.repo.toLowerCase()}`;
+const isReturnEdge = (decl, self) => self && typeof decl?.repo === 'string' && self.home === `github.com/${decl.repo.toLowerCase()}` &&
+  decl.path === self.inside && decl.branch === self.branch;
 
-/** A cycle that runs through readable other plans, as a list of references, or null. */
-function crossCycle(ctx, plan, nodes, outside) {
-  const self = selfAddress(ctx.dir);
-  const resolveIn = (list, id) => list.find((n) => n.id === id)?.id ?? list.find((n) => n.aliases.includes(id))?.id;
-  const own = [...nodes.values()];
-  const graph = new Map(own.map((n) => [n.id, { depends: n.depends.map((d) => {
-    const at = splitRef(plan, d);
-    const source = at && outside.sources.get(at.name);
-    const target = source?.ok && resolveIn(source.value.nodes, at.id);
-    return target ? `${at.name}:${target}` : d;
-  }) }]));
-  for (const [name, source] of outside.sources) {
+const qualified = (name, id) => `${name}:${id}`;
+const resolveIn = (list, id) => list.find((node) => node.id === id)?.id ?? list.find((node) => node.aliases.includes(id))?.id;
+
+function sourceEdges(source) {
+  // Facts recorded by earlier tools carry plain dependency edges only.
+  if (!Array.isArray(source.schedule?.edges)) {
+    return source.nodes.map(({ id, depends }) => [id, depends.map((to) => ({ to }))]);
+  }
+  return source.schedule.edges;
+}
+
+function loadLinkedSources(ctx, plan, refs, outside) {
+  const store = readStore(ctx);
+  const pending = new Set(refs.map((ref) => splitRef(plan, ref).name));
+  for (const name of pending) {
+    const source = store.ok ? sourceOf({ ...ctx, plan }, store.value, name) : store;
+    outside.sources.set(name, source);
     if (!source.ok) continue;
-    for (const n of source.value.nodes) {
-      graph.set(`${name}:${n.id}`, { depends: n.depends.flatMap((d) => {
-        const at = splitRef(source.value, d);
-        if (!at) { const id = resolveIn(source.value.nodes, d); return id ? [`${name}:${id}`] : []; }
-        const decl = source.value.externalPlans[at.name];
-        if (sameRepo(decl, self) && decl.path === self.inside) return [resolveIn(own, at.id) ?? []].flat();
-        const third = Object.entries(plan.externalPlans).find(([, x]) => x.repo.toLowerCase() === decl.repo.toLowerCase() && x.path === decl.path)?.[0];
-        return third ? [`${third}:${at.id}`] : [];
-      }) });
+    const notes = [source.value.note, source.value.unchecked && `plan ${name}: ${source.value.unchecked}`, oldNote(name, source.value, ctx.now)];
+    outside.notes.push(...notes.filter(Boolean));
+    for (const [, edges] of sourceEdges(source.value)) {
+      for (const { to } of edges) {
+        const at = splitRef(source.value, to);
+        const next = at && declaredAs(plan, source.value.externalPlans[at.name]);
+        if (next) pending.add(next);
+      }
     }
   }
-  return findCycle(graph);
 }
 
-/** Findings of `check` about other plans; checkPlan has already refused undeclared names. */
-export function externalFindings(ctx, plan, nodeList) {
-  if (!Object.keys(plan.externalPlans ?? {}).length || externalProblems(plan.externalPlans).length) return [];
-  const nodes = new Map(nodeList.map((n) => [n.id, n]));
-  const outside = resolveExternal(ctx, plan, nodes.values());
+/** Namespace the edges of already known plans and connect their declared return edges to this plan. */
+function linkedSchedule(self, plan, local, outside) {
+  const edges = new Map();
+  const blockers = new Map();
+  const inPlan = (name, id) => {
+    const source = outside.sources.get(name);
+    return source?.ok ? qualified(name, resolveIn(source.value.nodes, id) ?? id) : qualified(name, id);
+  };
+  const canonical = (id) => {
+    const at = splitRef(plan, id);
+    return at ? inPlan(at.name, at.id) : id;
+  };
+  for (const [name, source] of outside.sources) {
+    if (!source.ok) continue;
+    const targetOf = (id) => {
+      const at = splitRef(source.value, id);
+      if (!at) return inPlan(name, id);
+      const decl = source.value.externalPlans[at.name];
+      if (isReturnEdge(decl, self)) return resolveIn(local, at.id);
+      const other = declaredAs(plan, decl);
+      return other && inPlan(other, at.id);
+    };
+    for (const [id, outgoing] of sourceEdges(source.value)) {
+      edges.set(qualified(name, id), outgoing.flatMap((edge) => {
+        const to = targetOf(edge.to);
+        return to ? [{ ...edge, to }] : [];
+      }));
+    }
+    for (const [id, issue] of source.value.schedule?.blocked ?? []) {
+      const origin = qualified(name, id);
+      blockers.set(origin, { ...issue, id: origin, message: `${name}: ${issue.message}`, path: issue.path.map((part) => qualified(name, part)) });
+    }
+  }
+  return { edges, canonical, blockers };
+}
+
+/** Solve the schedule with edge facts from linked plans already available locally. */
+export function scheduleWithLinks(ctx, { plan, nodes }, outside = resolveExternal(ctx, plan, nodes.values())) {
+  const links = outside.sources.size ? linkedSchedule(outside.self, plan, [...nodes.values()], outside) : undefined;
+  return buildSchedule(plan, nodes, links);
+}
+
+/** Findings from an already-resolved linked snapshot and its structural schedule. */
+export function linkedFindings(nodeList, outside, schedule) {
+  if (!outside) return [];
   const out = [];
   for (const [ref, e] of outside.info) {
     const source = outside.sources.get(e.plan);
@@ -279,9 +337,16 @@ export function externalFindings(ctx, plan, nodeList) {
     else if (!outside.nodes.has(ref)) out.push({ level: 'error', code: 'external-missing', message: `${by} depends on ${ref}: ${outside.why.get(ref)}` });
     else if (e.renamed) out.push({ level: 'warning', code: 'external-alias', message: e.renamed });
   }
-  const cycle = crossCycle(ctx, plan, nodes, outside);
-  if (cycle?.some((id) => splitRef(plan, id)) && cycle.some((id) => nodes.has(id))) out.push({ level: 'error', code: 'external-cycle', message: `dependency cycle through another plan: ${cycle.join(' -> ')}` });
+  out.push(...schedule.findings.filter(({ code }) => code === 'external-cycle'));
   return out;
+}
+
+/** Findings of `check` about other plans; checkPlan has already refused undeclared names. */
+export function externalFindings(ctx, plan, nodeList) {
+  if (!Object.keys(plan.externalPlans ?? {}).length || externalProblems(plan.externalPlans).length) return [];
+  const nodes = new Map(nodeList.map((n) => [n.id, n]));
+  const outside = resolveExternal(ctx, plan, nodes.values());
+  return linkedFindings(nodeList, outside, scheduleWithLinks(ctx, { plan, nodes }, outside));
 }
 
 // --- the command -----------------------------------------------------------------------------------------------------

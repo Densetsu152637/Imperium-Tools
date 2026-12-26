@@ -5,11 +5,12 @@ import path from 'node:path';
 import { activeClaim, activeClaims, claimByToken, describe, endClaim, MAX_UPDATES, openClaims, SUSPECT_MS, takeClaim, touchClaim } from './claims.mjs';
 import { git, realPath, worktreeOf } from './git.mjs';
 import { gatesHolding } from './graph.mjs';
+import { scheduleWithLinks } from './external.mjs';
 import { normStatus } from './ops.mjs';
 import { attempt, err, idCompare, ok, usageErr } from './result.mjs';
 import { notAllowed } from './rights.mjs';
 import { REF_RE } from './schema.mjs';
-import { editNodeLocked, readingLocked } from './snapshot.mjs';
+import { editNodeLocked, loadScheduleSnapshot, readingLocked } from './snapshot.mjs';
 import { planKey, putAside, STORE_EXIT, storeFile, withStore } from './state.mjs';
 import { readNodeFile, slug, withLock } from './store.mjs';
 import { clean } from './text.mjs';
@@ -66,12 +67,15 @@ function withLife(claim, now) {
 const claimLine = (c) => `${c.node}  ${c.state}  ${c.holder} (${c.host})  ${c.branch}  ${c.worktree}${c.announcedPr ? `  announced ${c.announcedPr}` : ''}`;
 
 /** Why a node cannot be worked on now, or null. The same rules as for `ready`, but an open or merged pull request is no obstacle. */
-function obstacle(state, node, { facts, policy }) {
+function obstacle(ctx, state, node, { facts, policy }) {
   if (['done', 'blocked', 'owner-deferred'].includes(node.status)) return `its status is ${node.status}`;
   if (node.kind === 'unrefined') return 'it is unrefined';
+  const schedule = scheduleWithLinks(ctx, state, facts.external);
+  const problem = schedule.blocked.get(node.id);
+  if (problem) return `${problem.message} [${problem.code}]`;
   const [gate] = gatesHolding(state.plan, node);
   if (gate) return `gate ${gate.id} holds it`;
-  const at = startable(state, node, facts, policy);
+  const at = startable(state, node, facts, policy, schedule);
   return at.ok ? null : `${at.dep ? `it waits for ${at.dep}: ` : ''}${at.detail} [${at.code}]`;
 }
 
@@ -90,7 +94,7 @@ function claimFor(ctx, id, f, before) {
     if (!node) return err(`no node ${id}`);
     const context = known(ctx, state);
     if (!context.ok) return context;
-    const why = obstacle(state, node, context.value);
+    const why = obstacle(ctx, state, node, context.value);
     if (why) return { ...err(`${id} cannot be claimed: ${why}`), data: { code: 'not-startable' } };
     const key = storeKey(ctx);
     if (!key.ok) return key;
@@ -111,7 +115,7 @@ function claimFor(ctx, id, f, before) {
       ];
       return ok({ text: lines.join('\n'), data: { claim: describe(claim, ctx.now), previous, token } });
     }, { create: true });
-  });
+  }, loadScheduleSnapshot);
 }
 
 const take = (ctx, [, , id], f) => (id ? claimFor(ctx, id, f, () => ok(null)) : usageErr('usage: claim take <ID> [--worktree <folder>] [--branch <name>] [--holder <who>]'));
@@ -156,7 +160,7 @@ function end(ctx, _pos, f) {
     const saved = editNodeLocked(ctx, claim.node, (s) => {
       s.nodes.get(claim.node)?.prs.push(pr);
       return s.nodes.has(claim.node) ? ok({ text: '', data: { id: claim.node } }) : err(`no node ${claim.node}`);
-    });
+    }, 'claim');
     if (!saved.ok) return saved;
     endClaim(db, claim, 'handed-in', ctx.now);
     return ok({ text: `handed in ${claim.node} with ${pr}; the claim has ended`, data: { ...saved.value.data, pr, state: 'handed-in' }, notes: saved.value.notes });
@@ -336,7 +340,7 @@ export function updateCommand(ctx, pos, f) {
       if (!evidence.ok) return evidence;
       for (const n of notes) node.notes = `${node.notes ? `${node.notes}\n` : ''}[${ctx.now.toISOString().slice(0, 10)} ${claim.holder}] ${n}`;
       return ok({ text: '', data: { id: claim.node, status: node.status } });
-    });
+    }, 'claim');
     // --evidence needs the revision of now, and the agent's own earlier update moved it.
     if (saved.data?.code === 'conflict' && f.evidence?.length) return { ...saved, error: `${saved.error}; run claim renew again just before --evidence` };
     if (!saved.ok) return saved;

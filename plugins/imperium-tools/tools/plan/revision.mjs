@@ -1,5 +1,6 @@
 // Fingerprints that tell a caller whether what it read is still true. Pure; computed from the data, never stored.
 import { createHash } from 'node:crypto';
+import { REQUIREMENTS_SCHEMA_VERSION } from './requirements.mjs';
 import { idCompare, ok, usageErr } from './result.mjs';
 
 const short = (data) => createHash('sha256').update(data).digest('hex').slice(0, 16);
@@ -26,8 +27,15 @@ export function graphRevision({ plan, nodes }) {
   const graph = Object.fromEntries([...nodes.values()].map((n) => [n.id, {
     aliases: sorted(n.aliases), kind: n.kind, group: n.group, depends: sorted(n.depends), security: n.security,
     status: DECIDING.includes(n.status) ? n.status : 'open',
+    ...(n.acceptance?.some((item) => Object.hasOwn(item, 'requires'))
+      ? { requirements: n.acceptance.map((item) => Object.hasOwn(item, 'requires') ? { value: item.requires } : null) } : {}),
   }]));
-  return short(canonical({ nodes: graph, gates: plan.gates, moves: plan.moves, delivery: plan.delivery ?? {} }));
+  const splits = (plan.revisions ?? []).filter(({ op }) => op === 'split').map(({ from, into }) => ({ from, into }));
+  return short(canonical({
+    nodes: graph, gates: plan.gates, moves: plan.moves, delivery: plan.delivery ?? {},
+    ...(plan.artifacts !== undefined ? { artifacts: plan.artifacts } : {}),
+    ...(plan.schema === REQUIREMENTS_SCHEMA_VERSION ? { schema: plan.schema, splits } : {}),
+  }));
 }
 
 /**
