@@ -19,6 +19,8 @@ The scope key is derived from host, session, agent and working folder and is pri
 
 `<host folder>/imperium-tools/context-index/<host>/`, where the host folder is `CLAUDE_CONFIG_DIR` (default `~/.claude`) or `CODEX_HOME` (default `~/.codex`). On Windows the folder must be inside your user profile with a private access list; it is never inside the working repository. If these conditions fail, nothing is stored.
 
+On Windows, capture and lookup verify the directory permissions with Windows PowerShell. Each check allows up to seven seconds and runs again for the next eligible operation. Integrating hooks can pass `reportPermissionFailure` in `capture`'s fifth argument, an options object. On a failed Windows permissions check, the callback receives one fixed warning without paths, shell output or error details. Capture returns `null` so the hook can keep the original tool output visible.
+
 ## Settings
 
 | Variable | Effect |
