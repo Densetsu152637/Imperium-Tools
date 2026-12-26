@@ -19,7 +19,7 @@ a: {-2, 2} (complex)
 complete: 1 of 1, 0 failed
 ```
 
-`functions` lists the eleven functions and their inputs. An agent writes the file with its file tool and never puts a formula on a command line; ask the user before `setup --yes`. 
+`functions` lists the eleven functions and their inputs and shows one direct call for each. When using a request file, write it with a file tool. Ask the user before `setup --yes`.
 
 Copied text is normalised (typographic minus, times, superscripts, pi) and shown as `read` and `changed`; what could be read two ways is refused.
 
@@ -29,7 +29,9 @@ Times on the hosted runners (median of 10): one direct call 1.6 to 2.1 s (Linux 
 
 ### The direct form and the hook
 
-`node '<plugin>/tools/cas.mjs' simplify '(x^2 - 1)/(x - 1)'`. The hook (Claude Code and Codex, `PreToolUse` for shell commands that name `cas.mjs`) accepts a line only if it is already exactly one such call, normalises the text inside the quotes and adds `--check <mark>`; without a right mark the tool exits 2. A line with an option or value the hook does not know is left as written, for your host to ask about. The mark is no protection: anyone can compute it. It is only a sign that the hook was active. Claude Code gets the new line without a permission decision, so your own rules still apply. Codex is refused with the corrected line, and sending that line works. `status` ends with `direct form: yes` when the hook is active.
+`node '<plugin>/tools/cas.mjs' simplify '(x^2 - 1)/(x - 1)'`. The hook (Claude Code and Codex, `PreToolUse` for shell commands that name `cas.mjs`) accepts a line only if it is already exactly one such call. It normalises the text inside the quotes and adds `--check <mark>`. Without a matching mark the tool exits 2. The hook identifies unsupported options and values in calculation calls and gives a corrected call or an example. The mark indicates that the line arrived whole. Claude Code receives the rewritten line for its usual permission checks, and Codex asks you to send the rewritten line. `status` ends with `direct form: yes` when the hook is active.
+
+Write matrix rows as nested brackets and select the operation with `--operation`. For a determinant, use `node '<plugin>/tools/cas.mjs' matrix '[[2, 1], [1, 3]]' --operation 'det'`. The hook keeps the original rows and options when it can suggest a syntax fix. CAS validates the calculation inputs when you run the call. If the hook detects a missing or invalid argument, it names that argument and labels the sample call as an example. See `functions` for all supported matrix operations.
 
 - **Without the hook** (another host, a Codex hook you have not trusted, an old Claude Code) there is no direct form: use `run --file`. A line with a second command is then not stopped by anything of this tool; only your host's permission rules see it.
 - **A hook is a guard rail, not a wall.** It protects against text that was copied into a formula, not against an agent that sets out to run something else.
