@@ -294,12 +294,12 @@ test('S2.3 update changes only the claimed node; another ID, folder or token cha
   assert.deepEqual(filesIn(w.plan), still);
 });
 
-test('S2.4 update cannot finish, step back, tick, or change what root decides', (t) => {
+test('S2.4 update cannot finish, step back, untick, or change what root decides', (t) => {
   const w = makeWorld(t, AB);
   const tree = w.claim('A');
   good(w.in(tree, 'update', '--status', 'in review'));
   const before = filesIn(w.plan);
-  for (const args of [['--status', 'done'], ['--status', 'pending'], ['--status', 'owner-deferred'], ['--status', 'in progress'], ['--check', '1'], ['--depends', 'B'], ['--path', 'src'], ['--title', 'x'],
+  for (const args of [['--status', 'done'], ['--status', 'pending'], ['--status', 'owner-deferred'], ['--status', 'in progress'], ['--uncheck', '1'], ['--depends', 'B'], ['--path', 'src'], ['--title', 'x'],
     ['--met', '1'], ['--group', 'g'], ['--force', '--note', 'x'], ['--accept', 'x'], ['A', 'title', 'x'], ['--security'], ['--size', 'large'], ['--issue', 'o/r#1']]) {
     const r = w.in(tree, 'update', ...args);
     assert.equal(r.code, 7, `${args.join(' ')}: ${r.stderr}`);

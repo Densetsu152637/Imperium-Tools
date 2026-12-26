@@ -9,7 +9,8 @@ import { scheduleWithLinks } from './external.mjs';
 import { normStatus } from './ops.mjs';
 import { attempt, err, idCompare, ok, usageErr } from './result.mjs';
 import { notAllowed } from './rights.mjs';
-import { REF_RE } from './schema.mjs';
+import { checkCriterionRevision } from './revision.mjs';
+import { isPendingCheckoff, otherObservation, REF_RE } from './schema.mjs';
 import { editNodeLocked, loadScheduleSnapshot, readingLocked } from './snapshot.mjs';
 import { planKey, putAside, STORE_EXIT, storeFile, withStore } from './state.mjs';
 import { readNodeFile, slug, withLock } from './store.mjs';
@@ -86,6 +87,9 @@ function claimFor(ctx, id, f, before) {
   if (!place.ok) return place;
   const at = place.value;
   if (!at) return err(`${folder} is not in a Git worktree; create the node's worktree first`);
+  if (ctx.live?.mode === 'primary' && at.gitDir === at.commonDir) {
+    return err('a primary live plan requires a linked worktree for each claim; name it with --worktree');
+  }
   if (ctx.live && realPath(ctx.live.worktree) === at.top) return err('the live plan folder is not a place to work in; name the worktree of the node');
   const branch = last(f, 'branch');
   if (branch !== undefined && !git(at.top, 'check-ref-format', '--branch', branch).ok) return usageErr('--branch needs a branch name');
@@ -145,8 +149,8 @@ function takeover(ctx, [, , id], f) {
 const renew = (ctx, _pos, f) => withOwnClaim(ctx, f, (db, claim) => {
   touchClaim(db, claim, ctx.now);
   const own = readNodeFile(ctx.dir, claim.node);
-  const checks = (own?.node.acceptance ?? []).map((a, i) => `  ${i + 1}. [${a.done ? 'x' : ' '}] ${clean(a.text, 400)}`);
-  const text = [`${claim.node} is yours, on branch ${claim.branch}`, ...(own ? [`title (data): ${clean(own.node.title)}`, `status ${own.node.status}`, ...checks, `revision for --evidence: ${own.revision}`] : [])].join('\n');
+  const checks = (own?.node.acceptance ?? []).map((a, i) => `  ${i + 1}. [${a.done || isPendingCheckoff(a) ? 'x' : ' '}] ${clean(a.text, 400)}`);
+  const text = [`${claim.node} is yours, on branch ${claim.branch}`, ...(own ? [`title (data): ${clean(own.node.title)}`, `status ${own.node.status}`, ...checks, `revision for --evidence or --check: ${own.revision}`] : [])].join('\n');
   return ok({ text, data: { claim: describe(activeClaim(db, claim.node), ctx.now), node: own ? { ...own.node, nodeRevision: own.revision } : null } });
 });
 
@@ -281,8 +285,8 @@ export function handInFor(ctx, id) {
 }
 
 const RANK = { pending: 0, 'in progress': 1, 'in review': 2 };
-const CAN = 'update knows --status "in progress"|"in review"|blocked (with --reason), --note, --pr, --evidence "<number>=<text>" with --if-node, and nothing else';
-export const UPDATE_FLAGS = ['status', 'reason', 'note', 'pr', 'evidence', 'if-node', 'json', 'help'];
+const CAN = 'update knows --status "in progress"|"in review"|blocked (with --reason), --note, --pr, --evidence "<number>=<text>" and --check <number> with --if-node, and nothing else';
+export const UPDATE_FLAGS = ['status', 'reason', 'note', 'pr', 'evidence', 'check', 'if-node', 'json', 'help'];
 export const refuseUpdate = () => notAllowed(`${CAN}. Everything else is decided by the coordinating session: put it into a note`);
 
 /** Move the status forward, block with a reason, or lift a block that this same claim made. Returns the new claim memory. */
@@ -303,7 +307,8 @@ function moveStatus(node, wanted, reason, memory) {
   return ok(rest);
 }
 
-function addEvidence(node, texts, by, at) {
+function readEvidence(node, texts) {
+  const reports = new Map();
   for (const given of texts) {
     const eq = given.indexOf('=');
     const n = Number(given.slice(0, eq));
@@ -311,15 +316,50 @@ function addEvidence(node, texts, by, at) {
     if (eq < 1 || !/^\s*[0-9]+\s*$/.test(given.slice(0, eq)) || !text) return usageErr('--evidence must look like "2=<what shows that check 2 is met>"');
     if (n < 1 || n > node.acceptance.length) return err(`${node.id} has no check ${n} (1 to ${node.acceptance.length})`);
     if ([...text].length > MAX_EVIDENCE) return usageErr(`evidence may have ${MAX_EVIDENCE} characters; put a link or a path there`);
-    node.acceptance[n - 1] = { ...node.acceptance[n - 1], reported: { text, by, at } };
+    reports.set(n, text);
   }
-  return ok(null);
+  return ok(reports);
 }
 
-/** `update [<ID>]`: report about the node that this folder has claimed. */
+function readCheckoffs(node, numbers, reports) {
+  if (numbers.length && !Object.hasOwn(RANK, node.status)) {
+    return notAllowed(`cannot check off items on ${node.id} while it is ${node.status}`);
+  }
+  const checked = new Set();
+  for (const number of numbers) {
+    const n = Number(number);
+    const item = node.acceptance[n - 1];
+    if (!/^\s*[0-9]+\s*$/.test(number) || !item) return err(`${node.id} has no check ${number} (1 to ${node.acceptance.length})`);
+    if (checked.has(n)) return usageErr(`check ${n} is named twice`);
+    if (item.done || isPendingCheckoff(item) || item.unmet !== undefined || item.evidence !== undefined) return notAllowed(`check ${n} is already checked or judged`);
+    if (!reports.has(n)) return usageErr(`--check ${n} needs --evidence "${n}=<what shows it>" in the same update`);
+    checked.add(n);
+  }
+  return ok(checked);
+}
+
+function updateChecklist(node, flags, { holder: by }, at) {
+  const reports = readEvidence(node, flags.evidence ?? []);
+  if (!reports.ok) return reports;
+  const checked = readCheckoffs(node, flags.check ?? [], reports.value);
+  if (!checked.ok) return checked;
+  if (!reports.value.size) return ok(node.acceptance);
+  return ok(node.acceptance.map((item, index) => {
+    const number = index + 1;
+    if (!reports.value.has(number)) return item;
+    const report = { text: reports.value.get(number), by, at };
+    if (!checked.value.has(number)) return { ...item, reported: report };
+    // Older writers protect a criterion once it has an ordinary report.
+    const reported = otherObservation(item) ?? report;
+    const checkoff = { ...report, pending: true, criterion: checkCriterionRevision(item) };
+    return { ...item, reported, checkoff };
+  }));
+}
+
+/** `update [<ID>]`: report about the node that this folder has claimed and check off its items. */
 export function updateCommand(ctx, pos, f) {
   const [status, reason, pr] = ['status', 'reason', 'pr'].map((k) => last(f, k)?.trim());
-  if (!status && !f.note && !pr && !f.evidence) return usageErr(`nothing to report: ${CAN}`);
+  if (!status && !f.note && !pr && !f.evidence && !f.check) return usageErr(`nothing to report: ${CAN}`);
   if (f.reason && !status) return usageErr('--reason goes with --status blocked');
   if (pr && !REF_RE.test(pr)) return usageErr('--pr needs a pull request reference (owner/repo#N)');
   const notes = (f.note ?? []).map((n) => clean(n, Infinity)).filter(Boolean);
@@ -336,13 +376,16 @@ export function updateCommand(ctx, pos, f) {
         if (!moved.ok) return moved;
         memory = moved.value;
       }
-      const evidence = addEvidence(node, f.evidence ?? [], claim.holder, ctx.now.toISOString());
-      if (!evidence.ok) return evidence;
+      const checklist = updateChecklist(node, f, claim, ctx.now.toISOString());
+      if (!checklist.ok) return checklist;
+      node.acceptance = checklist.value;
       for (const n of notes) node.notes = `${node.notes ? `${node.notes}\n` : ''}[${ctx.now.toISOString().slice(0, 10)} ${claim.holder}] ${n}`;
       return ok({ text: '', data: { id: claim.node, status: node.status } });
     }, 'claim');
-    // --evidence needs the revision of now, and the agent's own earlier update moved it.
-    if (saved.data?.code === 'conflict' && f.evidence?.length) return { ...saved, error: `${saved.error}; run claim renew again just before --evidence` };
+    if (saved.data?.code === 'conflict' && (f.check || f.evidence)) {
+      const flag = f.check ? '--check' : '--evidence';
+      return { ...saved, error: `${saved.error}; run claim renew again just before ${flag}` };
+    }
     if (!saved.ok) return saved;
     touchClaim(db, claim, ctx.now, { announcedPr: pr, extra: memory, isUpdate: true });
     if (pr && Object.keys(saved.value.nodeRevisions).length === 0) ctx.onSaved?.({ announced: claim.node });

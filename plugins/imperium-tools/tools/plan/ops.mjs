@@ -4,7 +4,7 @@ import { howToDeclare, looksExternal, splitRef } from './external-ref.mjs';
 import { buildSchedule, gateKey } from './schedule.mjs';
 import { err, idCompare, ok, uniqSorted } from './result.mjs';
 import { needsRequirementsSchema } from './requirements.mjs';
-import { GROUP_RE, ID_RE, KINDS, REF_RE, SIZES, STATUSES, isDay, newNode } from './schema.mjs';
+import { GROUP_RE, ID_RE, KINDS, REF_RE, SIZES, STATUSES, isDay, newNode, settleCheckoff } from './schema.mjs';
 import { isReservedSlug, slug } from './store.mjs';
 
 const SIZE_RANK = Object.fromEntries(SIZES.map((s, i) => [s, i]));
@@ -145,7 +145,7 @@ export function setFields(state, id, pairs, extra = {}) {
     for (const s of list_) {
       const i = Number(s);
       if (!Number.isInteger(i) || i < 1 || i > n.acceptance.length) return err(`${id} has no acceptance item ${s} (1 to ${n.acceptance.length})`);
-      const { evidence: _e, unmet: _u, ...bare } = n.acceptance[i - 1];
+      const { evidence: _e, unmet: _u, ...bare } = settleCheckoff(n.acceptance[i - 1]);
       n.acceptance[i - 1] = { ...bare, done };
     }
   }

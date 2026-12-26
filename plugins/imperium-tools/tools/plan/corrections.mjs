@@ -33,7 +33,7 @@ function replaceCheck(state, id, number, edit, now) {
   const node = state.nodes.get(id);
   const item = node?.acceptance[number - 1];
   if (!item) return err(`${id} has no check ${number}`);
-  if (node.status === 'done' || item.done || ['evidence', 'unmet', 'reported'].some((key) => Object.hasOwn(item, key))) {
+  if (node.status === 'done' || item.done || ['evidence', 'unmet', 'reported', 'checkoff'].some((key) => Object.hasOwn(item, key))) {
     return err(`${id} check ${number} has already been completed or judged; add a new item to record a different requirement`);
   }
   if (item.text !== edit.expected) return err(`${id} check ${number} does not match --expect; nothing was written`);
