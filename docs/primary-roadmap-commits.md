@@ -31,7 +31,13 @@ The candidate is the new file prepared for installation. A mismatch can be an
 intervening edit. Keep a copy of any distinct intervening bytes before deciding
 what the graph should contain. When a file is missing, the inspection report can
 identify its original or candidate for the coordinator to restore into that empty
-path. If a genuine staged graph change is present, decide how to preserve it with
+path. If `plan.json` itself is missing, first inspect the transaction file in
+the registered roadmap directory. Its `scratch` field names the recovery folder.
+The position of the `plan.json` entry in `files`, starting at zero, gives the
+number in `<number>.before`. Verify that original, restore it to the empty
+`plan.json` path, then run the public inspection command.
+
+If a genuine staged graph change is present, decide how to preserve it with
 Git before acknowledging the interrupted write.
 
 Once the current graph is coherent, use
