@@ -278,7 +278,7 @@ export function forestOff(dir, out) {
     plan.schema = plan.forestBase;
     delete plan.forestBase;
     delete plan.forests;
-    plan.revisions = plan.revisions.filter((r) => !r.op.startsWith('forest-'));
+    plan.revisions = plan.revisions.filter((r) => !r.op.startsWith('forest-') || r.op === 'forest-promote');
     fs.mkdirSync(path.join(target, 'nodes'), { recursive: true });
     fs.writeFileSync(path.join(target, 'plan.json'), stringify(plan));
     let count = 0;

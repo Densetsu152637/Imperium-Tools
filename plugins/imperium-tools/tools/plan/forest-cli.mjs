@@ -3,6 +3,8 @@ import { buildOrder, dependencyEdges, filesOf, forestConfig, forestOff, hasFores
 import { readPolicy } from './policy.mjs';
 import { groupForests } from './forest-group.mjs';
 import { FOREST_EDITS } from './forest-ops.mjs';
+import { inspectPrimaryBatch } from './primary-checkpoint.mjs';
+import { sameEntries } from './primary-git.mjs';
 import { logRevision } from './ops.mjs';
 import { err, idCompare, ok, usageErr } from './result.mjs';
 import { editingSchedule } from './schedule-edit.mjs';
@@ -10,7 +12,7 @@ import { reading } from './snapshot.mjs';
 import { cloneState, withLock } from './store.mjs';
 
 const one = (f, k) => f[k]?.[f[k].length - 1];
-export const FOREST_USAGE = 'usage: forest show <F>|list|add <F> <NODE>...|set <F> <field> <value>|pin <F> --reason r|unpin <F>|rm <F>|move <NODE>... --to <F>|join <F> <tree> <tree>|split <F> --tree <t> --as <F2>|promote <NEW> --from <NODE,...> --path p --title t --part <NODE>=<n,...>|off --out <dir>|group [--max n] [--pairs n] [--rebuild] [--apply --if-revision r]';
+export const FOREST_USAGE = 'usage: forest show <F>|list|add <F> <NODE>...|set <F> <field> <value>|pin <F> --reason r|unpin <F>|rm <F>|move <NODE>... --to <F>|join <F> <tree> <tree>|split <F> --tree <t> --as <F2>|promote <NEW> --from <NODE,...> --path p --title t --part <NODE>=<n,...> [--keep <NODE,...>]|off --out <dir>|group [--max n] [--pairs n] [--rebuild] [--apply --if-revision r]';
 
 const csv = (values = []) => values.flatMap((v) => v.split(',')).map((x) => x.trim()).filter(Boolean);
 
@@ -78,9 +80,20 @@ const groupText = (d) => [
   ...d.promote.map((x) => `consider forest promote for ${x.path}, changed by ${x.nodes.join(', ')}`),
 ].filter(Boolean).join('\n');
 
+/** A group apply writes many files; on a primary checkout an interrupted write is restored from the last commit by hand. */
+function committed(ctx) {
+  if (ctx.live?.mode !== 'primary') return ok(null);
+  if (!ctx.primaryCommit?.ok) return ctx.primaryCommit ?? err('the primary roadmap cannot be written outside its writer lock');
+  const batch = inspectPrimaryBatch(ctx.primaryCommit.value);
+  if (!batch.ok) return batch;
+  return sameEntries(batch.value.base, batch.value.expected) ? ok(null)
+    : err('the plan has uncommitted changes; commit them first, then run forest group --apply again (an interrupted write must be restored by hand)');
+}
+
 function group(ctx, f) {
   const number = (name) => (f[name] ? Number(one(f, name)) : undefined);
   const [max, pairs] = [number('max'), number('pairs')];
+  if (f.keep) return usageErr('--keep goes with forest promote');
   if ([max, pairs].some((x) => x !== undefined && !(Number.isInteger(x) && x > 0))) return usageErr('--max and --pairs take a whole number above 0');
   if (f.apply && ctx.expected === undefined) return usageErr('forest group --apply needs --if-revision <revision>; get it with: revision');
   const propose = (state) => {
@@ -93,6 +106,8 @@ function group(ctx, f) {
   };
   if (!f.apply) return reading(ctx, (state) => propose(cloneState(state)));
   return editingSchedule(ctx, (state) => {
+    const clean = committed(ctx);
+    if (!clean.ok) return clean;
     const made = propose(state);
     if (made.ok && (made.value.data.placed.length || made.value.data.dissolved.length)) {
       logRevision(state, ctx.now, 'forest-group', `grouped ${made.value.data.placed.reduce((s, p) => s + p.nodes.length, 0)} node(s) into forests`);
@@ -109,6 +124,7 @@ export function forestCommand(ctx, pos, f) {
   }
   if (action === 'group') return group(ctx, f);
   if (f.apply || f.rebuild || f.max || f.pairs) return usageErr('--apply, --rebuild, --max and --pairs go with forest group');
+  if (f.keep && action !== 'promote') return usageErr('--keep goes with forest promote');
   if (action === 'off') {
     const out = one(f, 'out');
     if (!out) return usageErr('forest off needs --out <new folder>');
@@ -120,6 +136,6 @@ export function forestCommand(ctx, pos, f) {
   if (!Object.hasOwn(FOREST_EDITS, action ?? '')) return usageErr(FOREST_USAGE);
   if (ctx.expected === undefined) return usageErr(`forest ${action} needs --if-revision <revision>; get it with: revision`);
   if (f.as?.length && action !== 'split') return usageErr(`forest ${action} takes no --as ${one(f, 'as')}`);
-  const flags = { title: one(f, 'title'), reason: one(f, 'reason'), to: one(f, 'to'), as: one(f, 'as'), path: one(f, 'path'), trees: csv(f.tree), from: csv(f.from), parts: f.part ?? [] };
+  const flags = { title: one(f, 'title'), reason: one(f, 'reason'), to: one(f, 'to'), as: one(f, 'as'), path: one(f, 'path'), trees: csv(f.tree), from: csv(f.from), keep: csv(f.keep), parts: f.part ?? [] };
   return editingSchedule(ctx, (state) => FOREST_EDITS[action](state, ctx, pos.slice(2), flags));
 }

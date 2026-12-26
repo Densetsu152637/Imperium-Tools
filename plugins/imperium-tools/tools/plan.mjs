@@ -52,6 +52,7 @@ import path from 'node:path';
 import { checkPlan, formatFindings } from './plan/check.mjs';
 import { forestCommand } from './plan/forest-cli.mjs';
 import { forestConfig } from './plan/forest.mjs';
+import { renameForestRepos } from './plan/forest-ops.mjs';
 import { readPolicy } from './plan/policy.mjs';
 import { artifactCommand, descriptionCommand, groupCommand, migrateCommand, newCheckRequirements, replaceCheckCommand } from './plan/corrections.mjs';
 import { claimCommand, handInFor, onClaims, refuseUpdate, UPDATE_FLAGS, updateCommand } from './plan/claim-commands.mjs';
@@ -101,14 +102,14 @@ export const VALUE_FLAGS = Object.freeze({
   'accept-history': 'plain', prs: 'plain', 'revert-cleared': 'plain', 'title-covered': 'plain',
   'max-seconds': 'plain', worktree: 'plain', branch: 'plain', holder: 'plain', token: 'plain', held: 'plain',
   free: 'plain', name: 'plain', dir: 'plain', base: 'plain', actor: 'plain', since: 'plain', take: 'plain', digest: 'plain', discard: 'plain', from: 'plain',
-  to: 'plain', tree: 'plain', max: 'plain', pairs: 'plain',
+  to: 'plain', tree: 'plain', keep: 'plain', max: 'plain', pairs: 'plain',
   requires: 'plain', expect: 'plain', text: 'plain', goal: 'plain', producer: 'plain',
   check: 'number', uncheck: 'number', met: 'number', unmet: 'number', part: 'number', evidence: 'number',
 });
 
 /** Flags that only some commands know; anywhere else they are a usage error, so a slip is not silently ignored. */
 const FLAG_COMMANDS = {
-  holds: ['list', 'ready'], force: ['view', 'set', 'claim'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync', 'forest'], to: ['forest'], tree: ['forest'], max: ['forest'], pairs: ['forest'], rebuild: ['forest'], overlaps: ['sync'], 'max-seconds': ['sync'], releases: ['sync'], requested: ['add'], 'keep-current': ['repair'],
+  holds: ['list', 'ready'], force: ['view', 'set', 'claim'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync', 'forest'], to: ['forest'], tree: ['forest'], keep: ['forest'], max: ['forest'], pairs: ['forest'], rebuild: ['forest'], overlaps: ['sync'], 'max-seconds': ['sync'], releases: ['sync'], requested: ['add'], 'keep-current': ['repair'],
   worktree: ['claim'], branch: ['claim', 'external'], holder: ['claim'], token: ['claim'], held: ['claim'], free: ['claim'], all: ['claim'],
   name: ['live'], dir: ['live'], base: ['live'], actor: ['history'], since: ['history'], evidence: ['update'],
   take: ['publish'], discard: ['publish'], 'no-push': ['publish'], 'allow-public': ['publish'], digest: ['publish'], from: ['live', 'forest'], 'dry-run': ['live', 'migrate'], verify: ['history'], 'accept-history': ['sync'],
@@ -401,7 +402,11 @@ const COMMANDS = {
       return ok({ text: data.repositories.length ? pad(data.repositories.map(line)) : 'no repositories', data });
     });
     if (!['alias', 'rm'].includes(action) || !names.length) return usageErr('usage: repo show | repo alias <repository> [<name>...] | repo rm <name>...');
-    return editing(ctx, (s) => (action === 'alias' ? addRepoAliases(s, names[0], names.slice(1)) : removeRepoAliases(s, names)));
+    return editingSchedule(ctx, (s) => {
+      const made = action === 'alias' ? addRepoAliases(s, names[0], names.slice(1)) : removeRepoAliases(s, names);
+      if (made.ok) renameForestRepos(s);
+      return made;
+    });
   },
   forest: forestCommand,
   oversplit: (ctx) => reading(ctx, (state) => {

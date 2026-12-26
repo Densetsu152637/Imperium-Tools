@@ -179,8 +179,15 @@ export function groupForests(state, config, { rebuild = false } = {}) {
     units.set(unit.key, unit);
     for (const n of unit.list) unitOf.set(n.id, unit);
   };
+  // Done members are in no unit but still count in the graph of forests: each stands for its forest's point.
+  const doneIn = new Map();
+  const doneAt = new Map();
   for (const f of forests) {
     const list = members.get(f.id).filter((n) => n.status !== 'done');
+    const done = members.get(f.id).filter((n) => n.status === 'done');
+    const at = list[0]?.id ?? `forest ${f.id}`;
+    for (const n of done) doneIn.set(n.id, at);
+    doneAt.set(at, done);
     if (list.length) addUnit({ key: list[0].id, forest: f.id, list, size: members.get(f.id).length, repo: f.repo, isFrozen: !isOpen(f, members.get(f.id)) });
   }
   const leftOut = [];
@@ -211,17 +218,20 @@ export function groupForests(state, config, { rebuild = false } = {}) {
   const limit = Math.max(alone, Number.isFinite(initial) ? initial : 0);
 
   // The graph of forests with every outside node and gate as its own point, for the cycle check.
-  const point = (key) => unitOf.get(key)?.key ?? key;
-  const successors = (unit) => unit.list.flatMap((n) => (edges.get(n.id) ?? []).map(point)).filter((k) => k !== unit.key);
+  const point = (key) => doneIn.get(key) ?? unitOf.get(key)?.key ?? key;
+  const successors = (key) => {
+    const inside = units.has(key) || doneAt.has(key) ? [...(units.get(key)?.list ?? []), ...(doneAt.get(key) ?? [])].map((n) => n.id) : [key];
+    return inside.flatMap((id) => (edges.get(id) ?? []).map(point)).filter((k) => k !== key);
+  };
   const isReachable = (from, to) => {
     const seen = new Set();
-    const stack = successors(from).filter((k) => k !== to.key);
+    const stack = successors(from.key).filter((k) => k !== to.key);
     while (stack.length) {
       const key = stack.pop();
       if (key === to.key) return true;
       if (seen.has(key)) continue;
       seen.add(key);
-      stack.push(...(units.has(key) ? successors(units.get(key)) : (edges.get(key) ?? []).map(point)));
+      stack.push(...successors(key));
     }
     return false;
   };
