@@ -3,11 +3,11 @@
 import io
 import sys
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr
 from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Timer
 from time import monotonic
 from unittest.mock import patch
 
@@ -37,6 +37,27 @@ def _ready(worker):
     raise AssertionError("worker handshake missing")
 
 
+class SlowToEnd:
+    """A real worker whose kill takes effect late, or not at all while `delay` is None."""
+
+    def __init__(self, process, delay, interrupt=False):
+        self._process = process
+        self._delay = delay
+        self._interrupt = interrupt
+
+    def __getattr__(self, name):
+        return getattr(self._process, name)
+
+    def kill(self):
+        if self._delay is not None:
+            Timer(self._delay, self._process.kill).start()
+
+    def wait(self, timeout):
+        if self._interrupt:
+            raise KeyboardInterrupt
+        return self._process.wait(timeout=timeout)
+
+
 class ShutdownTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(transport, "_PROGRAM", _FIXTURE))
@@ -46,7 +67,7 @@ class ShutdownTests(unittest.TestCase):
         for mode, expected in (("1", "timeout"), ("2", "timeout"), ("3", "timeout"),
                                ("4", None), ("5", "worker-error")):
             with self.subTest(mode=mode), ExitStack() as resources:
-                worker = ProviderWorker(replace(_HEADER, targets={"8": mode}), resources)
+                worker = ProviderWorker(replace(_HEADER, targets={"8": mode}), resources, self.fail)
                 process = worker.process
                 worker.start(monotonic())
                 _ready(worker)
@@ -82,6 +103,70 @@ class ShutdownTests(unittest.TestCase):
                         Recorder(stream, header).run(Plan(5000, (8,)), None)
                 self.assertIsNotNone(children[0].poll())
                 self.assertEqual(load(path).status, "cancelled" if cancel else "timeout")
+
+    def _record(self, directory, delay=None, interrupt=False, cancel=False):
+        """Record against a stalled, slowly ending worker. Returns the trace, the messages, the PID and the error."""
+        path = Path(directory) / "run.jsonl"
+        launch = transport._spawn
+        children = []
+
+        def spawn():
+            children.append(launch())
+            self.addCleanup(children[-1].wait)
+            self.addCleanup(children[-1].kill)
+            return SlowToEnd(children[-1], delay, interrupt)
+
+        def rows(plan, reader, clock, start):
+            yield _FIRST
+            if cancel:
+                raise KeyboardInterrupt
+            clock.wait(1)  # Lets the worker's one complete row arrive.
+            yield replace(_FIRST, slot=10, elapsed=5)
+
+        expected = KeyboardInterrupt if interrupt or cancel else IncompleteCapture
+        messages = io.StringIO()
+        header = replace(_HEADER, targets={"8": "2"})
+        with (patch.object(transport, "_spawn", spawn), patch("hw_trace.capture.samples", rows),
+              redirect_stderr(messages), create(path) as stream, self.assertRaises(expected) as raised):
+            Recorder(stream, header).run(Plan(5000, (8,)), None)
+        return load(path), messages.getvalue(), children[0], raised.exception
+
+    def test_the_worker_gets_the_system_drive_and_no_other_private_settings(self):
+        with patch.dict("os.environ", {"SystemDrive": "C:", "PRIVATE_TOKEN": "x"}), patch("subprocess.Popen") as popen:
+            transport._spawn()
+        environment = popen.call_args.kwargs["env"]
+        self.assertEqual({name.upper(): value for name, value in environment.items()}["SYSTEMDRIVE"], "C:")
+        self.assertNotIn("PRIVATE_TOKEN", environment)
+
+    def test_a_worker_that_needs_longer_than_a_second_to_end_is_still_reaped(self):
+        with TemporaryDirectory() as directory:
+            trace, messages, child, error = self._record(directory, delay=1.5)
+        self.assertIsNotNone(child.poll())
+        self.assertEqual((trace.status, messages), ("timeout", ""))
+        self.assertIn("timeout", str(error))
+
+    def test_a_worker_that_never_ends_is_named_and_the_recording_is_finished(self):
+        self.enterContext(patch.object(transport, "_KILL_WAIT", .2))
+        for case, status in (({}, "timeout"), ({"cancel": True}, "cancelled"),
+                             ({"interrupt": True}, "cancelled")):
+            with self.subTest(case=case), TemporaryDirectory() as directory:
+                trace, messages, child, _ = self._record(directory, **case)
+                self.assertIsNone(child.poll())
+                self.assertIn(f"PID {child.pid}", messages)
+                self.assertEqual(messages.count("PID"), 1)
+                self.assertEqual(trace.status, status)
+                sources = [row.source for row in trace.samples]
+                self.assertEqual(sources.count("host"), 1 if case.get("cancel") else 2)
+                if not case:
+                    self.assertIn("pdh", sources)
+
+    def test_a_refused_kill_does_not_lose_the_recording(self):
+        self.enterContext(patch.object(transport, "_KILL_WAIT", .2))
+        self.enterContext(patch.object(SlowToEnd, "kill", side_effect=PermissionError))
+        with TemporaryDirectory() as directory:
+            trace, messages, child, _ = self._record(directory)
+        self.assertIn(f"PID {child.pid}", messages)
+        self.assertEqual(trace.status, "timeout")
 
     def test_interruption_during_write_does_not_terminate_a_torn_record(self):
         def torn(stream, data):

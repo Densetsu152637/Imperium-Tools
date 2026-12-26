@@ -7,7 +7,7 @@ import subprocess
 import sys
 from collections import deque
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from time import monotonic, sleep
 from typing import BinaryIO
@@ -17,7 +17,7 @@ from .storage import MAX_LINE, Header, LimitExceeded
 
 _PROGRAM = Path(__file__).resolve().with_name("worker.py")
 _GRACE = 0.75
-_KILL_WAIT = 1.0
+_KILL_WAIT = 10.0  # A busy machine can need seconds to end a killed process.
 _CHUNK = 65536
 
 
@@ -48,8 +48,9 @@ def _available(stream: BinaryIO) -> Callable[[], int]:
 
 
 def _spawn() -> subprocess.Popen[bytes]:
-    environment = {name: os.environ[name] for name in ("SystemRoot", "WINDIR", "TEMP", "TMP")
-                   if name in os.environ}
+    # Without SystemDrive, Windows itself can create a folder named %SystemDrive% in the worker's folder.
+    names = ("SystemRoot", "SystemDrive", "WINDIR", "TEMP", "TMP")
+    environment = {name: os.environ[name] for name in names if name in os.environ}
     return subprocess.Popen(
         [sys.executable, "-I", "-B", "-S", str(_PROGRAM)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -62,8 +63,10 @@ def _spawn() -> subprocess.Popen[bytes]:
 class ProviderWorker:
     """Own the interpreter, pipes and bounded staging queue until explicit reaping."""
 
-    def __init__(self, header: Header, stack: ExitStack):
+    def __init__(self, header: Header, stack: ExitStack, on_leftover: Callable[[int], None]):
+        """`on_leftover` receives the PID of a worker that is still running when `close` gives up."""
         self.header = header
+        self.on_leftover = on_leftover
         self.rows = deque()
         self.partial = bytearray()
         self.status = None
@@ -129,7 +132,10 @@ class ProviderWorker:
             yield self.rows.popleft()
 
     def close(self) -> None:
-        """Signal cancellation, then terminate and reap just this worker on its deadline."""
+        """Signal cancellation, then terminate and reap just this worker on its deadline.
+
+        A worker that outlives the deadline is reported. It never costs the rows already received.
+        """
         process = self.process
         if process is None:
             return
@@ -137,10 +143,10 @@ class ProviderWorker:
             process.stdin.close()
             until = monotonic() + _GRACE
             while process.poll() is None:
+                self._pump()
                 if monotonic() >= until:
                     self.status = "timeout"
                     return
-                self._pump()
                 sleep(0.01)
             self._pump()
             if process.returncode or self.partial:
@@ -150,11 +156,13 @@ class ProviderWorker:
             # second time. Closing the only writer also discards a torn IPC tail.
             try:
                 if process.poll() is None:
-                    process.kill()
-                    try:
+                    # Windows can refuse to kill a process that is already ending.
+                    with suppress(OSError):
+                        process.kill()
+                    with suppress(subprocess.TimeoutExpired):
                         process.wait(timeout=_KILL_WAIT)
-                    except subprocess.TimeoutExpired as error:
-                        raise OSError("provider did not terminate") from error
             finally:
-                process.stdout.close()
                 self.process = None
+                process.stdout.close()
+                if process.poll() is None:  # Also after Ctrl+C during the wait.
+                    self.on_leftover(process.pid)

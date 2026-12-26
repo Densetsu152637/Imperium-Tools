@@ -10,7 +10,7 @@ See whether two processes together stayed near 25% of machine capacity and ident
 
 **Entry state and preconditions**
 
-Start in the checkout with Python 3.12+, two authorized long-lived process IDs on Windows or Linux, and a private writable folder. Use fresh file names outside the checkout. For offline review, start at step 2 with a trace containing two processes. The examples below are unverified until walked.
+Start in the checkout with Python 3.12+, two authorized long-lived process IDs on Windows or Linux, and a private writable folder. Use fresh file names outside the checkout. For offline review, start at step 2 with a trace containing two processes. The commands of steps 1 and 2 have run on one Windows computer with two test processes. The page itself, steps 3 to 6 and Linux are unverified until walked.
 
 ## Steps
 
@@ -33,6 +33,7 @@ The visible mean, peak, coverage, units, selection and difference from the refer
 | ---- | --------- | ---------------------------- |
 | 1 | Duplicate PID, denied output, existing file | Clear terminal failure. Correct IDs or choose a new writable path |
 | 1 | Ctrl+C after several readings | The command exits with cancellation. Open the partial trace and see a non-complete status |
+| 1 | The recorder's helper process does not end | The terminal names its PID and the recording is kept as partial, with exit code 4. End that Python process if it stays |
 | 1–2 | Worker timeout or missed endpoint | Exit code 4. Open the partial file and check the capture status for Partial · timeout or Partial · missed. Retry with a new path |
 | 2 | Bad trace, invalid range, wrong metric or unit | An error appears in the terminal. Correct the arguments or select a valid trace |
 | 2–3 | Denied or exited process | No invented zero. Only complete samples enter SUM. Partial amounts include the contributor count |
@@ -53,5 +54,6 @@ Check 360 px and 1440 px, 100% and 200% text, light, dark, forced colours and re
 
 ## What changed
 
+- 2026-12-26. Step 1 names a helper process that does not end. The commands of steps 1 and 2 were run on Windows.
 - 2026-12-26. Steps 1–2 distinguish provider failures and missed final observations. In Processors, measured clocks appear before nominal clocks.
 - 2026-12-26. Introduced steps 1–6 for explicit capture and offline comparison.

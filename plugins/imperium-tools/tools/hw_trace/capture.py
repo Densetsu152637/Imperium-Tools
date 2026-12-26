@@ -20,6 +20,13 @@ class IncompleteCapture(ValueError):
     """A terminal marker records why the requested period was not fully captured."""
 
 
+def _report_leftover(pid: int) -> None:
+    """Name the process on every way out: a finished, limited or cancelled recording."""
+    print(f"The recorder's helper process (PID {pid}) was told to stop but is still running. "
+          "What was recorded is kept. If that Python process does not end by itself, end it yourself.",
+          file=sys.stderr)
+
+
 class Recorder:
     """Validate and flush each row. Synchronize the file periodically and at close."""
 
@@ -50,7 +57,7 @@ class Recorder:
 
     def _collect(self, plan: Plan, reader: Reader) -> str:
         with ExitStack() as stack:
-            worker = ProviderWorker(self.budget.header, stack)
+            worker = ProviderWorker(self.budget.header, stack, _report_leftover)
             start = monotonic()
             worker.start(start)
             for row in samples(plan, reader, Clock(wait=worker.wait), start):
