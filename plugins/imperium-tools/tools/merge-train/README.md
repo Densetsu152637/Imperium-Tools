@@ -10,6 +10,8 @@ Name the check that decides whether a change may merge with `--require "<gate ch
 
 The listed pull requests are merged, in order, into a `train/` branch cut from the base. When the checks of that one head are green, each pull request is squash-merged with `--match-head-commit`; when they are red, the train is halved until the culprit is found. It prints a JSON summary: exit 0 nothing failed, 1 a culprit, a stop or an error after preflight, 2 usage or preflight error. CI must run for pushes to `train/**` branches.
 
+A completed infrastructure result in either check runs or workflow runs stops the train and reports the affected runs. This takes priority over a failing gate, pending runs and required checks that have yet to report in the same poll. Infrastructure results include `cancelled`, `action_required`, `stale`, `timed_out` and `startup_failure`. When the poll has no completed infrastructure result, a completed check failure can trigger bisection while other runs are pending.
+
 ## What it refuses
 
 - a run without `--require` or `--any-check` (a dry run needs neither), or a failed query for the workflow runs;
