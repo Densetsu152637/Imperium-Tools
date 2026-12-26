@@ -387,3 +387,15 @@ A forest is a named set of open `pr` nodes of one repository that are built as o
 Every edit needs `--if-revision` and is entered in the revision log. An edit that would make a cycle between forests, join two trees of a forest, mix repositories or put a non-`pr` node in a forest is refused; where only the one-tree rule breaks, the trees are joined and the join is printed. `check` reports `forest-member`, `forest-cycle`, `forest-tree`, `forest-link` and `forest-repo` as errors, `forest-missing`, `forest-inputs`, `forest-size` and `forest-files` as warnings.
 
 **Sharing files.** `forests.shareLimit` in `policy.json` says how many running forests may write the same file (default 3). Refusing every overlap avoids merge work, but it makes forests wait for each other and can make a schedule much longer. Letting a few run side by side in separate worktrees and merging costs some conflict resolution and usually finishes sooner. `forest group` uses the limit in its simulated schedule; 1 is a strict lock.
+
+**Working per forest.** One implementer and one critic per forest. The implementer works through the nodes in build order; a fresh agent takes over after 64 tool calls with a note, and the critic reviews the forest once.
+
+| Command | Does |
+|---|---|
+| `ready --forests [--running F,...]` | Forests that can start now, the one with the longest remaining chain behind it first: nodes in build order, files, parent forests, how many running forests share a file with it, and what it unblocks. Claimed forests count as running. No file gets more than `forests.shareLimit` running and listed writers. |
+| `claim take --forest <F>` | One claim for the worktree over every open member, or none. A dependency inside the forest does not hold it back. The branch is the forest's `branch`, else `forest/<f>`. |
+| `claim takeover --forest <F> --note <why>` | Hand-over to a fresh agent, in the same folder or another. `claim renew` shows the current member, the note and that member's latest notes. |
+| `update --node <ID> ...` | Report about one member; later updates without `--node` go to the same one. `--check` and `--if-node` need `--node`. |
+| `claim end --pr <ref>`, `complete --forest <F> --prs <ref,...>` | Record the pull request on every open member. `accept` stays one node at a time. |
+
+A plain `claim take <ID>` keeps the usual readiness rules, also for a forest member, and plain `ready` marks the forest of each row.

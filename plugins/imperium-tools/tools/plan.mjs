@@ -20,13 +20,13 @@
 //   sync [--repo r] [--apply] [--overlaps] [--releases] [--max-seconds n]   compare the plan with GitHub; writes only with --apply
 //   status                                    per group: left, merged, released in which version, waiting on the owner
 //   sync --accept-history <owner/repo> <branch>          accept a gap in the history of a base
-//   complete <ID> --prs <ref,...> | --revert-cleared <ref or sha> --note <why>   confirm the node's pull requests
+//   complete <ID>|--forest <F> --prs <ref,...> | --revert-cleared <ref or sha> --note <why>   confirm the node's pull requests
 //   accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes|no [--reason <why>]   judge the merged work
 //   live init --plan <dir> --name <n> --dir <new folder> --base <branch> | live list    one live copy for everybody: @<n>
 //   live register-primary --plan <primary plan folder> --name <existing name> --as root
 //   publish [--no-push] [--allow-public] [--take main|live[=<ID,...>] --digest <digest>] | publish --discard <ID> --note <why>
 //   live adopt --from <folder> --dry-run                  what another copy of the plan holds that the live one does not
-//   claim take <ID> [--worktree <folder> --branch b --holder who] | claim takeover <ID> --note <why> | claim list [--all]
+//   claim take <ID>|--forest <F> [--worktree <folder> --branch b --holder who] | claim takeover <ID> --note <why> | claim list [--all]
 //   claim drop <ID> --note <why> [--force]
 //   claim reconcile [--held A,B] [--free C|rest] | claim reset --note <why>
 //   claim renew | claim end --pr <ref> | claim release    for the claim of the current folder
@@ -37,7 +37,7 @@
 //   repo show | repo alias <repository> [<name>...] | repo rm <name>...     one name per repository, for list, ready and view
 //   external add <name> --repo o/r --path <folder> [--branch main] | external remove|list | external link <name> <checkout>
 //   external refresh [<name>]                 other repositories' plans; `dep add <ID> <name>:<node ID>` depends on their nodes
-//   show <ID> | list [--status s --group g --kind k --security --repo r --holds] | ready [--repo r --holds]
+//   show <ID> | list [--status s --group g --kind k --security --repo r --holds] | ready [--repo r --holds] | ready --forests [--running F,...]
 //   oversplit | check [--strict]
 //   render [--out <dir>]                      plan.md, plan.mmd and plan.dot (default <plan>/render)
 //   view --out <file.html> [--made-at <t> --made-from <revision> --force]   one interactive page; holds the plan's whole text
@@ -56,6 +56,7 @@ import { readPolicy } from './plan/policy.mjs';
 import { artifactCommand, descriptionCommand, groupCommand, migrateCommand, newCheckRequirements, replaceCheckCommand } from './plan/corrections.mjs';
 import { claimCommand, handInFor, onClaims, refuseUpdate, UPDATE_FLAGS, updateCommand } from './plan/claim-commands.mjs';
 import { activeClaim, describe } from './plan/claims.mjs';
+import { readyForests } from './plan/forest-work.mjs';
 import { byHolds, chainRoot, holdCounts, oversplitChains } from './plan/graph.mjs';
 import { readHistory } from './plan/history.mjs';
 import { describeRef, externalCommand, externalFindings, externalRefs, resolveExternal, scheduleWithLinks } from './plan/external.mjs';
@@ -87,7 +88,7 @@ import { adoptCommand, unpublished, verifyHistory } from './plan/verify.mjs';
 import { VERSION } from './plan/version.mjs';
 
 const USAGE = 'usage: plan.mjs init|migrate|add|set|replace-check|dep|merge|split|move-to-issue|sync|status|complete|accept|update|claim|live|publish|history|forest|gate|group|artifact|repo|external|revision|show|list|ready|oversplit|check|repair|render|view|import-md --plan <dir or @name> [--json] [--if-node <revision>] [--if-graph <revision>] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
-const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps', 'keep-current', 'branch-copy', 'all', 'no-push', 'allow-public', 'dry-run', 'verify', 'releases', 'rebuild']);
+const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps', 'keep-current', 'branch-copy', 'all', 'no-push', 'allow-public', 'dry-run', 'verify', 'releases', 'rebuild', 'forests']);
 /**
  * Flags that take a value, each with what the value names. 'number' marks a flag that names a node's items by their
  * position. Positions move when a node is split, merged or edited, so `run` refuses such a flag without --if-node, whatever
@@ -97,7 +98,7 @@ export const VALUE_FLAGS = Object.freeze({
   'if-revision': 'plain', 'if-node': 'plain', 'if-graph': 'plain', plan: 'plain', title: 'plain', group: 'plain',
   kind: 'plain', size: 'plain', status: 'plain', repo: 'plain', path: 'plain', depends: 'plain', accept: 'plain',
   notes: 'plain', requested: 'plain', note: 'plain', reason: 'plain', pr: 'plain', issue: 'plain', as: 'plain', 'part-title': 'plain',
-  out: 'plain', node: 'plain', 'source-ref': 'plain', 'alias-map': 'plain', 'made-at': 'plain', 'made-from': 'plain',
+  forest: 'plain', running: 'plain', out: 'plain', node: 'plain', 'source-ref': 'plain', 'alias-map': 'plain', 'made-at': 'plain', 'made-from': 'plain',
   'accept-history': 'plain', prs: 'plain', 'revert-cleared': 'plain', 'title-covered': 'plain',
   'max-seconds': 'plain', worktree: 'plain', branch: 'plain', holder: 'plain', token: 'plain', held: 'plain',
   free: 'plain', name: 'plain', dir: 'plain', base: 'plain', actor: 'plain', since: 'plain', take: 'plain', digest: 'plain', discard: 'plain', from: 'plain',
@@ -108,7 +109,7 @@ export const VALUE_FLAGS = Object.freeze({
 
 /** Flags that only some commands know; anywhere else they are a usage error, so a slip is not silently ignored. */
 const FLAG_COMMANDS = {
-  holds: ['list', 'ready'], force: ['view', 'set', 'claim'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync', 'forest'], to: ['forest'], tree: ['forest'], max: ['forest'], pairs: ['forest'], rebuild: ['forest'], overlaps: ['sync'], 'max-seconds': ['sync'], releases: ['sync'], requested: ['add'], 'keep-current': ['repair'],
+  holds: ['list', 'ready'], forest: ['claim', 'complete'], forests: ['ready'], running: ['ready'], force: ['view', 'set', 'claim'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync', 'forest'], to: ['forest'], tree: ['forest'], max: ['forest'], pairs: ['forest'], rebuild: ['forest'], overlaps: ['sync'], 'max-seconds': ['sync'], releases: ['sync'], requested: ['add'], 'keep-current': ['repair'],
   worktree: ['claim'], branch: ['claim', 'external'], holder: ['claim'], token: ['claim'], held: ['claim'], free: ['claim'], all: ['claim'],
   name: ['live'], dir: ['live'], base: ['live'], actor: ['history'], since: ['history'], evidence: ['update'],
   take: ['publish'], discard: ['publish'], 'no-push': ['publish'], 'allow-public': ['publish'], digest: ['publish'], from: ['live', 'forest'], 'dry-run': ['live', 'migrate'], verify: ['history'], 'accept-history': ['sync'],
@@ -378,10 +379,13 @@ const COMMANDS = {
     return ok({ text: rows.length ? pad(lines) : 'no matching nodes', data, notes: [...repoNotes(state, f), ...(outside?.notes ?? [])] });
   }),
   ready: (ctx, _pos, f) => reading(ctx, (state) => {
+    if (f.forests) return readyForests(ctx, state, csv(f, 'running'), { repos: f.repo ?? [] });
+    if (f.running) return usageErr('--running goes with --forests');
     const ready = readyWithFacts(ctx, state);
     if (!ready.ok) return ready;
     const { rows, lines } = selectRows(state, ready.value.rows, f);
-    return ok({ text: rows.length ? pad(lines) : 'nothing is ready', data: rows.map((n) => n.id), notes: [...repoNotes(state, f), ...ready.value.notes] });
+    const marked = lines.map((line, i) => (rows[i].forest ? [...line, `forest ${rows[i].forest}`] : line));
+    return ok({ text: rows.length ? pad(marked) : 'nothing is ready', data: rows.map((n) => n.id), notes: [...repoNotes(state, f), ...ready.value.notes] });
   }, loadScheduleSnapshot),
   status: (ctx) => reading(ctx, (state) => {
     const found = known(ctx, state);
@@ -541,7 +545,7 @@ export function run(argv, opts = {}) {
   }
   const guarding = flags['if-node'] ? 'if-node' : flags['if-graph'] ? 'if-graph' : null;
   if (guarding && !(cmd in EDITS)) return usageErr(`--${guarding} is not supported by ${cmd}`);
-  const target = cmd === 'update' ? place.claimed.claim.node : EDITS[cmd] ? pos[EDITS[cmd]] : undefined;
+  const target = cmd === 'update' ? pos[1] ?? one(flags, 'node') ?? place.claimed.claim.node : EDITS[cmd] ? pos[EDITS[cmd]] : undefined;
   const guards = parseGuards({ node: flags['if-node'], graph: flags['if-graph'] }, target);
   if (!guards.ok) return guards;
   const repairs = [];
@@ -562,7 +566,7 @@ export function run(argv, opts = {}) {
     return notAllowed('the live plan folder holds only the plan; name another place with --out');
   }
   if (place.copyOf) repairs.push(`this is a branch's own copy; the live plan is @${place.copyOf.name} at ${place.copyOf.plan}`);
-  if (['add', 'set', 'replace-check', 'show', 'move-to-issue', 'split', 'dep', 'complete', 'accept'].includes(cmd) && !pos[1]) return usageErr(`${cmd} needs a node ID`);
+  if (['add', 'set', 'replace-check', 'show', 'move-to-issue', 'split', 'dep', 'accept'].includes(cmd) && !pos[1]) return usageErr(`${cmd} needs a node ID`);
   // `forest` edits are guarded by --if-revision, which covers every item number.
   const numbered = cmd !== 'forest' && Object.keys(flags).find((name) => Object.hasOwn(VALUE_FLAGS, name) && VALUE_FLAGS[name] !== 'plain');
   if (numbered && target === undefined) return usageErr(`--${numbered} is not supported by ${cmd}`);
