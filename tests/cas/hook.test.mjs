@@ -222,8 +222,45 @@ for (const shell of SHELLS) {
   }
 }
 
-test('an unknown option or value is left to the host: not rewritten, not approved', () => {
-  for (const rest of ["simplify 'x' --outer 'other'", "differentiate 'x' --order 'two'", "simplify 'x' --unknown '1'", "status --changed 'minus'", "evaluate 'x' --at 'x'"]) {
+test('calculation option refusals name the option and give a runnable direct-form example', () => {
+  for (const [rest, reason] of [
+    ["simplify 'x' --outer 'other'", /'other' for '--outer'/],
+    ["differentiate 'x' --order 'two'", /'two' for '--order'/],
+    ["simplify 'x' --variables 'x'", /does not take the option '--variables'/],
+    ["evaluate 'x' --digits", /needs a value for '--digits'/],
+  ]) {
+    for (const shell of SHELLS) {
+      const found = ask(call(rest), shell.tool);
+      assert.equal(found.permissionDecision, 'deny', rest);
+      assert.equal(found.updatedInput, undefined);
+      assert.match(found.permissionDecisionReason, reason);
+      const suggested = found.permissionDecisionReason.split('\n').at(-1).replace(/^Example: /, '');
+      if (rest.includes('--variables')) assert.equal(suggested, call("simplify 'x'"));
+      assert.ok(ask(suggested, shell.tool)?.updatedInput, suggested);
+    }
+  }
+});
+
+test('unknown non-calculation options keep the host decision', () => {
+  for (const rest of ["status --changed 'minus'", "run --digits '4'"]) {
     for (const shell of SHELLS) assert.equal(ask(call(rest), shell.tool), null, rest);
+  }
+});
+
+test('matrix refusals identify a bare operation and an unsupported wrapper', () => {
+  const matrix = '[[2,1,0],[1,3,1],[0,1,4]]';
+  for (const shell of SHELLS) {
+    const bare = ask(call(`matrix '${matrix}' det`), shell.tool);
+    assert.equal(bare.permissionDecision, 'deny');
+    assert.match(bare.permissionDecisionReason, /write 'det' as --operation 'det'/);
+    const corrected = bare.permissionDecisionReason.split('\n').at(-1);
+    assert.equal(corrected, call(`matrix '${matrix}' --operation 'det'`));
+    assert.ok(ask(corrected, shell.tool)?.updatedInput);
+
+    const wrapped = ask(call(`matrix 'Matrix(${matrix})' --operation 'det'`), shell.tool);
+    assert.equal(wrapped.permissionDecision, 'deny');
+    assert.match(wrapped.permissionDecisionReason, /'Matrix'.*plain nested brackets/);
+    const example = wrapped.permissionDecisionReason.split('\n').at(-1).replace(/^Example: /, '');
+    assert.ok(ask(example, shell.tool)?.updatedInput);
   }
 });

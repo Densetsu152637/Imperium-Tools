@@ -155,7 +155,9 @@ test('the direct form needs the set and the right mark, and starts nothing else'
   assert.equal(await it.run(['setup', '--yes']), 0);
   it.calls.length = 0;
   const good = mark('simplify', ['x + 1'], {}, []);
-  for (const argv of [['simplify', ' x + 1'], ['simplify', ' x + 2', '--check', good]]) assert.equal(await it.run(argv), 2, argv.join(' '));
+  assert.equal(await it.run(['simplify', ' x + 1']), 2);
+  assert.match(it.said.err, /without the hook mark.*status.*run --file/);
+  assert.equal(await it.run(['simplify', ' x + 2', '--check', good]), 2);
   assert.equal(await it.run(['simplify', ' x; y', '--check', mark('simplify', ['x; y'], {}, [])]), 2);
   assert.match(it.said.err, /not allowed/);
   assert.deepEqual(it.calls, []);
@@ -310,4 +312,23 @@ test('Python is told which process to end with', async () => {
   it.calls.length = 0;
   await it.run(['functions']);
   assert.equal(it.calls[0].options.env.IMPERIUM_CAS_PARENT, String(process.pid));
+});
+
+test('functions shows a complete example per calculation and leaves JSON output alone', async () => {
+  const listing = 'matrix(matrix, operation) [rhs]: A matrix operation.\n';
+  const text = machine({ answer: { stdout: listing } });
+  assert.equal(await text.run(['setup', '--yes']), 0);
+  assert.equal(await text.run(['functions']), 0, text.said.err);
+  assert.ok(text.said.out.startsWith(listing));
+  const examples = text.said.out.split('\n').filter((line) => line.startsWith('node '));
+  assert.deepEqual(examples.map((line) => /^node '[^']+' (\w+) '/.exec(line)?.[1]), [
+    'simplify', 'expand', 'factor', 'solve', 'differentiate', 'integrate', 'limit', 'series', 'matrix', 'evaluate', 'equal',
+  ]);
+  assert.match(examples[8], /matrix '\[\[.*\]\]' --operation 'det'$/);
+  assert.match(text.said.out, /Matrix --operation values: value, det, inverse, transpose, rank, rref, nullspace, eigenvalues, eigenvectors, charpoly, solve\./);
+  const json = '{"schema":"cas-functions/1","functions":[]}\n';
+  const machineWithJson = machine({ answer: { stdout: json } });
+  assert.equal(await machineWithJson.run(['setup', '--yes']), 0);
+  assert.equal(await machineWithJson.run(['functions', '--json']), 0);
+  assert.equal(machineWithJson.said.out, json);
 });

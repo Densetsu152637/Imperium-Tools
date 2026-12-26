@@ -36,6 +36,14 @@ assert.match(single().stdout, /x \+ 1/);
 // Copied text through the hook and then each real shell: the right answer, and what was changed.
 const windows = process.platform === 'win32';
 const pasted = `node '${join(TOOLS, 'cas.mjs')}' simplify '(x\u00b2 \u2212\n 1)/(x \u2212 1)'`;
+const matrix = '[[2,1,0],[1,3,1],[0,1,4]]';
+const determinant = join(work, 'determinant.json');
+writeFileSync(determinant, JSON.stringify({
+  schema: 'cas-request/1',
+  calculations: [{ id: 'a', function: 'matrix', args: { matrix, operation: 'det' } }],
+}));
+const fileResult = expect(cas(['run', '--file', determinant]), 0).stdout;
+assert.match(fileResult, /^a: 18$/m);
 for (const [tool, shell, args] of [
   ['Bash', windows ? 'C:\\Program Files\\Git\\bin\\bash.exe' : 'bash', ['-c']],
   ['PowerShell', windows ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-NonInteractive', '-Command']],
@@ -44,6 +52,14 @@ for (const [tool, shell, args] of [
   const done = expect(spawnSync(shell, [...args, updatedInput.command], { env, cwd: work, encoding: 'utf8', timeout: 600_000 }), 0);
   assert.match(done.stdout, /changed: [a-z, ]*minus/);
   assert.match(done.stdout, /x \+ 1/);
+
+  const bare = `node '${join(TOOLS, 'cas.mjs')}' matrix '${matrix}' det`;
+  const { permissionDecision, permissionDecisionReason } = answer({ tool_name: tool, tool_input: { command: bare }, cwd: work }, { env });
+  assert.equal(permissionDecision, 'deny');
+  const corrected = permissionDecisionReason.split('\n').at(-1);
+  const rewritten = answer({ tool_name: tool, tool_input: { command: corrected }, cwd: work }, { env });
+  const direct = expect(spawnSync(shell, [...args, rewritten.updatedInput.command], { env, cwd: work, encoding: 'utf8', timeout: 600_000 }), 0);
+  assert.equal(direct.stdout, fileResult);
 }
 const batch = join(work, 'batch.json');
 const calculations = Array.from({ length: 10 }, (_, index) => ({ id: `c${index}`, function: 'expand', args: { expression: `(x + ${index})^3` } }));
