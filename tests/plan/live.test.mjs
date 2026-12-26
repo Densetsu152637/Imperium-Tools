@@ -348,7 +348,7 @@ const EXAMPLES = {
   'external add': ['external', 'add', 'x', '--repo', 'o/r', '--path', 'p'], 'external remove': ['external', 'remove', 'x'], 'gate add': ['gate', 'add', 'G'], 'gate open': ['gate', 'open', 'G'], 'gate close': ['gate', 'close', 'G'], 'repo alias': ['repo', 'alias', 'o/r'], 'repo rm': ['repo', 'rm', 'o/r'],
   'sync --apply': ['sync', '--apply'], 'sync --accept-history': ['sync', 'main', '--accept-history', 'o/r'], 'repair --keep-current': ['repair', '--keep-current', '--note', 'x'],
   'claim take': ['claim', 'take', 'A'], 'claim takeover': ['claim', 'takeover', 'A', '--note', 'x'], 'claim drop': ['claim', 'drop', 'A', '--note', 'x'], 'claim reconcile': ['claim', 'reconcile'], 'claim reset': ['claim', 'reset', '--note', 'x'],
-  'live init': ['live', 'init', '--name', 'x', '--dir', 'y', '--base', 'main'], 'live adopt': ['live', 'adopt', '--from', 'x', '--dry-run'], publish: ['publish'], 'history --verify': ['history', '--verify'],
+  'live init': ['live', 'init', '--name', 'x', '--dir', 'y', '--base', 'main'], 'live adopt': ['live', 'adopt', '--from', 'x', '--dry-run'], 'live register-primary': ['live', 'register-primary', '--name', 'roadmap'], publish: ['publish'], 'history --verify': ['history', '--verify'],
 };
 
 test('S2.5 every root command is refused on a live plan without the role, says what is allowed, and never how to lift it', (t) => {
