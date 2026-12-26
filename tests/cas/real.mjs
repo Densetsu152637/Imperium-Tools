@@ -31,6 +31,26 @@ expect(cas(['status']), 0);
 assert.ok(!existsSync(join(homedir(), '.local', 'bin', 'python3.12')), 'a python was placed outside the folder');
 if (process.platform === 'win32') assert.notEqual(spawnSync('reg', ['query', 'HKCU\\Software\\Python\\Astral']).status, 0);
 
+// Compare the hook's advice with the Python function schemas exposed to callers.
+const { functions } = JSON.parse(expect(cas(['functions', '--json']), 0).stdout);
+const schemas = new Map(functions.map(({ name, input_schema }) => [name, input_schema]));
+for (const [name, option] of [['differentiate', 'order'], ['series', 'order'], ['evaluate', 'digits']]) {
+  const { minimum, maximum } = schemas.get(name).properties[option];
+  for (const value of [minimum - 1, minimum, maximum, maximum + 1]) {
+    const command = `node '${join(TOOLS, 'cas.mjs')}' ${name} '1' --${option} '${value}' --typo`;
+    const refused = answer({ tool_name: 'Bash', tool_input: { command }, cwd: work }, { env });
+    assert.equal(refused?.permissionDecision, 'deny', command);
+    const message = refused.permissionDecisionReason;
+    if (value < minimum || value > maximum) {
+      assert.ok(message.includes(`--${option} must be between ${minimum} and ${maximum}.`), message);
+      assert.match(message, /\nExample: node /, message);
+    } else {
+      assert.match(message, /\nSuggested syntax /, message);
+      assert.ok(message.endsWith(`--${option} '${value}'`), message);
+    }
+  }
+}
+
 const single = () => expect(cas(['simplify', ' (x^2 - 1)/(x - 1)', '--check', mark('simplify', ['(x^2 - 1)/(x - 1)'], {}, [])]), 0);
 assert.match(single().stdout, /x \+ 1/);
 // Copied text through the hook and then each real shell: the right answer, and what was changed.

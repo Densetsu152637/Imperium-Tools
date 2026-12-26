@@ -8,6 +8,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { answer as hookAnswer } from '../../plugins/imperium-cas/tools/cas/node/hook.mjs';
 import { main, mark, readRequest, show } from '../../plugins/imperium-cas/tools/cas/node/main.mjs';
 import { normalise } from '../../plugins/imperium-cas/tools/cas/node/normalise.mjs';
 import { findUv, project, toolFolder } from '../../plugins/imperium-cas/tools/cas/node/programs.mjs';
@@ -324,6 +325,11 @@ test('functions shows a complete example per calculation and leaves JSON output 
   assert.deepEqual(examples.map((line) => /^node '[^']+' (\w+) '/.exec(line)?.[1]), [
     'simplify', 'expand', 'factor', 'solve', 'differentiate', 'integrate', 'limit', 'series', 'matrix', 'evaluate', 'equal',
   ]);
+  for (const command of examples) {
+    const rewritten = hookAnswer({ tool_name: 'Bash', tool_input: { command }, cwd: text.io.cwd }, { env: text.env });
+    assert.equal(rewritten?.permissionDecision, undefined, rewritten?.permissionDecisionReason ?? command);
+    assert.match(rewritten?.updatedInput?.command ?? '', / --check '[0-9a-f]{12}'$/, command);
+  }
   assert.match(examples[8], /matrix '\[\[.*\]\]' --operation 'det'$/);
   assert.match(text.said.out, /Matrix --operation values: value, det, inverse, transpose, rank, rref, nullspace, eigenvalues, eigenvectors, charpoly, solve\./);
   const json = '{"schema":"cas-functions/1","functions":[]}\n';
