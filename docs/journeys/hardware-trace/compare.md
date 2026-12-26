@@ -33,6 +33,7 @@ The visible mean, peak, coverage, units, selection and difference from the refer
 | ---- | --------- | ---------------------------- |
 | 1 | Duplicate PID, denied output, existing file | Clear terminal failure. Correct IDs or choose a new writable path |
 | 1 | Ctrl+C after several readings | The command exits with cancellation. Open the partial trace and see a non-complete status |
+| 1–2 | Worker timeout or missed endpoint | Exit code 4. Open the partial file and check the capture status for Partial · timeout or Partial · missed. Retry with a new path |
 | 2 | Bad trace, invalid range, wrong metric or unit | An error appears in the terminal. Correct the arguments or select a valid trace |
 | 2–3 | Denied or exited process | No invented zero. Only complete samples enter SUM. Partial amounts include the contributor count |
 | 4–5 | Sensor unavailable or empty window | Missing readings are identified. Extend the window or check source availability |
@@ -52,4 +53,5 @@ Check 360 px and 1440 px, 100% and 200% text, light, dark, forced colours and re
 
 ## What changed
 
+- 2026-12-26. Steps 1–2 distinguish provider failures and missed final observations. In Processors, measured clocks appear before nominal clocks.
 - 2026-12-26. Introduced steps 1–6 for explicit capture and offline comparison.
