@@ -6,6 +6,8 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
+  push:
+    branches: ['train/**']
 permissions:
   contents: read
 concurrency:
@@ -86,13 +88,15 @@ jobs:
           IMPERIUM_REQUIRE_AST_GREP: '1'
         run: node --test "tests/**/*.test.mjs"
   python:
-    # The CAS tests. Limits and confinement differ by system, so every run takes all three.
+    # The CAS tests. Limits and confinement differ by system, so every run takes all four.
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    # In issue #51, Windows spent 25m30s in pytest and 6m24s in removal tests. Its 35-minute cap
+    # cancelled the real-call check, so allow 60 minutes for that check and runner variability.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 35 }}
     defaults:
       run:
         working-directory: plugins/imperium-cas/tools/cas

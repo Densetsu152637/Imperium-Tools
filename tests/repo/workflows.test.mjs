@@ -48,8 +48,15 @@ test('checkouts keep no credentials and every job has a time limit', () => {
   for (const workflow of [ci, release]) {
     assert.equal(workflow.match(/actions\/checkout@/g).length, workflow.match(/persist-credentials: false/g).length);
     const jobs = jobsOf(workflow).match(/^  [\w-]+:$/gm).length;
-    assert.equal(workflow.match(/\n    timeout-minutes: \d+\n/g).length, jobs);
+    const fixedLimits = workflow.match(/\n    timeout-minutes: \d+\n/g).length;
+    assert.equal(fixedLimits, jobs - (workflow === ci ? 1 : 0));
   }
+  assert.match(jobBlock('python'), /\n    timeout-minutes: \$\{\{ matrix\.os == 'windows-latest' && 60 \|\| 35 \}\}\n/);
+});
+
+test('the only push trigger is the temporary train branch filter', () => {
+  assert.match(ci, /\n  workflow_dispatch:\n  push:\n    branches: \['train\/\*\*'\]\npermissions:/);
+  assert.equal(ci.match(/^  push:/gm).length, 1);
 });
 
 test('the gate needs exactly the listed jobs and always runs', () => {
@@ -85,6 +92,8 @@ test('each job runs its check', () => {
 test('the tests run on the systems the scope decides', () => {
   assert.match(jobBlock('node'), /\n      fail-fast: false\n      matrix:\n        os: \$\{\{ fromJSON\(needs\.scope\.outputs\.os\) \}\}\n/);
   assert.match(jobBlock('node'), /run: node --test "tests\/\*\*\/\*\.test\.mjs"(\n|$)/);
+  assert.match(jobBlock('node'), /\n          IMPERIUM_PLAN_LONG_TESTS: \$\{\{ needs\.scope\.outputs\.scope == 'full' && '1' \|\| '' \}\}\n/);
+  assert.match(jobBlock('python'), /\n        os: \[ubuntu-latest, ubuntu-24\.04-arm, windows-latest, macos-latest\]\n/);
 });
 
 test('a retargeted pull request reruns, and same-head events do not cancel', () => {
