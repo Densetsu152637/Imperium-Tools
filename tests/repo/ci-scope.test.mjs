@@ -50,15 +50,23 @@ test('the gate fails on a failed, cancelled, skipped or missing job', () => {
 test('the command line writes the outputs of both lanes and fails the gate closed', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ci-scope-'));
   try {
-    for (const [BASE_REF, scope] of [['release/1.2.3', 'cheap'], ['main', 'full']]) {
-      const output = join(dir, scope);
-      assert.equal(run('scope', { EVENT_NAME: 'pull_request', BASE_REF, GITHUB_OUTPUT: output }).status, 0);
+    const routes = [
+      ['pull_request', 'release/1.2.3', 'cheap'],
+      ['pull_request', 'main', 'full'],
+      ['push', '', 'full'],
+    ];
+    for (const [EVENT_NAME, BASE_REF, scope] of routes) {
+      const output = join(dir, `${EVENT_NAME}-${scope}`);
+      assert.equal(run('scope', { EVENT_NAME, BASE_REF, GITHUB_OUTPUT: output }).status, 0);
       assert.equal(readFileSync(output, 'utf8'), `scope=${scope}\nos=${JSON.stringify(SYSTEMS[scope])}\n`);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
   assert.equal(run('gate', { NEEDS: JSON.stringify(needsOf(green)) }).status, 0);
+  const cancelled = run('gate', { NEEDS: JSON.stringify(needsOf({ ...green, python: 'cancelled' })) });
+  assert.equal(cancelled.status, 1);
+  assert.match(cancelled.stdout, /gate failed: python: cancelled/);
   for (const NEEDS of ['', 'not json', '{}', 'null']) assert.equal(run('gate', { NEEDS }).status, 1, NEEDS);
   for (const command of ['nope', 'constructor']) assert.equal(run(command, {}).status, 2, command);
 });
