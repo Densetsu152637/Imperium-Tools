@@ -1,36 +1,51 @@
 // The five questions: each asks ast-grep for syntax nodes and turns its output into results. No rewrite is ever asked for.
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, extname, join, posix, relative } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, posix, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { filesUnder, languageOf } from './languages.mjs';
-import { rustUses } from './rust-imports.mjs';
+import { pathSlashes, readRepositoryFile, repositoryPath } from './repository-path.mjs';
+import { rustModuleGraph, rustModuleSeeds, rustUses } from './rust-imports.mjs';
+import { inlineModules, inlineNames } from './rust-module-paths.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CONFIG = ['-c', join(HERE, 'sgconfig.yml'), '--custom-languages', 'ignore'];
 const COMMON = ['--no-ignore', 'hidden', '--json=stream', '-j', '4'];
 
-export const slashes = (path) => path.replaceAll('\\', '/').replace(/^\.\//, '');
 const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const byPlace = (a, b) => order(a.path, b.path) || a.line - b.line;
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const kinds = (list) => list.map((kind) => ({ kind }));
 const firstLine = (text) => text.split('\n')[0].trim();
+const matchPath = (reported) => {
+  const path = pathSlashes(reported);
+  const normalized = posix.normalize(path);
+  return !path || path.includes('\0') || isAbsolute(path) || normalized === '..' || normalized.startsWith('../') ? null : normalized;
+};
+const pathArgument = (path) => path.startsWith('-') ? './' + path : path;
 
 /** Matches of the rules (each `{id, language, rule}`), passed as JSON, which is YAML, so a name stays data. */
 const scan = (engine, rules, paths) =>
   engine
-    .run(['scan', ...CONFIG, '--inline-rules', rules.map((rule) => JSON.stringify(rule)).join('\n---\n'), ...COMMON, ...paths])
+    .run(['scan', ...CONFIG, '--inline-rules', rules.map((rule) => JSON.stringify(rule)).join('\n---\n'), ...COMMON, ...paths.map(pathArgument)])
     .map((line) => JSON.parse(line))
     .map((match) => ({
       rule: match.ruleId.split('-')[0],
       language: match.language,
-      path: slashes(match.file),
+      path: matchPath(match.file),
       line: match.range.start.line + 1,
       start: match.range.byteOffset.start,
       column: match.charCount?.leading ?? match.range.start.column,
       text: match.text,
       lines: match.lines,
-    }));
+      secondary: match.labels?.find(({ style }) => style === 'secondary')?.text,
+    }))
+    .filter(({ path }) => path !== null);
+
+const gapRule = (language) => ({ id: 'gap-' + language, language, rule: { kind: 'ERROR' } });
+const gapPaths = (matches) => [...new Set(matches.filter(({ rule }) => rule === 'gap').map(({ path }) => path))].sort(order);
+
+/** Sorted, unique source paths with an ERROR node reported by ast-grep. */
+export const parseGaps = (engine, languages, paths) =>
+  gapPaths(scan(engine, languages.map(({ name }) => gapRule(name)), paths));
 
 const chunks = (paths) => {
   const all = [[]];
@@ -48,11 +63,12 @@ const chunks = (paths) => {
 
 /** `{path, items}` per file from `ast-grep outline`. */
 const outlines = (engine, paths) =>
-  chunks(paths.map((path) => (path.startsWith('-') ? `./${path}` : path))).flatMap((chunk) =>
+  chunks(paths.map(pathArgument)).flatMap((chunk) =>
     engine
       .run(['outline', ...CONFIG, '--outline-rules', join(HERE, 'outline-fix.yml'), '--items', 'structure', '--view', 'expanded', ...COMMON, ...chunk])
       .map((line) => JSON.parse(line))
-      .map((file) => ({ path: slashes(file.path), items: file.items })),
+      .map((file) => ({ path: matchPath(file.path), items: file.items }))
+      .filter(({ path }) => path !== null),
   );
 
 const MODULE_POINTER = /^(pub(\([^)]*\))?\s+)?mod\s+[\p{L}\p{N}_]+\s*;/u;
@@ -122,7 +138,7 @@ const sites = (engine, name, languages, paths, { members: withMembers = false } 
 const moduleFile = (root, path, name) => {
   const from = posix.basename(path, '.rs');
   const folder = ['mod', 'lib', 'main'].includes(from) ? posix.dirname(path) : posix.join(posix.dirname(path), from);
-  return [posix.join(folder, `${name}.rs`), posix.join(folder, name, 'mod.rs')].find((file) => existsSync(join(root, file))) ?? null;
+  return [posix.join(folder, `${name}.rs`), posix.join(folder, name, 'mod.rs')].map((file) => repositoryPath(root, '.', file)).find((file) => file !== null) ?? null;
 };
 
 /** Where only modules carry the name, what was probably meant is inside them: the names declared there, prefixed ones first. */
@@ -251,16 +267,24 @@ export const implementations = (engine, name, languages, paths) => {
 
 const word = (name) => new RegExp(`(?<![\\p{L}\\p{N}_$-])${escape(name)}(?![\\p{L}\\p{N}_$-])`, 'u');
 
-const importRules = (languages) =>
+const rustRule = (id, rule) => ({ id: id + '-Rust', language: 'Rust', rule });
+const rustModuleRules = (withModulePaths) => [
+  rustRule('mod', { kind: 'mod_item', regex: ';$' }),
+  rustRule('inline', { kind: 'mod_item', has: { field: 'body', kind: 'declaration_list' } }),
+  ...(withModulePaths ? [rustRule('pathmod', {
+    kind: 'mod_item',
+    follows: {
+      kind: 'attribute_item',
+      regex: '^#\\s*\\[\\s*path\\s*=',
+      stopBy: { not: { any: kinds(['attribute_item', 'line_comment', 'block_comment']) } },
+    },
+  })] : []),
+];
+
+const importRules = (languages, withModulePaths = false) =>
   languages.flatMap(({ name: language }) => {
-    const rule = (id, matcher) => ({ id: `${id}-${language}`, language, rule: matcher });
-    if (language === 'Rust') {
-      return [
-        rule('use', { kind: 'use_declaration' }),
-        rule('mod', { kind: 'mod_item', regex: ';$' }),
-        rule('inline', { kind: 'mod_item', has: { field: 'body', kind: 'declaration_list' } }),
-      ];
-    }
+    const rule = (id, matcher) => ({ id: id + '-' + language, language, rule: matcher });
+    if (language === 'Rust') return [rule('use', { kind: 'use_declaration' }), ...rustModuleRules(withModulePaths)];
     if (language === 'Go') return [rule('use', { kind: 'import_spec' })];
     if (language === 'Python') return [rule('use', { any: kinds(['import_statement', 'import_from_statement']) })];
     return [
@@ -292,14 +316,14 @@ const pythonModules = (text, from) => {
 /** The Go import path of a folder, from the nearest go.mod inside the root; the folder itself where there is none. */
 const goPackage = (root, folder) => {
   for (let at = folder; ; at = posix.dirname(at)) {
-    const file = join(root, at, 'go.mod');
-    const module = existsSync(file) ? /^module\s+(\S+)/m.exec(readFileSync(file, 'utf8'))?.[1] : undefined;
+    const manifest = readRepositoryFile(root, at, 'go.mod');
+    const module = manifest && /^module\s+(\S+)/m.exec(manifest)?.[1];
     if (module) return { exact: posix.join(module, posix.relative(at, folder)) };
     if (at === '.') return { suffix: folder };
   }
 };
 
-const isFileAt = (root, path) => statSync(join(root, path), { throwIfNoEntry: false })?.isFile() === true;
+const isFileAt = (root, path) => repositoryPath(root, '.', path) !== null;
 
 /** Whether a relative specifier (already joined to the importer's folder) means the target. */
 const scriptMeans = (root, at, target, isFolder) => {
@@ -339,14 +363,14 @@ const pythonRefers = (root, text, path, target, isFolder) => {
     // Another layout (a configured search path): accept the ending of the path only where one file has it.
     if (!found.module.includes('.') || !module.replaceAll('/', '.').endsWith(found.module)) return false;
     const ending = found.module.replaceAll('.', '/');
-    const same = [...filesUnder(root)].map((full) => slashes(relative(root, full))).filter((other) => [`${ending}.py`, `${ending}/__init__.py`].some((end) => other === end || other.endsWith(`/${end}`)));
+    const same = [...filesUnder(root)].map((full) => pathSlashes(relative(root, full))).filter((other) => [`${ending}.py`, `${ending}/__init__.py`].some((end) => other === end || other.endsWith(`/${end}`)));
     return same.length === 1 && same[0] === target;
   });
 };
 
 /** Whether one import statement refers to the file or folder `target` (relative to the root). */
 const refersTo = (match, target, root, isFolder, rust) => {
-  const { language, text, path, rule } = match;
+  const { language, text, path } = match;
   const targetLanguage = isFolder ? null : languageOf(target)?.name;
   const family = (name) => (['TypeScript', 'Tsx', 'JavaScript'].includes(name) ? 'script' : name);
   if (targetLanguage && family(targetLanguage) !== family(language)) return false;
@@ -361,35 +385,48 @@ const refersTo = (match, target, root, isFolder, rust) => {
     const { exact, suffix } = goPackage(root, isFolder ? target : posix.dirname(target));
     return spec !== undefined && (exact !== undefined ? spec === exact : spec === suffix || spec.endsWith(`/${suffix}`));
   }
-  if (rule === 'use') return rust(match);
-  const declared = /\bmod\s+([\p{L}\p{N}_]+)\s*;$/u.exec(text)?.[1];
-  const from = basename(stem(path));
-  const base = ['mod', 'lib', 'main'].includes(from) ? posix.dirname(path) : stem(path);
-  return [posix.join(base, `${declared}.rs`), posix.join(base, declared ?? '', 'mod.rs')].includes(target);
+  return rust(match);
 };
 
-/** Importers of a name, or of a file or folder when `target` is `{path, folder}`. */
+const rustImportMetadata = (engine, root, matches, paths, file) => {
+  let graph = rustModuleGraph(root, matches);
+  if (paths.length === 1 && paths[0] === '.') return { graph, gaps: [] };
+  const sources = [...new Set(matches.map(({ path }) => path))];
+  const seen = new Set(sources);
+  const context = file.folder ? sources : [...sources, file.path];
+  let pending = [...new Set([...rustModuleSeeds(root, context, matches), ...graph.files])].filter((path) => !seen.has(path));
+  const rules = [...rustModuleRules(true), gapRule('Rust')];
+  const metadata = [...matches];
+  while (pending.length && !engine.state.timedOut && !engine.state.failed) {
+    pending.forEach((path) => seen.add(path));
+    const bounded = pending.map((path) => repositoryPath(root, '.', path)).filter((path) => path !== null);
+    for (const batch of chunks(bounded)) {
+      for (const match of scan(engine, rules, batch)) metadata.push(match);
+    }
+    graph = rustModuleGraph(root, metadata);
+    pending = graph.files.filter((path) => !seen.has(path));
+  }
+  return { graph, gaps: gapPaths(metadata) };
+};
+
+/** Importers of a name, or of a file or folder when the target specifies a path. */
 export const importers = (engine, target, languages, paths, root) => {
-  const matches = scan(engine, importRules(languages), paths);
-  const inline = matches.filter((match) => match.rule === 'inline');
-  // The inline modules around a declaration move what `self` and `super` mean.
-  const around = (match) =>
-    inline
-      .filter((outer) => outer.path === match.path && outer.start < match.start && match.start < outer.start + Buffer.byteLength(outer.text))
-      .sort((a, b) => a.start - b.start)
-      .map((outer) => /\bmod\s+([\p{L}\p{N}_]+)/u.exec(outer.text)?.[1]);
   const file = typeof target === 'string' ? null : target;
-  const rust = file && (file.folder || languageOf(file.path)?.name === 'Rust') ? rustUses(root, file.path, file.folder) : () => false;
+  const rustFile = file && (file.folder || languageOf(file.path)?.name === 'Rust');
+  const matches = scan(engine, importRules(languages, rustFile), paths);
+  const rustMatches = rustFile ? matches.filter(({ language }) => language === 'Rust') : [];
+  const around = inlineModules(rustMatches);
+  const metadata = rustMatches.length ? rustImportMetadata(engine, root, rustMatches, paths, file) : null;
+  const rust = metadata ? rustUses(root, file.path, file.folder, metadata.graph) : () => false;
   const results = matches
-    .filter((match) => match.rule !== 'inline')
-    .filter((match) => (file ? refersTo({ ...match, inline: around(match) }, file.path, root, file.folder, rust) : word(target).test(match.text)))
+    .filter((match) => !['inline', 'pathmod'].includes(match.rule))
+    .filter((match) => (file ? refersTo({ ...match, inline: inlineNames(around(match)) }, file.path, root, file.folder, rust) : word(target).test(match.text)))
     .filter((match) => !(typeof target !== 'string' && match.path === target.path))
     .map(({ path, line, text }) => ({ kind: 'import', path, line, signature: text.replace(/\s+/g, ' ').trim() }))
     .sort(byPlace);
   const unique = [...new Map(results.map((result) => [`${result.path}:${result.line}`, result])).values()];
-  const notes = file ? ['Path aliases, re-exports, other package names and computed imports are not resolved.'] : [];
-  if (file && !unique.length && languageOf(file.path)?.name === 'Rust') notes.push('A module reached through `#[path]` is not followed.');
-  return { results: unique, notes };
+  const notes = file ? ['Re-exports, script path aliases and computed imports are outside this search.'] : [];
+  return { results: unique, notes, metadataGaps: metadata?.gaps };
 };
 
 /** One result per outline item, with its depth. Fields and variants of plain data types stay out. */
