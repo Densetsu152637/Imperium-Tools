@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Structural code search: definitions, callers, implementations, outlines and importers. See --help.
 // It wraps the ast-grep program, which you install yourself. It only reads, and nothing leaves the machine.
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { isMain } from './plan/is-main.mjs';
 import { EngineError, ENV_NAME, INSTALL_HINT, locate, openEngine, spawnEngine, TESTED } from './code-find/engine.mjs';
 import { languageOf, select, SUPPORTED, unsupported } from './code-find/languages.mjs';
-import { insideCanonicalRoot } from './code-find/repository-path.mjs';
+import { insideCanonicalRoot, pathSlashes, repositoryPath } from './code-find/repository-path.mjs';
 import * as queries from './code-find/queries.mjs';
 
 export const SCHEMA = 'imperium-code-find/1';
@@ -74,7 +74,9 @@ const within = (root, value, label) => {
     throw new UsageError(`${label}: no such file or folder under the root.`);
   }
   if (!insideCanonicalRoot(root, real)) throw new UsageError(`${label} leads outside the root.`);
-  return queries.slashes(relative(root, real)) || '.';
+  const path = pathSlashes(relative(root, real)) || '.';
+  if (resolve(root, path) !== real) throw new UsageError(`${label} leads outside the root.`);
+  return path;
 };
 
 // Text from the repository is data: control and direction characters are shown, not obeyed.
@@ -130,7 +132,9 @@ const answer = (argv, { env, cwd, exec }) => {
     } catch {
       throw new UsageError('--match is not a regular expression.');
     }
-  } else if (command === 'importers' && (/[\\/]/.test(what) || (what.includes('.') && existsSync(resolve(root, what))))) {
+  } else if (command === 'importers' && (
+    /[\\/]/.test(what) || (what.includes('.') && [false, true].some((folder) => repositoryPath(root, '.', what, folder) !== null))
+  )) {
     const path = within(root, what, 'importers');
     const folder = statSync(resolve(root, path)).isDirectory();
     if (!folder && !languageOf(path)) throw new UsageError(`Unsupported language: ${safe(path)}. This tool reads ${SUPPORTED}.`);

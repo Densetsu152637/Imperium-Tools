@@ -1,20 +1,12 @@
 // Which Rust `use` declarations refer to a file. A module has its own path inside one crate, so the same file name in
 // another crate is a different module.
-import { readFileSync } from 'node:fs';
-import { join, posix } from 'node:path';
-import { cargoNames, inheritedAliases, localDependencies } from './cargo-dependencies.mjs';
-import { repositoryPath } from './repository-path.mjs';
+import { posix } from 'node:path';
+import { cargoNames, dependencyImportName, localDependencies } from './cargo-dependencies.mjs';
+import { readRepositoryFile, repositoryPath } from './repository-path.mjs';
 import { rustIdentifier, rustModulePaths } from './rust-module-paths.mjs';
 
 const TOPS = ['src', 'tests', 'examples', 'benches'];
-const read = (root, path) => {
-  if (repositoryPath(root, '.', path) === null) return '';
-  try {
-    return readFileSync(join(root, path), 'utf8');
-  } catch {
-    return '';
-  }
-};
+const read = (root, path) => readRepositoryFile(root, '.', path) ?? '';
 
 /** The folder of the package a file belongs to: the nearest with Cargo.toml, else the one above its source folder. */
 const packageOf = (root, path) => {
@@ -125,7 +117,7 @@ export const rustModuleSeeds = (root, paths, matches) => {
   const dependencySources = [...uses].flatMap(([pkg, statements]) => {
     const names = new Set(statements.flatMap(({ text }) => usePaths(text).map(([first, second]) => first || second)));
     return localDependencies(root, pkg)
-      .filter(({ name }) => names.has(name))
+      .filter((dependency) => names.has(dependencyImportName(root, dependency)))
       .map(({ folder }) => posix.join(folder, 'src/lib.rs'));
   });
   return [...new Set([...sources, ...dependencySources]
@@ -156,10 +148,14 @@ export const rustUses = (root, target, isFolder, graph) => {
   const libraries = (from, wanted) => {
     if (wanted.crate !== wanted.pkg + '|src' || !(wanted.visible ?? isPublic(root, wanted))) return [];
     if (!names.has(wanted.pkg)) names.set(wanted.pkg, cargoNames(root, wanted.pkg));
-    const { name, library } = names.get(wanted.pkg);
+    const target = names.get(wanted.pkg);
     const key = JSON.stringify([from.pkg, wanted.pkg]);
     if (!dependencies.has(key)) {
-      dependencies.set(key, [library, ...inheritedAliases(root, from.pkg, wanted.pkg, name)].filter(Boolean));
+      const local = localDependencies(root, from.pkg).filter(({ folder, packageName }) =>
+        folder === wanted.pkg && (!packageName || packageName === target.name),
+      );
+      const referenced = local.length ? local.map((dependency) => dependencyImportName(root, dependency, target)) : [target.library];
+      dependencies.set(key, referenced.filter(Boolean));
     }
     return dependencies.get(key);
   };

@@ -1,7 +1,6 @@
 // The manifest entries needed to identify local Cargo dependencies, without running Cargo.
-import { readFileSync } from 'node:fs';
-import { join, posix } from 'node:path';
-import { repositoryPath } from './repository-path.mjs';
+import { posix } from 'node:path';
+import { readRepositoryFile, repositoryPath } from './repository-path.mjs';
 
 const quoted = /"(?:[^"\\]|\\.)*"|'[^']*'/;
 const decode = (text) => {
@@ -23,24 +22,20 @@ const uncomment = (line) => line.replace(new RegExp(quoted.source + '|#.*', 'g')
 const valuePattern = new RegExp('^((?:' + quoted.source + '|[\\w.-]|\\s)+?)\\s*=\\s*(.+)$');
 
 const manifest = (root, pkg) => {
-  const path = repositoryPath(root, pkg, 'Cargo.toml');
-  if (path === null) return [];
-  try {
-    let table = [];
-    return readFileSync(join(root, path), 'utf8').split(/\r?\n/).flatMap((line) => {
-      const text = uncomment(line).trim();
-      const heading = /^\[([^\[\]]+)\]$/.exec(text);
-      if (heading) {
-        table = keyParts(heading[1]);
-        return [];
-      }
-      if (text.startsWith('[[')) table = [];
-      const assignment = valuePattern.exec(text);
-      return assignment ? [{ key: [...table, ...keyParts(assignment[1])], value: assignment[2] }] : [];
-    });
-  } catch {
-    return [];
-  }
+  const source = readRepositoryFile(root, pkg, 'Cargo.toml');
+  if (source === null) return [];
+  let table = [];
+  return source.split(/\r?\n/).flatMap((line) => {
+    const text = uncomment(line).trim();
+    const heading = /^\[([^\[\]]+)\]$/.exec(text);
+    if (heading) {
+      table = keyParts(heading[1]);
+      return [];
+    }
+    if (text.startsWith('[[')) table = [];
+    const assignment = valuePattern.exec(text);
+    return assignment ? [{ key: [...table, ...keyParts(assignment[1])], value: assignment[2] }] : [];
+  });
 };
 
 const valueOf = (entries, ...key) =>
@@ -117,14 +112,10 @@ export const localDependencies = (root, pkg) => {
     const base = inherited ? workspace.folder : pkg;
     const fields = inherited ? knownFields(workspace.entries, ['workspace', 'dependencies', alias]) : local;
     const folder = fields.path ? repositoryPath(root, base, fields.path, true) : null;
-    return folder === null ? [] : [{ name: externalName(alias), packageName: fields.package, folder, inherited }];
+    return folder === null ? [] : [{ alias: externalName(alias), packageName: fields.package, folder }];
   });
 };
 
-/** Names inherited by the importing member for a local, renamed workspace dependency. */
-export const inheritedAliases = (root, pkg, wanted, packageName) =>
-  packageName
-    ? localDependencies(root, pkg).filter((dependency) =>
-      dependency.inherited && dependency.folder === wanted && dependency.packageName === packageName,
-    ).map(({ name }) => name)
-    : [];
+/** Cargo uses the library target name until the dependency declares an alias. */
+export const dependencyImportName = (root, { alias, packageName, folder }, target = cargoNames(root, folder)) =>
+  packageName ? alias : target.library ?? alias;

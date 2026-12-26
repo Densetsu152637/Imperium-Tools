@@ -8,7 +8,8 @@ import { delimiter, join, parse, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { locate, openEngine, spawnEngine } from '../../plugins/imperium-tools/tools/code-find/engine.mjs';
-import { insideCanonicalRoot } from '../../plugins/imperium-tools/tools/code-find/repository-path.mjs';
+import { dependencyImportName, localDependencies } from '../../plugins/imperium-tools/tools/code-find/cargo-dependencies.mjs';
+import { insideCanonicalRoot, pathSlashes, readRepositoryFile, repositoryPath } from '../../plugins/imperium-tools/tools/code-find/repository-path.mjs';
 import { main } from '../../plugins/imperium-tools/tools/code-find.mjs';
 import { findProgram } from '../../plugins/imperium-tools/tools/find-program.mjs';
 import { ask, FIXTURES, realEngine, replay } from './support.mjs';
@@ -32,6 +33,32 @@ const file = (folder, name, content = '') => {
   writeFileSync(join(folder, name), content);
   return join(folder, name);
 };
+test('repository path spelling converts only native separators', () => {
+  assert.equal(pathSlashes(String.raw`src\..\literal.rs`, '/'), String.raw`src\..\literal.rs`);
+  assert.equal(pathSlashes(String.raw`src\literal.rs`, '\\'), 'src/literal.rs');
+});
+
+test('the Cargo library name and the explicit local alias each apply in their importer', (t) => {
+  const root = temporary(t);
+  file(root, 'core/Cargo.toml', '[package]\nname = "local-core"\n[lib]\nname = "core_api"\n');
+  file(root, 'plain/Cargo.toml', '[dependencies]\nlocal-core = { path = "../core" }\n');
+  file(root, 'renamed/Cargo.toml', '[dependencies]\ncore-alias = { package = "local-core", path = "../core" }\n');
+  const names = (pkg) => localDependencies(root, pkg).map((dep) => dependencyImportName(root, dep));
+  assert.deepEqual(names('plain'), ['core_api']);
+  assert.deepEqual(names('renamed'), ['core_alias']);
+});
+
+test('repository reads refuse a path redirected outside the root', (t) => {
+  const root = temporary(t);
+  const outside = temporary(t, 'code-find-outside-');
+  file(root, 'inside.txt', 'inside');
+  file(outside, 'outside.txt', 'outside');
+  symlinkSync(outside, join(root, 'link'), 'junction');
+  assert.equal(readRepositoryFile(root, '.', 'inside.txt'), 'inside');
+  assert.equal(readRepositoryFile(root, '.', 'link/outside.txt'), null);
+  assert.equal(readRepositoryFile(root, '.', relative(root, join(outside, 'outside.txt'))), null);
+});
+
 const program = (folder, name) => {
   const path = file(folder, name);
   chmodSync(path, 0o755);
@@ -357,13 +384,13 @@ test('live: a Rust path attribute associates the declared module name with its s
   assert.ok(JSON.parse(partial.out).notes.some((note) => /PARTIAL: .*src\/lib\.rs/.test(note)));
 });
 
-test('live: scoped imports follow a dependency module relocated outside its package', { skip }, (t) => {
+for (const renamed of [true, false]) test('live: scoped imports find a relocated dependency by ' + (renamed ? 'its Cargo alias' : 'its library target name'), { skip }, (t) => {
   const root = temporary(t);
   const importer = 'app/src/main.rs';
   const library = '-core/src/lib.rs';
   const target = 'shared/backend.rs';
   file(root, target, 'pub fn run() {}\n');
-  file(root, '-core/Cargo.toml', '[package]\nname = "local-core"\nversion = "0.1.0"\n');
+  file(root, '-core/Cargo.toml', '[package]\nname = "local-core"\nversion = "0.1.0"\n[lib]\nname = "core_api"\n');
   const alternative = (actual, variant) =>
     process.platform === 'win32' && existsSync(join(root, variant)) ? variant : actual;
   const dependencyPath = alternative('-core', '-CoRe');
@@ -372,11 +399,13 @@ test('live: scoped imports follow a dependency module relocated outside its pack
     '[workspace]',
     'members = ["app", "-core"]',
     '[workspace.dependencies]',
-    'core-alias = { package = "local-core", path = "' + dependencyPath + '" }',
+    renamed ? 'core-alias = { package = "local-core", path = "' + dependencyPath + '" }' : '',
   ].join('\n'));
-  file(root, 'app/Cargo.toml', '[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\ncore-alias.workspace = true\n');
+  const dependency = renamed ? 'core-alias.workspace = true' : 'local-core = { path = "../' + dependencyPath + '" }';
+  file(root, 'app/Cargo.toml', '[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\n' + dependency + '\n');
   file(root, library, '#[path = "../../' + modulePath + '"]\npub mod backend;\n');
-  file(root, importer, 'use core_alias::backend::run;\nfn main() { run(); }\n');
+  const name = renamed ? 'core_alias' : 'core_api';
+  file(root, importer, 'use ' + name + '::backend::run;\nfn main() { run(); }\n');
 
   const options = { exec: spawnEngine, program: real };
   const question = 'importers ' + target;
@@ -387,6 +416,28 @@ test('live: scoped imports follow a dependency module relocated outside its pack
   const scoped = ask(root, question, { ...options, extra: ['--in', importer] });
   assert.equal(scoped.code, 0, scoped.error || scoped.out);
   assert.deepEqual(JSON.parse(scoped.out).results, all.filter(({ path }) => path === importer));
+});
+
+test('live: scoped Rust metadata preserves literal POSIX path backslashes', { skip: skip || process.platform === 'win32' }, (t) => {
+  const parent = temporary(t);
+  const root = join(parent, 'repo');
+  const literal = String.raw`..\..\module.rs`;
+  const target = 'src/' + literal;
+  file(parent, 'module.rs', 'fn @@@ {\n');
+  file(root, target, 'pub fn run() {}\n');
+  file(root, 'src/lib.rs', '#[path = r"' + literal + '"]\nmod backend;\nmod caller;\n');
+  file(root, 'src/caller.rs', 'use crate::backend::run;\n');
+  assert.equal(repositoryPath(root, 'src', literal), target);
+  const paths = [];
+  const exec = (program, args, settings) => {
+    if (args[0] === 'scan') paths.push(...args.slice(args.indexOf('-j') + 2));
+    return spawnEngine(program, args, settings);
+  };
+  const run = ask(root, 'importers ' + target, { exec, program: real, extra: ['--in', 'src/caller.rs'] });
+  assert.equal(run.code, 0, run.error || run.out);
+  assert.deepEqual(JSON.parse(run.out).results.map(({ path }) => path), ['src/caller.rs']);
+  assert.ok(paths.includes(target), JSON.stringify(paths));
+  assert.ok(paths.every((path) => repositoryPath(root, '.', path) !== null), JSON.stringify(paths));
 });
 
 test('live: a syntax error names the affected file and marks an answer partial', { skip }, (t) => {

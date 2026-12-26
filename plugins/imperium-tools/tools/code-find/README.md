@@ -20,7 +20,7 @@ The tool wraps [ast-grep](https://github.com/ast-grep/ast-grep) (MIT), which you
 
 - `callers` shows the definitions, then one line per file, kind of use (`call`, `method-call`, `ref`, `import`) and enclosing function.
 - `impls` lists direct implementations. Go has no `implements`, so a type counts when it declares every method of the interface by name, in one package folder.
-- `importers` takes a name, or a file or folder under the root. For a file it resolves the import: a Rust `crate`, `self` or `super` path counts only inside the file's own crate, another crate uses its library name or a renamed, repository-local path dependency inherited from the Cargo workspace and reaches modules through `pub mod`. Rust module declarations follow literal `#[path]` attributes to source files within the repository. With `--in`, code-find returns importers from the selected scope and may read related Rust module declarations, including declarations in local Cargo dependencies named by the imports. An absolute Python module means the nearest one above the importer. Script path aliases, re-exports and computed imports are outside this search.
+- `importers` takes a name, or a file or folder under the root. For a file it resolves the import: a Rust `crate`, `self` or `super` path counts only inside the file's own crate, another crate uses its library target name or the alias of a renamed, repository-local path dependency and reaches modules through `pub mod`. Rust module declarations follow literal `#[path]` attributes to source files within the repository. With `--in`, code-find returns importers from the selected scope and may read related Rust module declarations, including declarations in local Cargo dependencies named by the imports. An absolute Python module means the nearest one above the importer. Script path aliases, re-exports and computed imports are outside this search.
 - `def` also lists enum variants, struct and record fields, class fields and object-literal keys; fields assigned on `self` in Python and string keys are left out.
 - Rust macro bodies are not parsed: a use there is a `call` when `(` follows, a definition after `fn`, `struct` and the like, else `ref (macro)`.
 - `def` lists a Rust `mod name;` only when nothing else defines the name, and then names what that module declares.
@@ -31,7 +31,7 @@ Text output is `path:line` and a signature of at most 160 characters, 60 results
 
 ## What it does and does not touch
 
-It only reads. ast-grep is started without a shell, with the tool's own empty project file (so a repository's `sgconfig.yml` is not used), with custom language libraries ignored and without rewrite options. Paths must lie inside the root and links are not followed. Hidden files are searched. Ignore files are respected as ast-grep reads them: `.gitignore` applies inside a Git repository, `.ignore` everywhere.
+It only reads. ast-grep is started without a shell, with the tool's own empty project file (so a repository's `sgconfig.yml` is not used), with custom language libraries ignored and without rewrite options. Paths must lie inside the root and links are not followed. In reported paths, `/` separates directories and literal POSIX backslashes remain part of their filenames. Hidden files are searched. Ignore files are respected as ast-grep reads them: `.gitignore` applies inside a Git repository, `.ignore` everywhere.
 
 ## Limits
 
