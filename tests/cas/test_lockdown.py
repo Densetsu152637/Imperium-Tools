@@ -18,11 +18,20 @@ import pytest
 
 from imperium_cas import cli, runner
 from imperium_cas.broker import BrokerClient
-from imperium_cas.framing import CPU, MEMORY, REPLY_CAP, REQUEST_CAP, encode_frame, read_frame
+from imperium_cas.framing import (
+    CPU,
+    MEMORY,
+    REFUSED,
+    REPLY_CAP,
+    REQUEST_CAP,
+    encode_frame,
+    read_frame,
+)
 from imperium_cas.pool import REQUIRED, Limits, Pool, PosixSpawner
 from support import (
     BASE_PYTHON,
     CONFINEMENT,
+    MEASUREMENTS,
     SRC,
     TESTS,
     WORKER_TIMEOUT,
@@ -67,19 +76,49 @@ def options(without) -> list[str]:
     return [part for name in without for part in ("--without", name)]
 
 
-def ask(action: str, without=(), limits: Limits | None = None, **request):
+def assert_macos_socket_ready(ready: dict[str, object], pid: int, *, seatbelt: bool) -> None:
+    """Check the socket worker's own readiness, Seatbelt setup and file proof."""
+    if ready.get("ready") is not True or ready.get("pid") != pid:
+        pytest.fail("macOS socket worker did not confirm its own readiness", pytrace=False)
+    locks = ready.get("locks")
+    if not isinstance(locks, dict):
+        pytest.fail("macOS socket worker did not report protections", pytrace=False)
+    if locks.get("seatbelt") is not seatbelt:
+        expected = "applied" if seatbelt else "absent"
+        pytest.fail(f"macOS socket worker did not report Seatbelt {expected}", pytrace=False)
+    if locks.get("probe") is not seatbelt:
+        expected = "locked" if seatbelt else "unlocked"
+        pytest.fail(f"macOS socket worker did not report the {expected} file proof", pytrace=False)
+
+
+def ask(
+    action: str,
+    without=(),
+    limits: Limits | None = None,
+    *,
+    limited: bool = False,
+    hook: bool = False,
+    **request,
+):
     """One action in one fresh probe worker: `(reply or None if it was killed, exit status)`.
-    The descriptor, process and file-size limits are left out unless the action reads them, so
-    that they cannot be what refuses."""
-    if action != "rlimits":
+    The descriptor, process and file-size limits are left out unless the action reads them or
+    `limited` asks for them, so that they cannot be what refuses. `hook` keeps the audit hook.
+    The macOS socket cases check that worker's lock report.
+    """
+    if action != "rlimits" and not limited:
         without = (*without, "rlimits")
-    spawner = make_spawner("lock_probe.py", *options(without))
+    hooked = ["--hook", "on"] if hook else []
+    spawner = make_spawner("lock_probe.py", *options(without), *hooked)
     proc = spawner.spawn(limits or Limits())
     try:
-        ready = read_frame(proc.stdout, REPLY_CAP)
-        spawner.arm(proc)
-        proc.stdin.write(encode_frame({"action": action, **request}, REQUEST_CAP))
-        proc.stdin.close()
+        with proc.stdin:
+            ready = read_frame(proc.stdout, REPLY_CAP)
+            if MAC and action in ("socket", "network"):
+                assert_macos_socket_ready(ready, proc.pid, seatbelt="seatbelt" not in without)
+            if limited:
+                assert ready["locks"]["rlimits"] is True, ready
+            spawner.arm(proc)
+            proc.stdin.write(encode_frame({"action": action, **request}, REQUEST_CAP))
         rest = proc.stdout.read()
         status = proc.wait(WORKER_TIMEOUT)
     finally:
@@ -173,6 +212,72 @@ def test_without_the_filter_other_descriptor_commands_pass():
 @pytest.mark.parametrize("action", ["connect", "process", "signal_front"])
 def test_seatbelt_refuses_to_reach_out(action, listener):
     assert_denied(action, ask(action, port=listener, pid=os.getpid()))
+
+
+@pytest.mark.skipif(not MAC, reason="Seatbelt is macOS")
+def test_seatbelt_refuses_bare_socket_creation() -> None:
+    """A descriptor request without a destination is a separate case from connecting."""
+    assert_denied("socket", ask("socket"))
+
+
+@pytest.mark.skipif(not MAC, reason="Seatbelt is macOS")
+def test_bare_socket_creation_succeeds_without_seatbelt() -> None:
+    """The same destination-free fixture succeeds in the permission control."""
+    assert_done("socket", ask("socket", ("seatbelt",)))
+
+
+# --- macOS network refusal, layer by layer ---
+
+NETWORK_USES = ["socket", "connect", "bind", "udp_send"]
+
+
+def refused_by(layer: str, use: str, errors: set[str], outcome) -> None:
+    """The call was refused with one of `errors`; the CI summary records where."""
+    reply, status = outcome
+    assert reply is not None and reply["done"] is False, (layer, use, reply, status)
+    assert reply["errno"] in errors, (layer, use, reply, status)
+    MEASUREMENTS.append(f"macOS {layer}, {use}: {reply['errno']} at {reply['stage']}")
+
+
+@pytest.mark.skipif(not MAC, reason="Seatbelt is macOS")
+@pytest.mark.parametrize("use", ["bind", "udp_send"])
+def test_seatbelt_alone_refuses_bind_and_udp_send(use, listener):
+    """Layer: Seatbelt. No descriptor limit and no audit hook."""
+    refused_by("Seatbelt alone", use, {"EPERM"}, ask("network", use=use, port=listener))
+
+
+@pytest.mark.skipif(not MAC, reason="the macOS stack")
+@pytest.mark.parametrize("use", NETWORK_USES)
+def test_descriptor_limit_alone_refuses_every_socket(use, listener):
+    """Layer: `RLIMIT_NOFILE` = 0. No Seatbelt and no audit hook."""
+    outcome = ask("network", ("seatbelt",), limited=True, use=use, port=listener)
+    refused_by("descriptor limit alone", use, {"EMFILE"}, outcome)
+    assert outcome[0]["stage"] == "create", outcome
+
+
+@pytest.mark.skipif(not MAC, reason="the macOS stack")
+@pytest.mark.parametrize("use", NETWORK_USES)
+def test_system_layers_together_refuse_network_use(use, listener):
+    """Layers: Seatbelt and the descriptor limit, as production sets them; no audit hook. It does
+    not say which of the two refused: the two tests of one layer do."""
+    outcome = ask("network", limited=True, use=use, port=listener)
+    refused_by("Seatbelt and descriptor limit", use, {"EPERM", "EMFILE"}, outcome)
+
+
+@pytest.mark.skipif(not MAC, reason="the macOS stack")
+@pytest.mark.parametrize("use", NETWORK_USES)
+def test_full_stack_audit_hook_ends_a_worker_that_makes_a_socket(use, listener):
+    """Layer: the audit hook, with Seatbelt and the limits in place. It acts before the system
+    is asked, so this proves nothing about either of them."""
+    reply, status = ask("network", limited=True, hook=True, use=use, port=listener)
+    assert status == REFUSED, (use, reply, status)
+    assert reply == {"ok": False, "category": "refused", "event": "socket.__new__"}, reply
+
+
+@pytest.mark.parametrize("use", NETWORK_USES)
+def test_without_the_lock_the_worker_can_use_the_network(use, listener):
+    """The control for the tests above: the same calls succeed with no lock and no limit."""
+    assert_done(use, ask("network", NO_LOCK[SYSTEM], use=use, port=listener))
 
 
 @pytest.mark.parametrize("action", ["connect", "process", "signal_front"])

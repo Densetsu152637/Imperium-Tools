@@ -232,7 +232,9 @@ OWN_PROCESS = {
 COMMAND_CALLS = {"x86_64": {"fcntl": 72}, "aarch64": {"fcntl": 25}}
 DESCRIPTOR_COMMANDS = (1, 2, 3)
 
-PROFILE = b"(version 1)(deny default)"
+# `deny default` alone let `socket()` create a descriptor on macOS 26 (hosted CI), so the socket
+# operation is named too. A profile that macOS rejects makes `seatbelt` report `False`.
+PROFILE = b"(version 1)(deny default)(deny system-socket)"
 LOW_INTEGRITY = "S-1-16-4096"
 LOW_RID = 0x1000
 TOKEN_QUERY_AND_ADJUST_DEFAULT = 0x0008 | 0x0080
