@@ -87,10 +87,10 @@ export function readOneNode(ctx, id) {
 const conflict = (message, data) => ({ ...err(message), exit: CONFLICT_EXIT, data: { code: 'conflict', ...data } });
 
 /** Under the lock: '' of the guards, or the conflict. `graphOf` returns the state for --if-graph. */
-export function checkGuards(ctx, graphOf) {
+export function checkGuards(ctx, graphOf, { allowMalformed = false } = {}) {
   const { nodes = new Map(), graph } = ctx.guards ?? {};
   const conflicts = [...nodes].flatMap(([id, expected]) => {
-    const now = readNodeFile(ctx.dir, id);
+    const now = readNodeFile(ctx.dir, id, { allowMalformed });
     return now?.revision === expected ? [] : [{ id, nodeRevision: now?.revision ?? null, node: now?.node ?? null }];
   });
   const present = graph === undefined ? undefined : graphRevision(graphOf());
@@ -107,8 +107,8 @@ export function checkGuards(ctx, graphOf) {
  * Under the lock: save, then add to the command's data what the written nodes are now, so the caller can go on without
  * another read. `before.revisions` gives the node revisions before the edit, as far as they are known.
  */
-export function saveAndReport(ctx, before, after, done) {
-  const saved = saveState(ctx.dir, before, after, ctx.io);
+export function saveAndReport(ctx, before, after, done, mode) {
+  const saved = saveState(ctx.dir, before, after, ctx.io, mode);
   if (!saved.ok) return saved;
   const revisionNow = (id) => attempt(() => nodeRevision(whenFree(() => fs.readFileSync(nodeFile(ctx.dir, id))))).value ?? null;
   const nodeRevisions = Object.fromEntries(saved.value.written.map((id) => [id, revisionNow(id)]));
@@ -120,19 +120,21 @@ export function saveAndReport(ctx, before, after, done) {
 }
 
 /** Run an edit under the lock: load, check the guards, apply to a clone, save only the difference, all or nothing. */
-export function editing(ctx, fn) {
-  return withLock(ctx.dir, () => editLocked(ctx, fn), ctx);
+export function editing(ctx, fn, mode) {
+  return withLock(ctx.dir, () => editPlanLocked(ctx, fn, mode), ctx);
 }
 
-function editLocked(ctx, fn) {
+/** Apply a whole-plan edit while the caller already holds the plan lock. */
+export function editPlanLocked(ctx, fn, mode) {
   sweepTemps(ctx.dir);
-  const before = loadSnapshot(ctx);
+  const repairing = mode === 'repair-acceptance';
+  const before = repairing ? loadScheduleSnapshot(ctx) : loadSnapshot(ctx);
   if (!before.ok) return before;
-  const guarded = checkGuards(ctx, () => before.value);
+  const guarded = checkGuards(ctx, () => before.value, { allowMalformed: repairing });
   if (!guarded.ok) return guarded;
   const after = cloneState(before.value);
   const done = fn(after, before.value);
-  return done.ok ? saveAndReport(ctx, before.value, after, done) : done;
+  return done.ok ? saveAndReport(ctx, before.value, after, done, mode) : done;
 }
 
 /**
@@ -142,16 +144,16 @@ function editLocked(ctx, fn) {
 export const editingNode = (ctx, id, fn) => withLock(ctx.dir, () => editNodeLocked(ctx, id, fn), ctx);
 
 /** editingNode for a caller that holds the lock already. */
-export function editNodeLocked(ctx, id, fn) {
+export function editNodeLocked(ctx, id, fn, mode) {
   const isWhole = ctx.expected !== undefined || ctx.guards?.graph !== undefined;
-  const plan = isWhole ? null : readPlanDoc(ctx.dir);
+  const plan = isWhole ? null : readPlanDoc(ctx.dir, { allowMalformed: mode === 'claim' });
   const own = plan && readNodeFile(ctx.dir, id);
-  if (!own) return editLocked(ctx, fn);
+  if (!own) return editPlanLocked(ctx, fn);
   sweepTemps(ctx.dir);
   const guarded = checkGuards(ctx);
   if (!guarded.ok) return guarded;
   const before = { plan, nodes: new Map([[id, own.node]]), revisions: new Map([[id, own.revision]]) };
   const after = cloneState(before);
   const done = fn(after, before);
-  return done.ok ? saveAndReport(ctx, before, after, done) : done;
+  return done.ok ? saveAndReport(ctx, before, after, done, mode) : done;
 }

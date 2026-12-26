@@ -160,7 +160,7 @@ function end(ctx, _pos, f) {
     const saved = editNodeLocked(ctx, claim.node, (s) => {
       s.nodes.get(claim.node)?.prs.push(pr);
       return s.nodes.has(claim.node) ? ok({ text: '', data: { id: claim.node } }) : err(`no node ${claim.node}`);
-    });
+    }, 'claim');
     if (!saved.ok) return saved;
     endClaim(db, claim, 'handed-in', ctx.now);
     return ok({ text: `handed in ${claim.node} with ${pr}; the claim has ended`, data: { ...saved.value.data, pr, state: 'handed-in' }, notes: saved.value.notes });
@@ -340,7 +340,7 @@ export function updateCommand(ctx, pos, f) {
       if (!evidence.ok) return evidence;
       for (const n of notes) node.notes = `${node.notes ? `${node.notes}\n` : ''}[${ctx.now.toISOString().slice(0, 10)} ${claim.holder}] ${n}`;
       return ok({ text: '', data: { id: claim.node, status: node.status } });
-    });
+    }, 'claim');
     // --evidence needs the revision of now, and the agent's own earlier update moved it.
     if (saved.data?.code === 'conflict' && f.evidence?.length) return { ...saved, error: `${saved.error}; run claim renew again just before --evidence` };
     if (!saved.ok) return saved;

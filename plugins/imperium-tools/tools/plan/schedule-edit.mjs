@@ -2,15 +2,34 @@ import { resolveExternal, scheduleWithLinks } from './external.mjs';
 import { REQUIREMENTS_SCHEMA_VERSION } from './requirements.mjs';
 import { err } from './result.mjs';
 import { introducedCycle } from './schedule.mjs';
-import { editing } from './snapshot.mjs';
+import { editing, editNodeLocked, editPlanLocked } from './snapshot.mjs';
+import { readPlanDoc, withLock } from './store.mjs';
+
+/** Find a cycle that the edited snapshot creates, using a single read of locally available linked facts. */
+export function scheduleEditProblem(ctx, before, after) {
+  if (after.plan.schema !== REQUIREMENTS_SCHEMA_VERSION) return null;
+  const outside = resolveExternal(ctx, after.plan, after.nodes.values());
+  return introducedCycle(scheduleWithLinks(ctx, before, outside), scheduleWithLinks(ctx, after, outside));
+}
+
+function checkEdit(ctx, edit) {
+  return (after, before) => {
+    const result = edit(after);
+    if (!result.ok) return result;
+    const cycle = scheduleEditProblem(ctx, before, after);
+    return cycle ? err(`that would make a cycle: ${cycle.message}; nothing was written`) : result;
+  };
+}
 
 /** Apply a graph edit on a locked whole snapshot. Known facts are read once and never refreshed here. */
-export function editingSchedule(ctx, edit) {
-  return editing(ctx, (after, before) => {
-    const result = edit(after);
-    if (!result.ok || after.plan.schema !== REQUIREMENTS_SCHEMA_VERSION) return result;
-    const outside = resolveExternal(ctx, after.plan, after.nodes.values());
-    const cycle = introducedCycle(scheduleWithLinks(ctx, before, outside), scheduleWithLinks(ctx, after, outside));
-    return cycle ? err(`that would make a cycle: ${cycle.message}; nothing was written`) : result;
-  });
+export function editingSchedule(ctx, edit, mode) {
+  return editing(ctx, checkEdit(ctx, edit), mode);
+}
+
+/** A group change can create a typed cycle in schema 2. Preserve narrow schema 1 edits under the same lock. */
+export function editingScheduleGroup(ctx, id, edit) {
+  return withLock(ctx.dir, () => {
+    if (readPlanDoc(ctx.dir)?.schema === REQUIREMENTS_SCHEMA_VERSION) return editPlanLocked(ctx, checkEdit(ctx, edit));
+    return editNodeLocked(ctx, id, edit);
+  }, ctx);
 }

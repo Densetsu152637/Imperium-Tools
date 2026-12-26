@@ -275,42 +275,49 @@ export function loadPlan(dir, { forScheduling = false, ...options } = {}) {
 }
 
 /** One node from its own file: { node, revision }, or null when the file is missing, unsound or holds another ID. */
-export function readNodeFile(dir, id) {
+export function readNodeFile(dir, id, { allowMalformed = false } = {}) {
   const read = attempt(() => whenFree(() => fs.readFileSync(nodeFile(dir, id))));
   const raw = read.ok ? attempt(() => parseJson(read.value)) : read;
-  if (!raw.ok || validateNode(raw.value).length || raw.value.id !== id) return null;
+  if (!raw.ok || validateNode(raw.value, REQUIREMENTS_SCHEMA_VERSION, { allowMalformed }).length || raw.value.id !== id) return null;
   return { node: renameNodeRepos(raw.value), revision: nodeRevision(read.value) };
 }
 
 /** plan.json alone, or null when it is missing or unsound. */
-export function readPlanDoc(dir) {
+export function readPlanDoc(dir, { allowMalformed = false } = {}) {
   const read = attempt(() => parseJson(whenFree(() => fs.readFileSync(planPaths(dir).plan))));
-  return read.ok && validatePlanDoc(read.value).length === 0 ? renamePlanRepos(read.value) : null;
+  return read.ok && validatePlanDoc(read.value, { allowMalformed }).length === 0 ? renamePlanRepos(read.value) : null;
 }
 
 export const cloneState = (s) => ({ plan: structuredClone(s.plan), nodes: new Map([...s.nodes].map(([k, v]) => [k, structuredClone(v)])) });
 
+function preservesMalformedChecks(before, after) {
+  return Array.isArray(after) && after.every((item, index) =>
+    !item || typeof item !== 'object' || malformedRequirements(item, ID_RE).length === 0 || stringify(before?.[index]) === stringify(item));
+}
+
 /**
  * Write the difference between two states: changed and new node files, deleted node files and plan.json.
- * Validates every node and the plan document first; nothing is written when anything is invalid. The states may hold only
- * some nodes. Returns the IDs whose files were written: { written }.
+ * The states may hold only some nodes. A claim may leave existing gate declarations untouched. A check repair may also
+ * leave existing malformed items untouched. New or changed checklist declarations must validate in either mode.
  */
-export function saveState(dir, before, after, io) {
-  const planMsgs = validatePlanDoc(after.plan);
+export function saveState(dir, before, after, io, mode) {
+  const allowMalformed = ['claim', 'repair-acceptance'].includes(mode) && stringify(before.plan.gates) === stringify(after.plan.gates);
+  const planMsgs = validatePlanDoc(after.plan, { allowMalformed });
   if (planMsgs.length) return err(`plan.json would be invalid: ${planMsgs[0]}`);
   const slugs = new Map();
   const changes = [];
   const written = [];
   for (const [id, raw] of after.nodes) {
     const node = normalizeNode(raw);
-    const msgs = validateNode(node, after.plan.schema);
+    const old = before.nodes.get(id);
+    const allowMalformed = mode === 'repair-acceptance' && preservesMalformedChecks(old?.acceptance, node.acceptance);
+    const msgs = validateNode(node, after.plan.schema, { allowMalformed });
     if (msgs.length) return err(`${id}: ${msgs[0]}`);
     if (node.id !== id) return err(`${id}: the node holds a different id (${node.id})`);
     const s = slug(id);
     if (slugs.has(s)) return err(`${id} and ${slugs.get(s)} would share the file nodes/${s}.json; choose another id`);
     slugs.set(s, id);
     const text = stringify(node);
-    const old = before.nodes.get(id);
     if (!old || stringify(normalizeNode(old)) !== text) {
       changes.push({ file: nodeFile(dir, id), content: text });
       written.push(id);

@@ -56,14 +56,16 @@ export function buildModel({ plan, nodes }, { madeAt = '', madeFrom = '' } = {},
   const facts = { info: outside?.info ?? new Map(), ready: new Set(readyNodes(plan, nodes, undefined, outside?.nodes, schedule).map((n) => n.id)), waits, holds: holdCounts(plan, nodes, waits), schedule };
   const items = all.toSorted(byHolds(facts.holds)).map((n) => toItem(plan, n, facts));
   const groups = new Map(plan.groups.map((g) => [g.id, g.title]));
-  const errors = checkPlan({ plan, nodes: all, problems: [] }).filter((f) => f.level === 'error');
+  const linkedErrors = schedule.findings.filter(({ code }) => code === 'external-cycle');
+  const errors = [...checkPlan({ plan, nodes: all, problems: [] }).filter(({ level }) => level === 'error'), ...linkedErrors];
+  const first = linkedErrors.find(({ check }) => check !== undefined) ?? errors[0];
   return {
     title: plan.title, madeAt, madeFrom, items,
     repos: repoLabels(uniqSorted(items.flatMap((i) => i.repos))),
     groups: uniqSorted(all.map((n) => n.group)).map((id) => ({ id, title: groups.get(id) || id })),
     gates: plan.gates.filter((g) => g.open).map((g) => ({ id: g.id, title: g.title })),
     notices: [
-      errors.length ? `The plan has ${errors.length} error(s), so numbers may be wrong; run check. First: ${errors[0].message}` : null,
+      errors.length ? `The plan has ${errors.length} error(s), so numbers may be wrong; run check. First: ${first.message}` : null,
       unknownReposNote(plan, all),
       ...(outside?.notes ?? []),
     ].filter(Boolean),

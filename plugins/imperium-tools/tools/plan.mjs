@@ -67,7 +67,7 @@ import { findPlan, hostOf, recordEdit } from './plan/place.mjs';
 import { notAllowed, readRole, rightOf } from './plan/rights.mjs';
 import { isEcosystemRoadmap, parseEcosystemRoadmap } from './plan/roadmap-import.mjs';
 import { graphRevision, needsNode, parseGuards } from './plan/revision.mjs';
-import { editingSchedule } from './plan/schedule-edit.mjs';
+import { editingSchedule, editingScheduleGroup, scheduleEditProblem } from './plan/schedule-edit.mjs';
 import { SCHEMA_VERSION } from './plan/schema.mjs';
 import { formatStatus, planStatus } from './plan/status.mjs';
 import { checkGuards, editing, editingNode, loadScheduleSnapshot, loadSnapshot, reading, readingLocked, readOneNode, saveAndReport } from './plan/snapshot.mjs';
@@ -214,7 +214,7 @@ const COMMANDS = {
     const revision = planRevision(state);
     const graph = graphRevision(state);
     return ok({ text: revision, data: { revision, graph }, notes: [`graph ${graph}`] });
-  }),
+  }, loadScheduleSnapshot),
   migrate: migrateCommand,
   init(ctx, pos, f) {
     const title = one(f, 'title');
@@ -230,7 +230,7 @@ const COMMANDS = {
     }, ctx);
   },
   add(ctx, [, id], f) {
-    const requires = newCheckRequirements(ctx, f);
+    const requires = newCheckRequirements(f);
     if (!requires.ok) return requires;
     return editingSchedule(ctx, (s) => addNode(s, {
       id, title: one(f, 'title'), group: one(f, 'group'), kind: one(f, 'kind'), size: one(f, 'size'), status: one(f, 'status'),
@@ -241,7 +241,7 @@ const COMMANDS = {
     if (rest.length % 2) return usageErr('set takes <ID> then pairs of <field> <value>');
     const pairs = [];
     for (let i = 0; i < rest.length; i += 2) pairs.push([rest[i], rest[i + 1]]);
-    const requires = newCheckRequirements(ctx, f);
+    const requires = newCheckRequirements(f);
     if (!requires.ok) return requires;
     const extra = { pr: f.pr, issue: f.issue, accept: f.accept, check: f.check, uncheck: f.uncheck, note: f.note, force: f.force, requires: requires.value };
     if (!pairs.length && !Object.values(extra).some(Boolean)) return usageErr('set needs a field and value, or --pr, --issue, --accept, --check, --uncheck or --note');
@@ -250,8 +250,9 @@ const COMMANDS = {
       if (!allowed.ok) return allowed;
     }
     const edit = (state) => setFields(state, id, pairs, extra);
-    const changesSchedule = extra.requires !== undefined || pairs.some(([field]) => field === 'group');
-    const done = changesSchedule ? editingSchedule(ctx, edit) : editingNode(ctx, id, edit);
+    const groupChange = pairs.some(([field]) => field === 'group');
+    const done = extra.requires !== undefined ? editingSchedule(ctx, edit)
+      : groupChange ? editingScheduleGroup(ctx, id, edit) : editingNode(ctx, id, edit);
     if (!done.ok || !f.pr || !ctx.live) return done;
     const ended = handInFor(ctx, id);
     const note = !ended.ok ? ended.error : ended.value ? `this ended the claim of ${ended.value.holder}` : null;
@@ -327,7 +328,7 @@ const COMMANDS = {
     const outsideOf = (plan, n) => [...resolveExternal(ctx, plan, [n]).info.values()];
     const own = readOneNode(ctx, id);
     // A dependency with a colon may name another plan, and only the whole plan says so.
-    const shown = own && !own.node.depends.some((d) => d.includes(':')) ? showNode(own.node, own.revision) : reading(ctx, (state) => showFrom(state, id, outsideOf));
+    const shown = own && !own.node.depends.some((d) => d.includes(':')) ? showNode(own.node, own.revision) : reading(ctx, (state) => showFrom(state, id, outsideOf), loadScheduleSnapshot);
     if (!shown.ok || !ctx.live) return shown;
     const held = onClaims(ctx, (db) => ok(activeClaim(db, id) ?? null));
     if (!held.ok) return ok({ ...shown.value, notes: [held.error] });
@@ -410,7 +411,7 @@ const COMMANDS = {
       if (!saved.ok) return saved;
       const text = `wrote ${model.items.length} item(s) to ${target.value}; the page contains the plan's whole text, so share it only with people who may read the plan`;
       return ok({ text, data: { out: target.value, items: model.items.length, notices: model.notices }, notes: model.notices });
-    });
+    }, loadScheduleSnapshot);
   },
   'import-md'(ctx, [, file], flags) {
     if (!file) return usageErr('import-md needs the path of a plan Markdown file');
@@ -453,6 +454,8 @@ const COMMANDS = {
       }
       const check = checkPlan({ plan: after.plan, nodes: [...after.nodes.values()], problems: [] }).filter((x) => x.level === 'error');
       if (check.length) return err(`the imported plan is not valid: ${check[0].message}; nothing was imported`);
+      const cycle = scheduleEditProblem(ctx, before.value, after);
+      if (cycle) return err(`the imported plan is not valid: ${cycle.message}; nothing was imported`);
       logRevision(after, ctx.now, 'import-md', `imported ${parsed.value.nodes.length} node(s) from ${path.basename(file)}`);
       const saved = saveAndReport(ctx, before.value, after, ok({ text: '' }));
       const n = parsed.value.nodes.length;

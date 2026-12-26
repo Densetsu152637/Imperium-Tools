@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 import { filesIn, git, good, makeWorld } from './live-helpers.mjs';
 import { BRANCH, makePublishWorld } from './publish-helpers.mjs';
@@ -71,8 +72,7 @@ test('staged declarations stay blocked until their producers exist, and adding a
   const p = makePlan(t, []);
   migrate(p);
   const step = task('CHECK', '--accept', 'Test output', '--requires', 'producer:BUILD');
-  refused(p.go(...step), /--if-revision/);
-  must(typed(p, ...step));
+  must(p.go(...step));
   assert.deepEqual(p.ready(), []);
   assert.match(JSON.parse(must(strict(p))).findings[0].message, /CHECK check 1.*missing producer BUILD/);
   const before = snapshot(p.dir);
@@ -100,6 +100,15 @@ test('final line breaks fail exact CLI and stored references without blocking an
   const invalid = snapshot(p.dir);
   refused(p.go('add', 'X', '--title', 'X'), /malformed requires/);
   assert.deepEqual(snapshot(p.dir), invalid);
+
+  p.addNode({ id: 'OTHER', kind: 'task', acceptance: [{ text: 'other', done: false, origin: 'OTHER', requires: null }] });
+  const other = fs.readFileSync(path.join(p.dir, 'nodes', 'other.json'));
+  const rev = p.rev('CHECK');
+  refused(p.go('replace-check', 'CHECK', '1', '--if-node', rev, '--expect', 'release', '--text', 'fixed'), /corrected --requires/);
+  must(p.go('replace-check', 'CHECK', '1', '--if-node', rev, '--if-revision', p.revision(), '--expect', 'release', '--text', 'fixed', '--requires', 'none'));
+  assert.deepEqual(fs.readFileSync(path.join(p.dir, 'nodes', 'other.json')), other);
+  assert.deepEqual(p.node('CHECK').acceptance[0].requires, []);
+  assert.deepEqual(p.ready(), ['CHECK', 'FREE']);
 });
 
 test('exact artifact versions distinguish active, missing, retired and ambiguous references', (t) => {
@@ -242,6 +251,44 @@ test('two processes cannot both replace the same acceptance item from one revisi
   assert.deepEqual([first.code, second.code].sort(), [0, 5]);
   assert.equal(w.node('X').acceptance[0].text, first.code === 0 ? 'first' : 'second');
   assert.equal(good(w.any('history')).filter(({ command }) => command === 'replace-check').length, 1);
+});
+
+test('an unrelated malformed gate does not prevent an independent claim, report or hand-in', (t) => {
+  const check = { text: 'verify', origin: 'FREE', done: false };
+  const w = makeWorld(t, [{ id: 'FREE', acceptance: [check] }, { id: 'HELD' }], { inProcess: {} });
+  good(w.root('migrate', '--if-revision', good(w.any('revision')).revision));
+  const planFile = path.join(w.plan, 'plan.json');
+  const doc = JSON.parse(fs.readFileSync(planFile, 'utf8'));
+  doc.gates.push({
+    id: 'RELEASE', title: 'Release', open: true, groups: [], nodes: ['HELD'],
+    acceptance: [{ ...check, origin: 'RELEASE', requires: 'malformed' }],
+  });
+  fs.writeFileSync(planFile, JSON.stringify(doc));
+  const gateBytes = fs.readFileSync(planFile);
+  const held = w.file('HELD');
+  assert.deepEqual(good(w.any('ready')), ['FREE']);
+  const tree = w.claim('FREE');
+  good(w.in(tree, 'update', '--evidence', '1=fixture observed', '--if-node', w.node('FREE').nodeRevision));
+  good(w.in(tree, 'claim', 'end', '--pr', 'acme/api#1'));
+  assert.equal(w.node('FREE').acceptance[0].reported.text, 'fixture observed');
+  assert.deepEqual(w.node('FREE').prs, ['acme/api#1']);
+  assert.deepEqual(fs.readFileSync(planFile), gateBytes);
+  assert.equal(w.file('HELD'), held);
+});
+
+test('a typed correction uses the latest graph after an unrelated edit', (t) => {
+  const p = makePlan(t, [task('CHECK', '--accept', 'old'), task('OTHER')]);
+  migrate(p);
+  const nodeRev = p.rev('CHECK');
+  const stale = p.revision();
+  must(p.go('set', 'OTHER', '--note', 'unrelated change'));
+  const args = ['replace-check', 'CHECK', '1', '--if-node', nodeRev, '--expect', 'old', '--text', 'new', '--requires', 'none'];
+  const changed = snapshot(p.dir);
+  refused(p.go(...args, '--if-revision', stale), /stale revision/);
+  assert.deepEqual(snapshot(p.dir), changed);
+  must(p.go(...args));
+  assert.equal(p.node('CHECK').acceptance[0].text, 'new');
+  assert.deepEqual(p.node('CHECK').acceptance[0].requires, []);
 });
 
 test('a claim report protects the exact slot even when two items have the same text', (t) => {

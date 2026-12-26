@@ -29,7 +29,9 @@ function readGit(checkout, ...args) {
   const r = readWith(checkout, {}, ...args);
   return r.ok ? ok(r.value.replace(/\r?\n$/, '')) : r;
 }
-const sameDecl = (a, b) => ['repo', 'path', 'branch'].every((k) => a?.[k] === b[k]);
+const sameDecl = (a, b) => typeof a?.repo === 'string' && typeof b?.repo === 'string' &&
+  a.repo.toLowerCase() === b.repo.toLowerCase() && a.path === b.path && a.branch === b.branch;
+const declaredAs = (plan, decl) => Object.entries(plan.externalPlans ?? {}).find(([, entry]) => sameDecl(entry, decl))?.[0];
 
 /** Whether a checkout comes from the declared repository: an error when GitHub says otherwise, `unchecked` when nothing does. */
 function originOf(checkout, decl) {
@@ -200,14 +202,9 @@ export function resolveExternal(ctx, plan, nodes) {
   const local = [...nodes];
   const refs = externalRefs(plan, local);
   if (!refs.length) return out;
-  const store = readStore(ctx);
+  loadLinkedSources(ctx, plan, refs, out);
   for (const ref of refs) {
     const { name, id } = splitRef(plan, ref);
-    if (!out.sources.has(name)) {
-      const source = store.ok ? sourceOf({ ...ctx, plan }, store.value, name) : store;
-      out.sources.set(name, source);
-      if (source.ok) out.notes.push(...[source.value.note, source.value.unchecked && `plan ${name}: ${source.value.unchecked}`, oldNote(name, source.value, ctx.now)].filter(Boolean));
-    }
     const source = out.sources.get(name);
     const seen = { ref, plan: name, id, title: '', status: 'unknown', facts: '', renamed: '' };
     out.info.set(ref, seen);
@@ -263,6 +260,25 @@ function sourceEdges(source) {
   return source.schedule.edges;
 }
 
+function loadLinkedSources(ctx, plan, refs, outside) {
+  const store = readStore(ctx);
+  const pending = new Set(refs.map((ref) => splitRef(plan, ref).name));
+  for (const name of pending) {
+    const source = store.ok ? sourceOf({ ...ctx, plan }, store.value, name) : store;
+    outside.sources.set(name, source);
+    if (!source.ok) continue;
+    const notes = [source.value.note, source.value.unchecked && `plan ${name}: ${source.value.unchecked}`, oldNote(name, source.value, ctx.now)];
+    outside.notes.push(...notes.filter(Boolean));
+    for (const [, edges] of sourceEdges(source.value)) {
+      for (const { to } of edges) {
+        const at = splitRef(source.value, to);
+        const next = at && declaredAs(plan, source.value.externalPlans[at.name]);
+        if (next) pending.add(next);
+      }
+    }
+  }
+}
+
 /** Namespace the edges of already known plans and connect their declared return edges to this plan. */
 function linkedSchedule(ctx, plan, local, outside) {
   const self = selfAddress(ctx.dir);
@@ -283,7 +299,7 @@ function linkedSchedule(ctx, plan, local, outside) {
       if (!at) return inPlan(name, id);
       const decl = source.value.externalPlans[at.name];
       if (sameRepo(decl, self) && decl.path === self.inside) return resolveIn(local, at.id);
-      const other = Object.entries(plan.externalPlans ?? {}).find(([, entry]) => sameDecl(entry, decl))?.[0];
+      const other = declaredAs(plan, decl);
       return other && inPlan(other, at.id);
     };
     for (const [id, outgoing] of sourceEdges(source.value)) {

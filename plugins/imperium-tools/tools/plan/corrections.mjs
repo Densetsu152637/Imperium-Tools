@@ -1,6 +1,6 @@
 // Command boundaries for guarded edits. All comparisons and revision entries are inside the existing edit lock.
 import { logRevision } from './ops.mjs';
-import { artifactRef, indexReferences, needsRequirementsSchema, parseRequirements, REQUIREMENTS_SCHEMA_VERSION, resolveProducer } from './requirements.mjs';
+import { artifactRef, indexReferences, malformedRequirements, needsRequirementsSchema, parseRequirements, REQUIREMENTS_SCHEMA_VERSION, resolveProducer } from './requirements.mjs';
 import { err, ok, usageErr } from './result.mjs';
 import { editingSchedule } from './schedule-edit.mjs';
 import { ID_RE } from './schema.mjs';
@@ -22,8 +22,7 @@ function oldValue(flags, replacement, { empty = false, same = false } = {}) {
 }
 
 /** Read requirements for one newly appended check. The option never affects existing items. */
-export function newCheckRequirements(ctx, flags) {
-  if (flags.requires && !ctx.expected) return usageErr('--requires needs --if-revision <revision> from the revision command');
+export function newCheckRequirements(flags) {
   if (flags.requires && (flags.accept?.length !== 1 || !flags.accept[0].trim())) {
     return usageErr('--requires on add or set needs exactly one non-empty --accept');
   }
@@ -38,6 +37,7 @@ function replaceCheck(state, id, number, edit, now) {
     return err(`${id} check ${number} has already been completed or judged; add a new item to record a different requirement`);
   }
   if (item.text !== edit.expected) return err(`${id} check ${number} does not match --expect; nothing was written`);
+  if (edit.requires === undefined && malformedRequirements(item, ID_RE).length) return err(`${id} check ${number} has malformed requirements; supply corrected --requires`);
   const next = { ...item, text: edit.text, ...(edit.requires !== undefined && { requires: edit.requires }) };
   if (next.text === item.text && JSON.stringify(next.requires) === JSON.stringify(item.requires)) return usageErr('give different text or requirements');
   state.nodes.set(id, { ...node, acceptance: node.acceptance.with(number - 1, next) });
@@ -59,10 +59,9 @@ export function replaceCheckCommand(ctx, [, id, check, ...rest], flags) {
   }
   const edit = oldValue(flags, 'text', { same: Boolean(flags.requires) });
   if (!edit.ok) return edit;
-  if (flags.requires && !ctx.expected) return usageErr('--requires needs --if-revision <revision> from the revision command');
   const requires = parseRequirements(flags.requires, ID_RE);
   if (!requires.ok) return requires;
-  return editingSchedule(ctx, (state) => replaceCheck(state, id, number, { ...edit.value, requires: requires.value }, ctx.now));
+  return editingSchedule(ctx, (state) => replaceCheck(state, id, number, { ...edit.value, requires: requires.value }, ctx.now), 'repair-acceptance');
 }
 
 /** Update a gate title or group goal under the whole-plan revision and exact previous value. */
