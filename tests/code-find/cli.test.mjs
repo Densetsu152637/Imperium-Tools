@@ -305,3 +305,50 @@ test('live: --in and --lang narrow the search', { skip }, () => {
   assert.deepEqual([...new Set(paths(['--in', 'src/store']))], ['src/store/mod.rs']);
   assert.deepEqual(paths(['--lang', 'python']), []);
 });
+
+test('live: an inherited dependency rename resolves to the workspace package', { skip }, (t) => {
+  const root = temporary(t);
+  file(root, 'Cargo.toml', '[workspace]\nmembers = ["app", "core"]\n[workspace.dependencies]\nshared-core = { package = "example-core", path = "core" }\n');
+  file(root, 'app/Cargo.toml', '[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nshared-core.workspace = true\n');
+  file(root, 'core/Cargo.toml', '[package]\nname = "example-core"\nversion = "0.1.0"\n');
+  file(root, 'core/src/lib.rs', 'pub mod api;\n');
+  file(root, 'core/src/api.rs', 'pub fn run() {}\n');
+  file(root, 'app/src/main.rs', 'use shared_core::api::run;\nfn main() { run(); }\n');
+
+  const run = ask(root, 'importers core/src/api.rs', { exec: spawnEngine, program: real });
+  assert.equal(run.code, 0, run.error || run.out);
+  assert.deepEqual(JSON.parse(run.out).results.map(({ path, line }) => [path, line]), [
+    ['app/src/main.rs', 1], ['core/src/lib.rs', 1],
+  ]);
+});
+
+test('live: a Rust path attribute associates the declared module name with its source file', { skip }, (t) => {
+  const root = temporary(t);
+  file(root, 'src/lib.rs', '#[path = "platform/selected.rs"]\nmod backend;\nmod caller;\n');
+  file(root, 'src/platform/selected.rs', 'pub fn run() {}\n');
+  file(root, 'src/backend.rs', 'pub fn run() {}\n');
+  file(root, 'src/caller.rs', 'use crate::backend::run;\n');
+
+  const options = { exec: spawnEngine, program: real };
+  const run = ask(root, 'importers src/platform/selected.rs', options);
+  assert.equal(run.code, 0, run.error || run.out);
+  assert.deepEqual(JSON.parse(run.out).results.map(({ path, line }) => [path, line]), [
+    ['src/caller.rs', 1], ['src/lib.rs', 2],
+  ]);
+  assert.equal(ask(root, 'importers src/backend.rs', options).code, 1);
+});
+
+test('live: a syntax error names the affected file and marks an answer partial', { skip }, (t) => {
+  const root = temporary(t);
+  file(root, 'good.rs', 'fn target() {}\n');
+  file(root, 'broken.rs', 'fn @@@ {\n');
+  const options = { exec: spawnEngine, program: real };
+  const run = ask(root, 'def target', options);
+  assert.equal(run.code, 3, run.error || run.out);
+  const answer = JSON.parse(run.out);
+  assert.equal(answer.partial, true);
+  assert.deepEqual(answer.results.map(({ path }) => path), ['good.rs']);
+  assert.ok(answer.notes.some((note) => /pars/i.test(note) && note.includes('broken.rs')), answer.notes.join('\n'));
+  assert.match(ask(root, 'def target', { ...options, json: false }).out, /PARTIAL: .*broken\.rs/i);
+  assert.equal(ask(root, 'def target', { ...options, extra: ['--in', 'good.rs'] }).code, 0);
+});
