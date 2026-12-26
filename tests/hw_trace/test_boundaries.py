@@ -19,13 +19,15 @@ from hw_trace.schedule import Clock, Sample, samples
 from hw_trace.storage import Header, SCHEMA, read_trace, write_record
 
 
-def reopen(*rows):
+def reopen(*rows, status=None):
     data = io.BytesIO()
     header = Header("win32", "2026-06-01T00:00:00+00:00", 2500,
                     {"host": 500, "pdh": 1000}, {"8": "20", "9": "21"}, [])
     write_record(data, {"schema": SCHEMA, **asdict(header)})
     for row in rows:
         write_record(data, asdict(row))
+    if status is not None:
+        write_record(data, {"end": status})
     data.seek(0)
     return read_trace(data)
 
@@ -41,6 +43,26 @@ class IdentityTests(unittest.TestCase):
             for order in ((late, end), (end, late), (end, resumed)):
                 with self.assertRaisesRegex(ValueError, "identity loss"):
                     reopen(*order)
+
+    def test_gpu_read_during_host_exit_check_survives_either_arrival_order(self):
+        end = Sample("host", 2, 1, .040, {}, {"pid.8": "exited"})
+        early = Sample("pdh", 1, 1.010, .005, {"pid.8.gpu.0.1.0/vram": 5}, {})
+        late = Sample("pdh", 1, 1.041, .005, {"pid.8.gpu.0.1.0/vram": 6}, {})
+        for order in ((early, end), (end, early)):
+            self.assertEqual(reopen(*order).samples, list(order))
+        for order in ((late, end), (end, late)):
+            with self.assertRaisesRegex(ValueError, "identity loss"):
+                reopen(*order)
+
+    def test_saved_source_deadline_and_stale_endpoint_match_live_capture(self):
+        final = Sample("host", 5, 2.5, .01, {"machine/ram": 100}, {})
+        on_time = Sample("pdh", 2, 2.5, .1, {"gpu.0.1.0/vram": 2}, {})
+        late = Sample("pdh", 3, 3.1, .1, {"gpu.0.1.0/vram": 2}, {})
+        self.assertEqual(reopen(final, on_time, status="complete").status, "complete")
+        with self.assertRaisesRegex(ValueError, "capture deadline"):
+            reopen(final, late, status="complete")
+        stale = Sample("host", 5, 2.5, .6, {}, {"host": "stale"})
+        self.assertEqual(reopen(stale, status="complete").status, "missed")
 
     def test_impossible_process_cpu_is_suppressed_live_and_rejected_on_disk(self):
         raw = Sample("host", 1, .5, 0, {"pid.8/cpu": 80, "pid.9/cpu": 80}, {})

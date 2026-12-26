@@ -151,6 +151,8 @@ class Budget:
         if not isinstance(row.values, dict) or len(row.values) > MAX_SERIES:
             raise LimitExceeded("too many channels")
         _check_issues(row, self.header)
+        if row.source != "host" and row.values and row.elapsed > self.header.duration_ms / 1000:
+            raise ValueError("provider observation after capture deadline")
         if row.values and (row.span >= period or row.issues.get(row.source) == "stale"):
             raise ValueError("stale observation has readings")
         self.points += len(row.values) + len(row.issues)
@@ -178,7 +180,10 @@ class Budget:
         # in both directions, including a GPU row received before an earlier exit.
         for scope, reason in row.issues.items():
             if scope.startswith("pid.") and reason in ("exited", "reused"):
-                end = min(row.elapsed, self.terminal.get(scope, math.inf))
+                # A host row is timestamped at the start of a read. The process
+                # could still be alive while an overlapping GPU sample was taken.
+                observed = row.elapsed + row.span if row.source == "host" else row.elapsed
+                end = min(observed, self.terminal.get(scope, math.inf))
                 if self.last_observation.get(scope, -1) >= end:
                     raise ValueError("process reading at or after identity loss")
                 self.terminal[scope] = end
@@ -247,7 +252,12 @@ def read_trace(stream: BinaryIO) -> Trace:
             raise ValueError("invalid trace row")
     if header is None or "host" not in budget.seen:
         raise ValueError("trace contains no complete host observations")
-    if status == "complete" and budget.seen["host"].slot != budget.last_slot:
+    endpoint = budget.seen["host"]
+    if status == "complete" and (
+        endpoint.slot != budget.last_slot
+        or endpoint.issues.get("host") == "stale"
+        or endpoint.span >= header.periods["host"] / 1000
+    ):
         status = "missed"
     return Trace(header, samples, status)
 
