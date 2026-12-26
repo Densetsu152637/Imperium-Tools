@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, join, parse, relative } from 'node:path';
+import { basename, delimiter, dirname, join, parse, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { locate, openEngine, spawnEngine } from '../../plugins/imperium-tools/tools/code-find/engine.mjs';
@@ -81,6 +81,24 @@ test('repository reads refuse a path redirected outside the root', (t) => {
   assert.equal(readRepositoryFile(root, '.', 'inside.txt'), 'inside');
   assert.equal(readRepositoryFile(root, '.', 'link/outside.txt'), null);
   assert.equal(readRepositoryFile(root, '.', relative(root, join(outside, 'outside.txt'))), null);
+});
+
+test('repository reads accept a differently cased spelling of the Windows root', { skip: process.platform !== 'win32' }, (t) => {
+  const root = temporary(t);
+  const alias = join(dirname(root), basename(root).replace('code find ', 'CODE FIND '));
+  if (!existsSync(alias)) {
+    t.skip('the test volume distinguishes directory case');
+    return;
+  }
+  file(root, 'src/Library.rs', 'inside');
+  const outside = temporary(t, 'code-find-outside-');
+  file(outside, 'outside.rs', 'outside');
+  symlinkSync(outside, join(root, 'link'), 'junction');
+
+  assert.equal(repositoryPath(alias, 'src', 'library.rs'), 'src/Library.rs');
+  assert.equal(readRepositoryFile(alias, 'src', 'library.rs'), 'inside');
+  assert.equal(readRepositoryFile(alias, '.', 'link/outside.rs'), null);
+  assert.equal(readRepositoryFile(alias, '.', relative(root, join(outside, 'outside.rs'))), null);
 });
 
 const program = (folder, name) => {
