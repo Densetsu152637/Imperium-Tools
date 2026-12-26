@@ -9,7 +9,8 @@ import { scheduleWithLinks } from './external.mjs';
 import { normStatus } from './ops.mjs';
 import { attempt, err, idCompare, ok, usageErr } from './result.mjs';
 import { notAllowed } from './rights.mjs';
-import { isPendingCheckoff, REF_RE } from './schema.mjs';
+import { checkCriterionRevision } from './revision.mjs';
+import { isPendingCheckoff, otherObservation, REF_RE } from './schema.mjs';
 import { editNodeLocked, loadScheduleSnapshot, readingLocked } from './snapshot.mjs';
 import { planKey, putAside, STORE_EXIT, storeFile, withStore } from './state.mjs';
 import { readNodeFile, slug, withLock } from './store.mjs';
@@ -347,7 +348,11 @@ function updateChecklist(node, flags, { holder: by }, at) {
     const number = index + 1;
     if (!reports.value.has(number)) return item;
     const report = { text: reports.value.get(number), by, at };
-    return checked.value.has(number) ? { ...item, checkoff: { ...report, pending: true } } : { ...item, reported: report };
+    if (!checked.value.has(number)) return { ...item, reported: report };
+    // Older writers protect a criterion once it has an ordinary report.
+    const reported = otherObservation(item) ?? report;
+    const checkoff = { ...report, pending: true, criterion: checkCriterionRevision(item) };
+    return { ...item, reported, checkoff };
   }));
 }
 

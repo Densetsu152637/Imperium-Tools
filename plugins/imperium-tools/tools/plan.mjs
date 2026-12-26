@@ -68,7 +68,7 @@ import { notAllowed, readRole, rightOf } from './plan/rights.mjs';
 import { isEcosystemRoadmap, parseEcosystemRoadmap } from './plan/roadmap-import.mjs';
 import { graphRevision, needsNode, parseGuards } from './plan/revision.mjs';
 import { editingSchedule, editingScheduleGroup, scheduleEditProblem } from './plan/schedule-edit.mjs';
-import { isPendingCheckoff, SCHEMA_VERSION } from './plan/schema.mjs';
+import { isPendingCheckoff, isStaleCheckoff, otherObservation, SCHEMA_VERSION } from './plan/schema.mjs';
 import { formatStatus, planStatus } from './plan/status.mjs';
 import { checkGuards, editing, editingNode, loadScheduleSnapshot, loadSnapshot, reading, readingLocked, readOneNode, saveAndReport } from './plan/snapshot.mjs';
 import { cloneState, commitChanges, planPaths, planRevision, readPlanDir, sortKeys, stringify, withLock } from './plan/store.mjs';
@@ -165,9 +165,11 @@ function showCheck(item, number, nodeId) {
   const parts = [`  ${number}. [${checked ? 'x' : ' '}] ${item.text}`];
   if (item.origin !== nodeId) parts.push(`(from ${item.origin})`);
   if (pending) parts.push('(awaiting acceptance)');
+  if (isStaleCheckoff(item)) parts.push('(criterion changed after worker checkoff)');
   if (!item.done && item.unmet) parts.push(`(unmet: ${item.unmet})`);
   if (item.checkoff) parts.push(`(worker checkoff by ${item.checkoff.by}: ${item.checkoff.text})`);
-  if ((!item.done || item.checkoff) && item.reported) parts.push(`(reported by ${item.reported.by}: ${item.reported.text})`);
+  const report = otherObservation(item);
+  if ((!item.done || item.checkoff) && report) parts.push(`(reported by ${report.by}: ${report.text})`);
   return parts.join(' ');
 }
 

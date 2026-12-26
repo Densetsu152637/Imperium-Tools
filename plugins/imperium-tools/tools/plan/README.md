@@ -280,7 +280,7 @@ A claim says that one worktree works on one node. Nobody else can claim the node
 
 - `update` changes your own node only. The status moves forward, up to `in review`. Run `claim renew` to get a fresh revision before referring to checks by number.
 - Repeat `--check <number>` to tick multiple items in one update. Supply one `--evidence "<number>=<text>"` for each tick in that update. Evidence alone records a report beside the item and leaves the checkbox as it was. Checkoff is available on a node whose status is `pending`, `in progress` or `in review`, for an unchecked item the coordinator has not yet judged.
-- `show` and `claim renew` display a worker tick while it awaits acceptance. Evidence-only updates record separate observations. The original worker, evidence and item origin remain visible in `show`.
+- `show` and `claim renew` display a worker tick while it awaits acceptance. Evidence-only updates record separate observations. The original worker, evidence and item origin remain visible in `show`. The tick applies to the item’s original text and declared requirements. If either changes, check the revised item again.
 - The coordinating session decides whether to accept the node after confirming its merged pull requests. Use `accept <ID> --title-covered yes --if-node <fresh revision>` to accept standing worker ticks with the rest of the node. Use `--unmet "<number>=<reason>"` to record an exception.
 - **Exit code 7** means that you may not do this, or that your claim has ended. If it has ended, stop work on the node, push nothing more and report that.
 - With `--json`, errors have a `code`: `not-allowed`, `no-claim`, `other-node`, `claim-ended`, `claim-elsewhere`, `claim-invalid`, `too-many-updates`.

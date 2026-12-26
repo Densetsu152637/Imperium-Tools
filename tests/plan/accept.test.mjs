@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { test } from 'node:test';
+import { checkCriterionRevision } from '../../plugins/imperium-tools/tools/plan/revision.mjs';
 import { REPO_ROOT } from './helpers.mjs';
 import { add, makePlan, must, refused, snapshot } from './sync-helpers.mjs';
 
@@ -100,8 +101,9 @@ test('1.18 the previous release accepts the new keys and keeps them through its 
   const [delivery, list] = [p.doc().delivery, checks(p)];
   assert.ok(delivery['DB-3'].prs && list[0][1] && list[1][2]);
   assert.equal(JSON.parse(old('check', '--json')).errors, 0);
-  const checkoff = { text: 'verified by the worker', by: 'agent', at: '2026-12-01T00:00:00.000Z', pending: true };
-  p.addNode({ id: 'DB-4', acceptance: [{ text: 'migration', origin: 'DB-4', done: false, checkoff }] });
+  const item = { text: 'migration', origin: 'DB-4', done: false };
+  const checkoff = { text: 'verified by the worker', by: 'agent', at: '2026-12-01T00:00:00.000Z', pending: true, criterion: checkCriterionRevision(item) };
+  p.addNode({ id: 'DB-4', acceptance: [{ ...item, checkoff }] });
   assert.match(old('show', 'DB-4'), /\[ \] migration/);
   old('set', 'DB-4', '--note', 'from the previous release');
   assert.deepEqual(p.node('DB-4').acceptance[0], { text: 'migration', origin: 'DB-4', done: false, checkoff });
@@ -109,6 +111,27 @@ test('1.18 the previous release accepts the new keys and keeps them through its 
   old('gate', 'add', 'G1', '--node', 'API-7');
   assert.deepEqual([p.doc().delivery, checks(p)], [delivery, list]);
   assert.equal(p.json('check').errors, 0);
+});
+
+test('accept leaves a copied worker tick open when its criterion was replaced', (t) => {
+  const p = merged(t);
+  must(p.go('migrate', '--if-revision', p.revision()));
+  p.addNode({ id: 'PREVIOUS', status: 'done' });
+  const original = { text: 'migration', origin: 'DB-3', done: false, requires: [] };
+  const checkoff = { text: 'verified by the worker', by: 'agent', at: '2026-12-01T00:00:00.000Z', pending: true, criterion: checkCriterionRevision(original) };
+  for (const revised of [{ text: 'a different migration' }, { requires: [{ producer: 'PREVIOUS' }] }, { origin: 'OTHER' }]) {
+    // Model a writer preserving the existing pending record while replacing its criterion.
+    const item = { ...original, checkoff, ...revised };
+    p.addNode({ id: 'DB-3', status: 'in review', repos: ['acme/api'], prs: ['acme/api#1'], acceptance: [item] });
+    const revision = p.rev('DB-3');
+    assert.match(must(p.go('show', 'DB-3')), /\[ \].*criterion changed after worker checkoff/);
+    assert.match(must(p.go('accept', 'DB-3', '--title-covered', 'yes', '--if-node', revision)), /criterion changed after worker checkoff/);
+    assert.deepEqual(p.node('DB-3').acceptance[0], item);
+    assert.equal(p.node('DB-3').status, 'in review');
+  }
+  p.addNode({ id: 'DB-3', status: 'in review', repos: ['acme/api'], prs: ['acme/api#1'], acceptance: [{ ...original, checkoff }] });
+  must(p.go('accept', 'DB-3', '--title-covered', 'yes', '--if-node', p.rev('DB-3')));
+  assert.equal(p.node('DB-3').status, 'done');
 });
 
 test('a tick by hand lifts an unmet mark, and an untick drops the evidence', (t) => {

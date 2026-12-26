@@ -4,7 +4,7 @@ import { logRevision } from './ops.mjs';
 import { parseRef } from './repos.mjs';
 import { err, ok } from './result.mjs';
 import { needsNode } from './revision.mjs';
-import { isPendingCheckoff, REF_RE, settleCheckoff } from './schema.mjs';
+import { isPendingCheckoff, isStaleCheckoff, otherObservation, REF_RE, settleCheckoff } from './schema.mjs';
 import { deliveryOf, livePulls, openReverts, recordedPulls, setProblem, usable } from './usable.mjs';
 
 const today = (now) => now.toISOString().slice(0, 10);
@@ -106,9 +106,14 @@ export function accept(state, id, input, facts, policy, now) {
   const open = [left.length ? `check(s) ${left.join(', ')} not met` : '', input.covered ? '' : 'title not covered'].filter(Boolean).join('; ');
   const outcome = isDone ? 'done' : `not done: ${open}`;
   logRevision(state, now, 'accept', `${id}: ${outcome}`, { node: id });
-  const reports = node.acceptance.flatMap(({ checkoff, reported }, i) => [
-    ...(checkoff ? [`check ${i + 1}, checked by ${checkoff.by} (data): ${checkoff.text}`] : []),
-    ...(reported ? [`check ${i + 1}, reported by ${reported.by} (data): ${reported.text}`] : []),
-  ]);
+  const reports = node.acceptance.flatMap((item, i) => {
+    const { checkoff } = item;
+    const reported = otherObservation(item);
+    return [
+      ...(isStaleCheckoff(item) ? [`check ${i + 1}: criterion changed after worker checkoff`] : []),
+      ...(checkoff ? [`check ${i + 1}, checked by ${checkoff.by} (data): ${checkoff.text}`] : []),
+      ...(reported ? [`check ${i + 1}, reported by ${reported.by} (data): ${reported.text}`] : []),
+    ];
+  });
   return ok({ text: [`${id} is ${outcome}`, ...reports].join('\n'), data: { id, done: isDone, open: left, titleCovered: input.covered, node } });
 }

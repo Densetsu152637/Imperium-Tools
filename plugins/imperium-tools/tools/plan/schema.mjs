@@ -3,6 +3,7 @@
 import { externalProblems, looksExternal } from './external-ref.mjs';
 import { malformedRequirements, REQUIREMENTS_SCHEMA_VERSION, validArtifacts } from './requirements.mjs';
 import { uniqSorted } from './result.mjs';
+import { checkCriterionRevision, REVISION_RE } from './revision.mjs';
 
 export const SCHEMA_VERSION = 1;
 export const STATUSES = ['pending', 'in progress', 'in review', 'blocked', 'done', 'owner-deferred'];
@@ -22,10 +23,22 @@ const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isReport = (r) => isObj(r) && ['text', 'by', 'at'].every((k) => isStr(r[k]));
 const isAcceptance = (a) => isObj(a) && isStr(a.text) && Boolean(a.text.trim()) && typeof a.done === 'boolean' && isStr(a.origin) && ID_RE.test(a.origin) && ['evidence', 'unmet'].every((k) => !(k in a) || isStr(a[k]))
   && (!('reported' in a) || isReport(a.reported))
-  && (!('checkoff' in a) || (isReport(a.checkoff) && typeof a.checkoff.pending === 'boolean'));
+  && (!('checkoff' in a) || (isReport(a.checkoff) && typeof a.checkoff.pending === 'boolean'
+    && isStr(a.checkoff.criterion) && REVISION_RE.test(a.checkoff.criterion)));
 
-/** Whether the worker's tick still awaits a coordinator decision. */
-export const isPendingCheckoff = (item) => item.checkoff?.pending === true && !item.done && item.unmet === undefined && item.evidence === undefined;
+const awaitingCheckoffDecision = (item) => item.checkoff?.pending === true && !item.done && item.unmet === undefined && item.evidence === undefined;
+
+/** Whether a current worker tick still awaits a coordinator decision. */
+export const isPendingCheckoff = (item) => awaitingCheckoffDecision(item) && item.checkoff.criterion === checkCriterionRevision(item);
+
+/** Whether the stored worker tick concerns an earlier criterion. */
+export const isStaleCheckoff = (item) => awaitingCheckoffDecision(item) && item.checkoff.criterion !== checkCriterionRevision(item);
+
+/** A separate observation, excluding the copy of worker evidence kept for older writers. */
+export function otherObservation({ checkoff, reported }) {
+  if (checkoff && ['text', 'by', 'at'].every((field) => checkoff[field] === reported?.[field])) return undefined;
+  return reported;
+}
 
 /** Preserve the worker's evidence when a coordinator records a decision. */
 export const settleCheckoff = (item) => item.checkoff?.pending ? { ...item, checkoff: { ...item.checkoff, pending: false } } : item;
