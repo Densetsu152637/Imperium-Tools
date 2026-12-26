@@ -208,7 +208,7 @@ export function readPlanDir(dir, { onUnreadable = () => {}, source = onDisk(dir)
   if (!source.hasPlan()) onUnreadable();
   if (!source.hasPlan()) return err(`no plan in ${dir} (run: plan.mjs init --plan ${dir})`);
   const problems = [];
-  const bad = (code, message, fields = {}) => problems.push({ code, message, ...fields });
+  const bad = (code, message) => problems.push({ code, message });
   let plan;
   try {
     plan = parseJson(source.plan());
@@ -219,13 +219,13 @@ export function readPlanDir(dir, { onUnreadable = () => {}, source = onDisk(dir)
   if (plan === null || typeof plan !== 'object' || Array.isArray(plan)) return err('plan.json must hold an object');
   const planProblems = validatePlanDoc(plan, { allowMalformed: true });
   for (const m of planProblems) bad('schema', `plan.json: ${m}`);
-  const badRequirements = (id, items = [], gate = false) => {
+  const badRequirements = (id, items = []) => {
     items.forEach((item, offset) => {
-      for (const field of malformedRequirements(item, ID_RE)) bad('malformed-requirement', `${id} check ${offset + 1}: malformed ${field}`, { gate });
+      for (const field of malformedRequirements(item, ID_RE)) bad('malformed-requirement', `${id} check ${offset + 1}: malformed ${field}`);
     });
   };
   if (!planProblems.length && plan.schema === REQUIREMENTS_SCHEMA_VERSION) {
-    for (const gate of plan.gates) badRequirements(`gate ${gate.id}`, gate.acceptance, true);
+    for (const gate of plan.gates) badRequirements(`gate ${gate.id}`, gate.acceptance);
   }
   let names = [];
   try {
@@ -265,11 +265,11 @@ export function readPlanDir(dir, { onUnreadable = () => {}, source = onDisk(dir)
 }
 
 /** Load a plan that must be sound: { plan, nodes: Map<id, node>, revisions: Map<id, rev> }. Any problem is an error pointing at check. */
-export function loadPlan(dir, { forScheduling = false, allowMalformedGates = false, ...options } = {}) {
+export function loadPlan(dir, { forScheduling = false, ...options } = {}) {
   const read = readPlanDir(dir, options);
   if (!read.ok) return read;
   const { plan, nodes, problems, revisions } = read.value;
-  const fatal = problems.filter(({ code, gate }) => code !== 'malformed-requirement' || !(forScheduling || (allowMalformedGates && gate)));
+  const fatal = forScheduling ? problems.filter(({ code }) => code !== 'malformed-requirement') : problems;
   if (fatal.length) return err(`the plan has ${fatal.length} problem(s); run check. First: ${fatal[0].message}`);
   return ok({ plan, nodes: new Map(nodes.map((n) => [n.id, n])), revisions });
 }
@@ -297,8 +297,8 @@ function preservesMalformedChecks(before, after) {
 
 /**
  * Write the difference between two states: changed and new node files, deleted node files and plan.json.
- * The states may hold only some nodes. A claim may leave existing gate declarations untouched. A check repair may also
- * leave existing malformed items untouched. New or changed checklist declarations must validate in either mode.
+ * The states may hold only some nodes. A claim may retain malformed declarations only in unchanged records. A check
+ * repair may retain unchanged malformed sibling items. Any new or modified declaration must be valid.
  */
 export function saveState(dir, before, after, io, mode) {
   const allowMalformed = ['claim', 'repair-acceptance'].includes(mode) && stringify(before.plan.gates) === stringify(after.plan.gates);
@@ -310,15 +310,17 @@ export function saveState(dir, before, after, io, mode) {
   for (const [id, raw] of after.nodes) {
     const node = normalizeNode(raw);
     const old = before.nodes.get(id);
-    const allowMalformed = mode === 'repair-acceptance' && preservesMalformedChecks(old?.acceptance, node.acceptance);
+    const text = stringify(node);
+    const changed = !old || stringify(normalizeNode(old)) !== text;
+    const allowMalformed = (mode === 'claim' && !changed) ||
+      (mode === 'repair-acceptance' && preservesMalformedChecks(old?.acceptance, node.acceptance));
     const msgs = validateNode(node, after.plan.schema, { allowMalformed });
     if (msgs.length) return err(`${id}: ${msgs[0]}`);
     if (node.id !== id) return err(`${id}: the node holds a different id (${node.id})`);
     const s = slug(id);
     if (slugs.has(s)) return err(`${id} and ${slugs.get(s)} would share the file nodes/${s}.json; choose another id`);
     slugs.set(s, id);
-    const text = stringify(node);
-    if (!old || stringify(normalizeNode(old)) !== text) {
+    if (changed) {
       changes.push({ file: nodeFile(dir, id), content: text });
       written.push(id);
     }

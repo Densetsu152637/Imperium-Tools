@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { attempt, err, ok } from './result.mjs';
 import { graphRevision, nodeRevision } from './revision.mjs';
+import { validateNode } from './schema.mjs';
 import { cloneState, loadPlan, nodeFile, planPaths, planRevision, readNodeFile, readPlanDoc, saveState, withLock } from './store.mjs';
 import { hasTransaction, sleep, sweepTemps, whenFree } from './transaction.mjs';
 
@@ -128,7 +129,7 @@ export function editing(ctx, fn, mode) {
 export function editPlanLocked(ctx, fn, mode) {
   sweepTemps(ctx.dir);
   const repairing = mode === 'repair-acceptance';
-  const before = loadSnapshot(ctx, { forScheduling: repairing, allowMalformedGates: mode === 'claim' });
+  const before = loadSnapshot(ctx, { forScheduling: repairing || mode === 'claim' });
   if (!before.ok) return before;
   const guarded = checkGuards(ctx, () => before.value, { allowMalformed: repairing });
   if (!guarded.ok) return guarded;
@@ -143,12 +144,21 @@ export function editPlanLocked(ctx, fn, mode) {
  */
 export const editingNode = (ctx, id, fn) => withLock(ctx.dir, () => editNodeLocked(ctx, id, fn), ctx);
 
+// A guarded claim can read the whole graph through other malformed checks, but its own node must be valid before editing.
+function validatedClaimEdit(id, fn) {
+  return (state) => {
+    const node = state.nodes.get(id);
+    const problems = node ? validateNode(node, state.plan.schema) : [];
+    return problems.length ? err(`${id}: ${problems[0]}`) : fn(state);
+  };
+}
+
 /** editingNode for a caller that holds the lock already. */
 export function editNodeLocked(ctx, id, fn, mode) {
   const isWhole = ctx.expected !== undefined || ctx.guards?.graph !== undefined;
   const plan = isWhole ? null : readPlanDoc(ctx.dir, { allowMalformed: mode === 'claim' });
   const own = plan && readNodeFile(ctx.dir, id);
-  if (!own) return editPlanLocked(ctx, fn, mode);
+  if (!own) return editPlanLocked(ctx, mode === 'claim' ? validatedClaimEdit(id, fn) : fn, mode);
   sweepTemps(ctx.dir);
   const guarded = checkGuards(ctx);
   if (!guarded.ok) return guarded;

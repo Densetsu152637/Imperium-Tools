@@ -275,9 +275,9 @@ test('two processes cannot both replace the same acceptance item from one revisi
   assert.equal(good(w.any('history')).filter(({ command }) => command === 'replace-check').length, 1);
 });
 
-test('an unrelated malformed gate does not prevent an independent claim, report or hand-in', (t) => {
+test('unrelated malformed node and gate checks do not prevent a guarded hand-in', (t) => {
   const check = { text: 'verify', origin: 'FREE', done: false };
-  const w = makeWorld(t, [{ id: 'FREE', acceptance: [check] }, { id: 'HELD' }], { inProcess: {} });
+  const w = makeWorld(t, [{ id: 'FREE', acceptance: [check] }, { id: 'HELD' }, { id: 'PEER' }], { inProcess: {} });
   good(w.root('migrate', '--if-revision', good(w.any('revision')).revision));
   const planFile = path.join(w.plan, 'plan.json');
   const doc = JSON.parse(fs.readFileSync(planFile, 'utf8'));
@@ -288,6 +288,9 @@ test('an unrelated malformed gate does not prevent an independent claim, report 
   fs.writeFileSync(planFile, JSON.stringify(doc));
   const gateBytes = fs.readFileSync(planFile);
   const held = w.file('HELD');
+  const peerFile = path.join(w.plan, 'nodes', 'peer.json');
+  fs.writeFileSync(peerFile, JSON.stringify({ ...JSON.parse(w.file('PEER')), acceptance: [{ ...check, origin: 'PEER', requires: null }] }));
+  const peerBytes = fs.readFileSync(peerFile);
   assert.deepEqual(good(w.any('ready')), ['FREE']);
   const tree = w.claim('FREE');
   const stale = good(w.any('revision')).revision;
@@ -305,6 +308,26 @@ test('an unrelated malformed gate does not prevent an independent claim, report 
   assert.deepEqual(w.node('FREE').prs, ['acme/api#1']);
   assert.deepEqual(fs.readFileSync(planFile), gateBytes);
   assert.equal(w.file('HELD'), held);
+  assert.deepEqual(fs.readFileSync(peerFile), peerBytes);
+  assert.equal(good(w.any('claim', 'list', '--all')).claims.find(({ node }) => node === 'FREE').state, 'handed-in');
+});
+
+test('a claimed node with a malformed requirement still refuses hand-in with or without a guard', (t) => {
+  const check = { text: 'verify', origin: 'X', done: false };
+  const w = makeWorld(t, [{ id: 'X', acceptance: [check] }], { inProcess: {} });
+  good(w.root('migrate', '--if-revision', good(w.any('revision')).revision));
+  const tree = w.claim('X');
+  const nodeFile = path.join(w.plan, 'nodes', 'x.json');
+  fs.writeFileSync(nodeFile, JSON.stringify({ ...JSON.parse(w.file('X')), acceptance: [{ ...check, requires: null }] }));
+  const files = filesIn(w.plan);
+  const claims = good(w.any('claim', 'list', '--all'));
+  for (const guard of [[], ['--if-revision', good(w.any('revision')).revision]]) {
+    const end = w.in(tree, 'claim', 'end', '--pr', 'acme/api#1', ...guard);
+    assert.equal(end.code, 1);
+    assert.match(end.error.error, /X.*malformed requires/);
+    assert.deepEqual(filesIn(w.plan), files);
+    assert.deepEqual(good(w.any('claim', 'list', '--all')), claims);
+  }
 });
 
 test('a typed correction uses the latest graph after an unrelated edit', (t) => {
