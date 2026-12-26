@@ -1,9 +1,10 @@
 // Forest edits. Each function takes a state the caller cloned and returns a Result of { text, data }. Afterwards `settle`
 // refuses an edit that breaks I1, I2, I3 or I5 and joins trees where only I4 broke.
 import { baseSchema } from './requirements.mjs';
-import { forestFindings, hasForests, joinForLinks, membersOf, openForests, pruneForests, repoOf, retree } from './forest.mjs';
+import { dependencyEdges, filesOf, forestFindings, hasForests, joinForLinks, membersOf, openForests, pruneForests, repoOf, retree } from './forest.mjs';
 import { logRevision } from './ops.mjs';
 import { err, idCompare, ok, uniqSorted } from './result.mjs';
+import { gateCovers } from './schedule.mjs';
 import { ID_RE, newNode } from './schema.mjs';
 import { isReservedSlug, slug } from './store.mjs';
 
@@ -18,6 +19,16 @@ export function settle(before, after) {
   const joins = fresh().some((f) => f.code === 'forest-link') ? joinForLinks(after.plan, after.nodes) : [];
   const [wrong] = fresh();
   return wrong ? err(`that would break the forests: ${wrong.message}; nothing was written`) : ok(joins);
+}
+
+/** After the alias map changed, give every forest the name its members now share; members that differ stay an error. */
+export function renameForestRepos(state) {
+  if (!hasForests(state.plan)) return;
+  const members = membersOf(state.plan, state.nodes);
+  state.plan.forests = state.plan.forests.map((forest) => {
+    const names = new Set(members.get(forest.id).map((n) => repoOf(state.plan, n)));
+    return names.size === 1 ? { ...forest, repo: [...names][0] } : forest;
+  });
 }
 
 const forestOf = (state, id) => state.plan.forests?.find((f) => f.id === id);
@@ -45,7 +56,8 @@ function createForest(state, id, list, title) {
   openForests(state.plan);
   state.plan.forests.push({ id, title: title?.trim() || list[0].title, repo: repoOf(state.plan, list[0]), pinned: false });
   state.plan.forests.sort((a, b) => idCompare(a.id, b.id));
-  for (const n of list) Object.assign(n, { forest: id, tree: n.id });
+  // Members that already have a tree keep it, so trees joined by hand stay whole.
+  for (const n of list) Object.assign(n, { forest: id, tree: n.tree ?? n.id });
   retree(state.plan, state.nodes, [id]);
 }
 
@@ -151,22 +163,32 @@ function promote(state, ctx, [id], f) {
     picked.set(node, numbers);
   }
   if (!picked.size) return err('forest promote needs at least one --part');
+  const keep = f.keep ?? [];
+  const stranger = keep.find((x) => !f.from.includes(x));
+  if (stranger !== undefined) return err(`--keep names sources only; ${stranger} is not in --from`);
+  // The new node waits for everything that a node giving items waits for, so no item is offered early.
+  const edges = dependencyEdges(state.plan, state.nodes);
+  const waits = uniqSorted([...picked.keys()].flatMap((n) => edges.get(n.id) ?? []));
+  const files = filesOf(state.plan);
+  const fileOf = (n, p) => files({ ...n, paths: [p] })[0];
   const paths = new Set();
   const items = [];
   for (const n of sources) {
     const numbers = picked.get(n) ?? [];
     items.push(...n.acceptance.filter((_, i) => numbers.includes(i + 1)));
     n.acceptance = n.acceptance.filter((_, i) => !numbers.includes(i + 1));
-    for (const p of n.paths) if (p === f.path || p.endsWith(`:${f.path}`)) paths.add(p);
-    n.paths = n.paths.filter((p) => !paths.has(p));
+    const shared = n.paths.filter((p) => fileOf(n, p) === fileOf(n, f.path));
+    for (const p of shared) paths.add(p);
+    if (!keep.includes(n.id)) n.paths = n.paths.filter((p) => !shared.includes(p));
     n.depends = uniqSorted([...n.depends, id]);
   }
   if (!paths.size) return err(`no source changes ${f.path}`);
   const secure = sources.find((n) => n.security && picked.has(n));
   const made = newNode({
     id, title: f.title.trim(), group: sources[0].group, size: 'few-medium', repos: [...sources[0].repos], paths: [...paths], acceptance: items,
-    security: Boolean(secure), securityReason: secure?.securityReason ?? '',
+    security: Boolean(secure), securityReason: secure?.securityReason ?? '', depends: waits.filter((key) => !key.startsWith('gate ')),
   });
+  for (const gate of state.plan.gates) if (waits.includes(`gate ${gate.id}`) && !gateCovers(gate, made)) gate.nodes = uniqSorted([...gate.nodes, id]);
   state.nodes.set(id, made);
   createForest(state, id, [made], f.title);
   return done(state, ctx, 'promote', `promoted ${f.path} into ${id} (${items.length} acceptance item(s), schema ${baseSchema(state.plan)} rules)`, { id, from: f.from, items: items.length });

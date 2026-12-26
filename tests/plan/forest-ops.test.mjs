@@ -1,8 +1,9 @@
 // Forest edit commands, and the existing edits on a plan with forests.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { bad, edit, good, makePlan, node, nodeOf, readJson, snapshot } from './forest-helpers.mjs';
+import { bad, edit, good, makePlan, node, nodeOf, readJson, snapshot, writeJson } from './forest-helpers.mjs';
 import { makeTmp, rmTmp } from './helpers.mjs';
 
 const forestsOf = (dir) => readJson(path.join(dir, 'plan.json')).forests?.map((f) => f.id);
@@ -98,6 +99,94 @@ test('promote moves the named items and the file into a parent forest, losing no
   assert.deepEqual(nodeOf(dir, 'A').paths, ['src/A.js']);
   assert.deepEqual(nodeOf(dir, 'B').depends, ['S']);
   assert.equal(nodeOf(dir, 'S').forest, 'S');
+  good(dir, 'check');
+  rmTmp(dir);
+});
+
+const items = (id) => [1, 2].map((i) => ({ text: `${id} item ${i}`, done: false, origin: id }));
+const sharing = (id, extra = {}) => node(id, { paths: ['src/shared.js', `src/${id}.js`], acceptance: items(id), ...extra });
+const promote = ['forest', 'promote', 'S', '--from', 'A,B', '--path', 'src/shared.js', '--title', 'Shared part', '--part', 'A=1'];
+
+test('the promoted node waits for what the nodes that give it items wait for', () => {
+  const gates = [{ id: 'G1', title: 'by node', open: true, groups: [], nodes: ['A'] }, { id: 'G2', title: 'by group', open: true, groups: ['field'], nodes: [] }];
+  const dir = makePlan([sharing('A', { group: 'field', depends: ['Q'] }), sharing('B'), node('Q', { kind: 'decision' })], { gates });
+  const plan = readJson(path.join(dir, 'plan.json'));
+  plan.groups.push({ id: 'field', title: 'field' });
+  writeJson(path.join(dir, 'plan.json'), plan);
+  // B is named first in --from of the second run, so S takes its group and G2 has to name S itself.
+  for (const from of ['A,B', 'B,A']) {
+    const copy = makeTmp('forest-hold-');
+    fs.cpSync(dir, copy, { recursive: true });
+    edit(copy, ...promote.map((a) => (a === 'A,B' ? from : a)));
+    assert.deepEqual(nodeOf(copy, 'S').depends, ['Q']);
+    assert.doesNotMatch(good(copy, 'ready'), /\bS\b/);
+    const held = readJson(path.join(copy, 'plan.json')).gates;
+    assert.ok(held[0].nodes.includes('S'));
+    assert.equal(held[1].nodes.includes('S'), from === 'B,A');
+    good(copy, 'check');
+    rmTmp(copy);
+  }
+  rmTmp(dir);
+});
+
+test('promote takes the file from the sources in any spelling, and --keep leaves it with a node that still writes it', () => {
+  const dir = makePlan([sharing('A'), sharing('B'), sharing('C', { paths: ['example/orchard:src/shared.js'] })]);
+  assert.match(bad(dir, ...promote, '--keep', 'C', '--if-revision', good(dir, 'revision').trim()), /names sources only/);
+  edit(dir, 'forest', 'promote', 'S', '--from', 'A,B,C', '--path', 'example/orchard:src/shared.js', '--title', 'Shared part', '--part', 'A=1', '--keep', 'B');
+  assert.deepEqual(nodeOf(dir, 'A').paths, ['src/A.js']);
+  assert.deepEqual(nodeOf(dir, 'B').paths, ['src/B.js', 'src/shared.js']);
+  assert.deepEqual(nodeOf(dir, 'C').paths, []);
+  assert.deepEqual(nodeOf(dir, 'S').paths, ['example/orchard:src/shared.js', 'src/shared.js']);
+  rmTmp(dir);
+});
+
+test('forest off keeps the promote entry, because the promoted node stays', () => {
+  const dir = makePlan([sharing('A'), sharing('B')]);
+  edit(dir, ...promote);
+  const out = path.join(makeTmp('forest-off-'), 'plan');
+  good(dir, 'forest', 'off', '--out', out);
+  assert.deepEqual(ops(out), ['forest-promote']);
+  good(out, 'check');
+  rmTmp(dir);
+  rmTmp(path.dirname(out));
+});
+
+test('forest split keeps trees that were joined by hand', () => {
+  const dir = makePlan([node('A'), node('B'), node('C')], { forests: { F1: ['A', 'B', 'C'] } });
+  edit(dir, 'forest', 'join', 'F1', 'A', 'B');
+  edit(dir, 'forest', 'split', 'F1', '--tree', 'A', '--as', 'F2');
+  assert.deepEqual([member(dir, 'A'), member(dir, 'B')], [['F2', 'A'], ['F2', 'A']]);
+  rmTmp(dir);
+});
+
+test('repo alias and repo rm keep the forests valid', () => {
+  const dir = makePlan([node('A', { repos: ['orchard'] }), node('B', { repos: ['orchard'] })], { forests: { F1: ['A', 'B'] } });
+  const file = path.join(dir, 'plan.json');
+  const plan = readJson(file);
+  plan.forests[0].repo = 'orchard';
+  writeJson(file, plan);
+  edit(dir, 'repo', 'alias', 'example/orchard', 'orchard');
+  assert.equal(readJson(file).forests[0].repo, 'example/orchard');
+  good(dir, 'check');
+  edit(dir, 'repo', 'rm', 'orchard', 'example/orchard');
+  assert.equal(readJson(file).forests[0].repo, 'orchard');
+  good(dir, 'check');
+  rmTmp(dir);
+  const mixed = makePlan([node('A'), node('B', { repos: ['orchard'] })], { forests: { F1: ['A', 'B'] } });
+  const aliased = readJson(path.join(mixed, 'plan.json'));
+  aliased.repoAliases = { orchard: 'example/orchard', 'example/orchard': 'example/orchard' };
+  writeJson(path.join(mixed, 'plan.json'), aliased);
+  refused(mixed, /different repositories/, 'repo', 'rm', 'orchard', 'example/orchard', '--if-revision', good(mixed, 'revision').trim());
+  rmTmp(mixed);
+});
+
+test('migrate on a plan with forests changes the rules underneath and keeps the forests', () => {
+  const dir = makePlan([node('A')], { forests: { F1: ['A'] } });
+  assert.match(good(dir, 'migrate', '--dry-run'), /from schema 1 to 2/);
+  edit(dir, 'migrate');
+  const plan = readJson(path.join(dir, 'plan.json'));
+  assert.deepEqual([plan.schema, plan.forestBase, plan.forests.length], [3, 2, 1]);
+  assert.match(good(dir, 'migrate', '--dry-run'), /already at schema 2/);
   good(dir, 'check');
   rmTmp(dir);
 });

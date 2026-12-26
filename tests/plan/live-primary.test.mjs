@@ -348,3 +348,17 @@ test('a legacy active claim outside a linked worktree blocks cutover without cha
   good(w.in(linked, 'update', '--note', 'preserved linked claim'));
   assert.match(w.node('B').notes, /preserved linked claim/);
 });
+
+test('forest group --apply on the primary checkout refuses while the plan has uncommitted changes', (t) => {
+  const w = world(t);
+  stageAndCommit(w);
+  good(w.in(w.repo, ...registration(w)));
+  good(w.root('set', 'A', '--note', 'not committed yet'));
+  const apply = () => w.root('forest', 'group', '--apply', '--if-revision', good(w.root('revision')).revision);
+  const before = filesIn(w.source);
+  assert.match(apply().error.error, /uncommitted changes; commit them first/);
+  assert.deepEqual(filesIn(w.source), before);
+  commitStagedGraph(w);
+  good(apply());
+  assert.ok(w.node('A').forest);
+});

@@ -1,6 +1,7 @@
 // Command boundaries for guarded edits. All comparisons and revision entries are inside the existing edit lock.
 import { logRevision } from './ops.mjs';
-import { artifactRef, indexReferences, malformedRequirements, needsRequirementsSchema, parseRequirements, REQUIREMENTS_SCHEMA_VERSION, resolveProducer } from './requirements.mjs';
+import { hasForests } from './forest.mjs';
+import { artifactRef, baseSchema, indexReferences, malformedRequirements, needsRequirementsSchema, parseRequirements, REQUIREMENTS_SCHEMA_VERSION, resolveProducer } from './requirements.mjs';
 import { err, ok, usageErr } from './result.mjs';
 import { editingSchedule } from './schedule-edit.mjs';
 import { ID_RE } from './schema.mjs';
@@ -124,11 +125,12 @@ export function migrateCommand(ctx, pos, flags) {
     return usageErr('usage: migrate --dry-run | migrate --if-revision <revision>');
   }
   const change = (state) => {
-    const from = state.plan.schema;
+    // A plan with forests keeps schema 3; its rules come from forestBase.
+    const from = baseSchema(state.plan);
     const to = REQUIREMENTS_SCHEMA_VERSION;
     if (from === to) return ok({ text: `already at schema ${to}`, data: { from, to } });
     if (flags['dry-run']) return ok({ text: `would migrate plan from schema ${from} to ${to}`, data: { from, to } });
-    state.plan.schema = to;
+    state.plan[hasForests(state.plan) ? 'forestBase' : 'schema'] = to;
     logRevision(state, ctx.now, 'migrate', `migrated plan from schema ${from} to ${to}`);
     return ok({ text: `migrated plan from schema ${from} to ${to}`, data: { from, to } });
   };

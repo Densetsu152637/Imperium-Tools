@@ -118,3 +118,23 @@ test('1000 nodes are grouped within 60 seconds', { timeout: 120000 }, () => {
   assert.ok(report.finish <= report.ungrouped);
   assert.deepEqual(hardFindings(state), []);
 });
+
+// A long chain in another repository keeps the simulated finish from refusing the merge for its length alone.
+const long = () => [1, 2, 3, 4].map((i) => node('L' + i, { size: 'large', repos: ['example/shed'], depends: i > 1 ? ['L' + (i - 1)] : [] }));
+test('a second grouping counts done members, so it never proposes a cycle through them', () => {
+  // Merging W with X would give forest F -> forest W -> forest F, the second step through the done node A.
+  const nodes = () => [
+    node('A', { status: 'done', forest: 'F', tree: 'A' }), node('B', { depends: ['X'], forest: 'F', tree: 'B' }),
+    node('W', { depends: ['A'] }), node('X'), ...long(),
+  ];
+  const state = stateOf(nodes(), [{ id: 'F', title: 'F', repo: 'example/orchard', pinned: false }]);
+  proposal(state);
+  assert.deepEqual(hardFindings(state), []);
+  // The same when every member of the forest is done and the forest has no unit of its own.
+  const closed = stateOf([
+    node('A', { status: 'done', forest: 'F', tree: 'A' }), node('C', { status: 'done', depends: ['X'], forest: 'F', tree: 'C' }),
+    node('W', { depends: ['A'] }), node('X'), ...long(),
+  ], [{ id: 'F', title: 'F', repo: 'example/orchard', pinned: false }]);
+  proposal(closed);
+  assert.deepEqual(hardFindings(closed), []);
+});
