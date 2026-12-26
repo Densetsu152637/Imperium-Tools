@@ -162,8 +162,15 @@ function questionOf(names, sides, read, label) {
   return { list, digest };
 }
 
+function missingHistoryMessage(live) {
+  const shallow = git(live.worktree, 'rev-parse', '--is-shallow-repository').value;
+  if (shallow === 'false') return `${live.base} was rewritten since the last publish.`;
+  if (shallow === 'true') return `This shallow clone may lack the history of ${live.base} since the last publish.`;
+  return `The history of ${live.base} since the last publish could not be followed.`;
+}
+
 /** The question as an error with exit code 5. why: what was wrong with an answer, if there was one. */
-function ask(live, { list, digest }, why = '') {
+function ask(live, { list, digest, hasTargetHistory }, why = '') {
   const rows = list.flatMap(({ id, main, live: here, fields }) => {
     if (!main) return [`  ${id}: gone on ${live.base} | live has it`];
     const values = fields.map((k) => {
@@ -172,12 +179,17 @@ function ask(live, { list, digest }, why = '') {
     });
     return values.length ? values : [`  ${id}: the same values, written differently`];
   });
-  const text = [
-    `${why}somebody changed ${live.base} since the last publish: ${list.map((x) => x.id).join(', ')}. Nothing was changed. publish never takes such changes in on its own, so look at each of them:`, ...rows,
-    `Then answer for all: publish --take main --digest ${digest} (the live plan gets what is on ${live.base}), or --take live --digest ${digest} (the live plan stays, and the next batch overwrites ${live.base}). Or node by node: --take main=<ID,...> --take live=<ID,...> --digest ${digest}`,
-  ].join('\n');
+  const ids = list.map(({ id }) => id);
+  const byItem = `--take main=<ID,...> --take live=<ID,...> --digest ${digest}`;
+  const introduction = hasTargetHistory
+    ? `somebody changed ${live.base} since the last publish: ${ids.join(', ')}. Nothing was changed. publish never takes such changes in on its own, so look at each of them:`
+    : `${missingHistoryMessage(live)} Nothing was changed. Review each listed item.`;
+  const instructions = hasTargetHistory
+    ? `Then answer for all: publish --take main --digest ${digest} (the live plan gets what is on ${live.base}), or --take live --digest ${digest} (the live plan stays, and the next batch overwrites ${live.base}). Or node by node: ${byItem}`
+    : `Choosing one side for every item can overwrite live edits or restore changes removed on ${live.base}. Answer item by item with publish ${byItem}`;
+  const text = [`${why}${introduction}`, ...rows, instructions].join('\n');
   const nodes = list.map(({ id, main, live: here, fields }) => ({ id, ...(main && here ? {} : { only: main ? 'main' : 'live' }), fields: fields.map((field) => ({ field, main: main?.[field] ?? null, live: here?.[field] ?? null })) }));
-  return { ...err(text), exit: CONFLICT_EXIT, data: { code: 'publish-conflict', ids: list.map((x) => x.id), digest, nodes } };
+  return { ...err(text), exit: CONFLICT_EXIT, data: { code: 'publish-conflict', ids, digest, nodes } };
 }
 
 /** Does the answer fit the question? Returns Map<file name, side>, or the question again. */
@@ -218,7 +230,7 @@ function prepare(ctx, answer, remote) {
   const contents = contentsOf(live, Object.values(sides).flatMap((side) => [...side.values()]));
   if (!contents.ok) return contents;
   const label = (name) => labelOf(name, ...['live', 'base', 'old'].map((s) => contents.value.get(sides[s].get(name))));
-  const question = questionOf(decide({ ...sides, way, pushed }).asked, sides, fieldReader(contents.value), label);
+  const question = { ...questionOf(decide({ ...sides, way, pushed }).asked, sides, fieldReader(contents.value), label), hasTargetHistory: way !== null };
   const take = fitAnswer(live, question, answer);
   if (!take.ok) return take;
   const { merged, takenIn } = decide({ ...sides, way, pushed, take: take.value });
