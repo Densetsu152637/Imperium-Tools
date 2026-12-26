@@ -13,10 +13,10 @@ from time import monotonic, sleep
 from typing import BinaryIO
 
 from .schedule import Sample
-from .storage import MAX_LINE, Header, LimitExceeded
+from .storage import DONE, MAX_LINE, Header, LimitExceeded
 
 _PROGRAM = Path(__file__).resolve().with_name("worker.py")
-_GRACE = 0.75
+_GRACE = 5.0
 _KILL_WAIT = 10.0  # A busy machine can need seconds to end a killed process.
 _CHUNK = 65536
 
@@ -70,6 +70,7 @@ class ProviderWorker:
         self.rows = deque()
         self.partial = bytearray()
         self.status = None
+        self.is_done = False
         self.process = None
         self.available = lambda: 0
         if "pdh" in header.periods:
@@ -108,6 +109,9 @@ class ProviderWorker:
                     raise LimitExceeded("provider staging limit")
                 record = json.loads(self.partial[:end])
                 del self.partial[:end + 1]
+                if record == DONE:
+                    self.is_done = True
+                    continue
                 if not isinstance(record, dict) or record.keys() != Sample.__annotations__.keys():
                     raise ValueError("unexpected provider row")
                 self.rows.append(Sample(**record))
@@ -134,7 +138,9 @@ class ProviderWorker:
     def close(self) -> None:
         """Signal cancellation, then terminate and reap just this worker on its deadline.
 
-        A worker that outlives the deadline is reported. It never costs the rows already received.
+        Once the worker has said that every row is sent, a slow exit does not make the recording
+        partial: a busy machine can need many seconds for it. A worker that outlives the deadline
+        is reported.
         """
         process = self.process
         if process is None:
@@ -145,7 +151,7 @@ class ProviderWorker:
             while process.poll() is None:
                 self._pump()
                 if monotonic() >= until:
-                    self.status = "timeout"
+                    self.status = None if self.is_done else "timeout"
                     return
                 sleep(0.01)
             self._pump()

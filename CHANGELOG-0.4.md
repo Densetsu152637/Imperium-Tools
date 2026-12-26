@@ -9,6 +9,7 @@ What is new for you:
 - **A plan can live directly in your main checkout,** and its changes wait there until you commit them. Other commits do not get in the way.
 - **A plan no longer offers work that cannot start yet,** if you say what each check needs first.
 - **Clearer answers:** the calculator shows the corrected command when it refuses one, and code search says when a file could not be read.
+- **New licence: AGPL + No AI.** Anyone who distributes a modified version, or runs one as a network service, must share its source. Versions up to 0.3.0 keep MIT + No AI.
 
 #### Coming from 0.3.0
 
@@ -24,6 +25,10 @@ What is new for you:
 - `plan`: edits of such a plan form a checked batch that the coordinator commits, apart from unrelated staged and unstaged work. The batch follows other commits and merges on `main`. If `main` and the batch disagree, `repair --as root --keep-current` adopts the current files, keeps the recovery copies and warns about newer versions on `main`. [Guide](docs/primary-roadmap-commits.md). ([#60](https://github.com/Densetsu152637/Imperium-Tools/pull/60))
 - `plan`: a check can declare the nodes or artifact versions it needs (`--requires`, after `migrate`). `check --strict` and `ready` then agree about missing inputs and cycles, gates included. `replace-check`, `gate set` and `group set` correct an unticked check, a gate title or a group goal, guarded by the old text and a revision. ([#50](https://github.com/Densetsu152637/Imperium-Tools/pull/50), [#46](https://github.com/Densetsu152637/Imperium-Tools/issues/46))
 - `publish-check`: `--base <branch>` checks the first push of a branch against a release or integration branch, so that inherited changes are not counted as yours. ([#55](https://github.com/Densetsu152637/Imperium-Tools/pull/55))
+
+#### Changed
+
+- The licence is now the [AGPL + No AI License](LICENSE): AGPL-3.0 only, with the No AI terms taking precedence. Copies already published keep the licence they were released under. ([#62](https://github.com/Densetsu152637/Imperium-Tools/pull/62))
 
 #### Fixed
 

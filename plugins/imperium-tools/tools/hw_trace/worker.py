@@ -14,7 +14,7 @@ if not __package__:
 
 from hw_trace.providers import Session, sample_source, windows_sources
 from hw_trace.schedule import Sample
-from hw_trace.storage import MAX_LINE
+from hw_trace.storage import DONE, MAX_LINE
 from hw_trace.windows import pinned_processes
 
 
@@ -34,14 +34,17 @@ def _run() -> None:
     stop = Event()
     send = Lock()
 
-    def emit(row: Sample) -> None:
-        data = (json.dumps(asdict(row), separators=(",", ":"), allow_nan=False) + "\n").encode()
+    def send_line(message: dict) -> None:
+        data = (json.dumps(message, separators=(",", ":"), allow_nan=False) + "\n").encode()
         if len(data) > MAX_LINE:
             raise ValueError("provider record exceeds capture budget")
         with send:
             if sys.stdout.buffer.write(data) != len(data):
                 raise OSError("short worker write")
             sys.stdout.buffer.flush()
+
+    def emit(row: Sample) -> None:
+        send_line(asdict(row))
 
     start = config["start"]
     session = Session(start, start + config["duration_ms"] / 1000, stop, emit)
@@ -54,6 +57,8 @@ def _run() -> None:
         futures = [pool.submit(sample_source, source, session) for source in sources]
         for future in futures:
             future.result()
+        # Releasing the drivers and ending the process can take long. The recording need not wait for it.
+        send_line(DONE)
 
 
 if __name__ == "__main__":

@@ -18,6 +18,9 @@ if mode == "2":  # Stalled read in the middle of a row.
 sys.stdin.buffer.read(1)
 if mode == "3":  # Stalled cleanup following the stop request.
     time.sleep(30)
+if mode == "6":  # Everything sent, but slow to release its resources and exit.
+    print(json.dumps({"done": True}), flush=True)
+    time.sleep(30)
 if mode == "5":  # Crash after a partial IPC message.
     sys.stdout.write('{"source":')
     sys.stdout.flush()

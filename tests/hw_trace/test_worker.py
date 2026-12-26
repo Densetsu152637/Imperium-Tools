@@ -29,7 +29,7 @@ _FIRST = Sample("host", 0, 0, 0, {"machine/ram": 1024}, {})
 
 
 def _ready(worker):
-    limit = monotonic() + 5
+    limit = monotonic() + 30
     while monotonic() < limit:
         if list(worker.drain()):
             return
@@ -65,7 +65,7 @@ class ShutdownTests(unittest.TestCase):
 
     def test_worker_owns_open_read_and_close_timeouts_and_drops_torn_ipc(self):
         for mode, expected in (("1", "timeout"), ("2", "timeout"), ("3", "timeout"),
-                               ("4", None), ("5", "worker-error")):
+                               ("4", None), ("5", "worker-error"), ("6", None)):
             with self.subTest(mode=mode), ExitStack() as resources:
                 worker = ProviderWorker(replace(_HEADER, targets={"8": mode}), resources, self.fail)
                 process = worker.process
@@ -73,7 +73,7 @@ class ShutdownTests(unittest.TestCase):
                 _ready(worker)
                 started = monotonic()
                 worker.close()
-                self.assertLess(monotonic() - started, 3)
+                self.assertLess(monotonic() - started, 15)  # Far less than the worker's own 30 seconds.
                 self.assertIsNotNone(process.poll())
                 self.assertTrue(process.stdout.closed and process.stdin.closed)
                 self.assertEqual(worker.status, expected)
@@ -120,7 +120,11 @@ class ShutdownTests(unittest.TestCase):
             yield _FIRST
             if cancel:
                 raise KeyboardInterrupt
-            clock.wait(1)  # Lets the worker's one complete row arrive.
+            worker = clock.wait.__self__
+            for _ in range(300):  # The worker's one complete row arrives before the recording ends.
+                clock.wait(.1)
+                if worker.rows:
+                    break
             yield replace(_FIRST, slot=10, elapsed=5)
 
         expected = KeyboardInterrupt if interrupt or cancel else IncompleteCapture
@@ -139,6 +143,8 @@ class ShutdownTests(unittest.TestCase):
         self.assertNotIn("PRIVATE_TOKEN", environment)
 
     def test_a_worker_that_needs_longer_than_a_second_to_end_is_still_reaped(self):
+        self.assertGreaterEqual(transport._KILL_WAIT, 10)
+        self.enterContext(patch.object(transport, "_KILL_WAIT", 60))  # A loaded test machine adds its own delay.
         with TemporaryDirectory() as directory:
             trace, messages, child, error = self._record(directory, delay=1.5)
         self.assertIsNotNone(child.poll())

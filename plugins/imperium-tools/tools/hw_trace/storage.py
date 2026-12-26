@@ -18,6 +18,8 @@ from .schedule import Sample
 SCHEMA = "imperium-hardware/1"
 MAX_BYTES = 64 * MIB
 MAX_LINE = 512 * 1024
+# The worker's last message to the recorder. It is not part of a recording.
+DONE = {"done": True}
 MAX_POINTS = 1_500_000
 MAX_SERIES = 1024
 _ERRORS = {
