@@ -3,9 +3,10 @@
 Only the operating system's lock stands between the request and the system, so what is refused
 here is refused by the lock. `--without NAME` (repeatable, first on the command line) leaves that
 step out: the step's function then does nothing and reports failure. `--processor NAME` says the
-machine is that processor.
+machine is that processor. `--hook` (given as `--hook on`) keeps the worker's audit hook.
 """
 
+import errno
 import os
 import socket
 import subprocess
@@ -112,12 +113,36 @@ def narrowed(action: str, request: dict) -> dict:
     return {"ok": True, "denied": done != 0 and ctypes.get_errno() == lockdown.EPERM}
 
 
+def network(use: str, port: int) -> dict:
+    """One use of the network, saying whether making the socket or using it was refused, and
+    with which error: the error tells the layers apart (`EPERM` a sandbox, `EMFILE` the
+    descriptor limit)."""
+    stage = "create"
+    kind = socket.SOCK_DGRAM if use == "udp_send" else socket.SOCK_STREAM
+    try:
+        with socket.socket(socket.AF_INET, kind) as made:
+            stage = "use"
+            made.settimeout(10)
+            # Addresses as bytes, as in `connect` below: no codec is imported.
+            if use == "connect":
+                made.connect((b"127.0.0.1", port))
+            elif use == "bind":
+                made.bind((b"127.0.0.1", 0))
+            elif use == "udp_send":
+                made.sendto(b"x", (b"127.0.0.1", port))
+    except OSError as exc:
+        return {"ok": True, "done": False, "stage": stage, "errno": errno.errorcode.get(exc.errno)}
+    return {"ok": True, "done": True}
+
+
 def probe(request: dict) -> dict:
     if "tool" in request:  # the front sent a calculation: answer like a worker would
         return {"ok": True, "text": "reached", "latex": "", "kind": "expression"}
     action = request.get("action")
     if action == "environment":
         return {"ok": True, "names": sorted(os.environ)}
+    if action == "network":
+        return network(request["use"], request.get("port", 0))
     if action == "rlimits":
         import resource
 
@@ -159,14 +184,18 @@ def no_hook(*args, **kwargs) -> None:
 
 def main() -> None:
     argv = sys.argv[1:]
-    while argv[:1] in (["--without"], ["--processor"]):
+    hooked = False
+    while argv[:1] in (["--without"], ["--processor"], ["--hook"]):
         option, value, argv = argv[0], argv[1], argv[2:]
-        if option == "--processor":
+        if option == "--hook":
+            hooked = True
+        elif option == "--processor":
             lockdown.machine = lambda name=value: name
         else:
             mac_watch = value == "parent_death" and sys.platform == "darwin"
             setattr(lockdown, "watch_parent" if mac_watch else STEPS[value], lambda *args: False)
-    worker.install_audit_hook = no_hook
+    if not hooked:
+        worker.install_audit_hook = no_hook
     worker.run(probe, argv)
 
 
