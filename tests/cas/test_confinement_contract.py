@@ -35,7 +35,7 @@ SUCCESS = (
     + PROTECTIONS
     + b',"results":['
     + SOLVED_RESULT
-    + b']}\n'
+    + b"]}\n"
 )
 MIXED = (
     b'{"schema":"cas-result/1","counts":{"total":2,"answered":1,"failed":1},'
@@ -44,7 +44,7 @@ MIXED = (
     + SOLVED_RESULT
     + b","
     + LIMITED_RESULT
-    + b']}\n'
+    + b"]}\n"
 )
 USAGE = (
     b"usage: python -m imperium_cas run [--json] [--latex] [--outer NAME] < request.json"
