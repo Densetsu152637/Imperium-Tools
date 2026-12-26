@@ -23,6 +23,7 @@
 //   complete <ID> --prs <ref,...> | --revert-cleared <ref or sha> --note <why>   confirm the node's pull requests
 //   accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes|no [--reason <why>]   judge the merged work
 //   live init --plan <dir> --name <n> --dir <new folder> --base <branch> | live list    one live copy for everybody: @<n>
+//   live register-primary --plan <primary plan folder> --name <existing name> --as root
 //   publish [--no-push] [--allow-public] [--take main|live[=<ID,...>] --digest <digest>] | publish --discard <ID> --note <why>
 //   live adopt --from <folder> --dry-run                  what another copy of the plan holds that the live one does not
 //   claim take <ID> [--worktree <folder> --branch b --holder who] | claim takeover <ID> --note <why> | claim list [--all]
@@ -57,7 +58,8 @@ import { readHistory } from './plan/history.mjs';
 import { describeRef, externalCommand, externalFindings, externalRefs, resolveExternal, scheduleWithLinks } from './plan/external.mjs';
 import { parseStagedPlan } from './plan/importmd.mjs';
 import { isMain } from './plan/is-main.mjs';
-import { initLive, isInLive, readRegistry } from './plan/live.mjs';
+import { initLive, isInLive, readRegistry, registerPrimary, revalidatePlace } from './plan/live.mjs';
+import { isPrimary } from './plan/live-primary.mjs';
 import { addNode, editDeps, editGate, logRevision, mergeNodes, moveToIssue, setFields, splitNode } from './plan/ops.mjs';
 import { renderPlan } from './plan/render.mjs';
 import { publishCommand } from './plan/publish.mjs';
@@ -292,7 +294,8 @@ const COMMANDS = {
   sync: syncCommand,
   update: updateCommand,
   claim: claimCommand,
-  live(ctx, [, action], f) {
+  live(ctx, pos, f) {
+    const [, action] = pos;
     if (action === 'list') {
       const plans = readRegistry(ctx.env);
       if (!plans.ok) return plans;
@@ -300,7 +303,14 @@ const COMMANDS = {
       return ok({ text: rows.length ? pad(rows.map(Object.values)) : 'no live plans', data: rows });
     }
     if (action === 'adopt') return adoptCommand(ctx, f);
-    if (action !== 'init') return usageErr('usage: live init --plan <dir> --name <name> --dir <new folder> --base <branch> | live list | live adopt --from <folder> --dry-run');
+    if (action === 'register-primary') {
+      if (f.name?.length !== 1 || pos.length !== 2 || Object.keys(f).some((flag) => !['as', 'name', 'plan', 'json'].includes(flag))) {
+        return usageErr('usage: live register-primary --plan <primary plan folder> --name <existing name>');
+      }
+      const registered = registerPrimary(ctx, one(f, 'name'));
+      return registered.ok ? ok({ text: `the live plan @${registered.value.name} is registered in the primary checkout at ${registered.value.plan}`, data: registered.value }) : registered;
+    }
+    if (action !== 'init') return usageErr('usage: live init --plan <dir> --name <name> --dir <new folder> --base <branch> | live list | live adopt --from <folder> --dry-run | live register-primary --plan <primary plan folder> --name <existing name>');
     const made = initLive(ctx, ctx.dir, { name: one(f, 'name'), dir: one(f, 'dir'), base: one(f, 'base') });
     if (!made.ok) return made;
     return ok({ text: `the live plan is @${made.value.name}, in ${made.value.plan}, from ${made.value.base} at ${made.value.commit.slice(0, 12)}. Never commit, check out or reset in that folder`, data: made.value, notes: ['Git now has the setting extensions.worktreeConfig in this repository, because the live copy holds only a part of the files; the README says how to undo it'] });
@@ -314,7 +324,7 @@ const COMMANDS = {
     const { lines, unreadable } = read.value;
     const text = lines.map((l) => `${l.at}  ${l.actor}  ${l.command}  ${l.nodes.map((n) => `${n.id}: ${n.fields.join(', ')}`).join('; ')}${l.plan ? `  plan: ${l.plan.join(', ')}` : ''}`);
     const open = unpublished(ctx);
-    return ok({ text: text.join('\n') || 'no edits yet', data: lines, notes: [...(unreadable ? [`${unreadable} line(s) of the history cannot be read`] : []), ...(open.ok ? [`${open.value} plan file(s) are not in a published batch yet`] : [])] });
+    return ok({ text: text.join('\n') || 'no edits yet', data: lines, notes: [...(unreadable ? [`${unreadable} line(s) of the history cannot be read`] : []), ...(open.ok ? [`${open.value} plan file(s) are ${ctx.live.mode === 'primary' ? 'different from the primary checkout’s HEAD' : 'not in a published batch yet'}`] : [])] });
   },
   complete: completeCommand,
   accept: acceptCommand,
@@ -406,7 +416,7 @@ const COMMANDS = {
   repair: repairCommand,
   render: (ctx, _pos, f) => readingLocked(ctx, ({ plan, nodes }) => {
     if (ctx.live && !f.out) return usageErr('render needs --out <folder> here, because the live plan holds only the plan itself');
-    const out = path.resolve(one(f, 'out') ?? path.join(ctx.dir, 'render'));
+    const out = path.resolve(ctx.cwd, one(f, 'out') ?? path.join(ctx.dir, 'render'));
     const outside = resolveExternal(ctx, plan, nodes.values());
     const files = renderPlan(plan, [...nodes.values()], [...outside.info.values()]);
     const saved = commitChanges(Object.entries(files).map(([name, content]) => ({ file: path.join(out, name), content })), ctx.io);
@@ -414,7 +424,7 @@ const COMMANDS = {
   }),
   view(ctx, _pos, f) {
     if (!one(f, 'out')) return usageErr('view needs --out <file.html>');
-    const target = checkTarget(path.resolve(one(f, 'out')), { force: f.force === true });
+    const target = checkTarget(path.resolve(ctx.cwd, one(f, 'out')), { force: f.force === true });
     if (!target.ok) return target;
     return readingLocked(ctx, (state) => {
       const outside = resolveExternal(ctx, state.plan, state.nodes.values());
@@ -533,8 +543,15 @@ export function run(argv, opts = {}) {
   };
   if (place.live) ctx.onSaved = (change) => recordEdit(ctx, right.name, change);
   if (place.noWrites) repairs.push(place.noWrites.error);
-  const written = ['render', 'view'].includes(cmd) && one(flags, 'out');
-  if (written && !role.value.isRoot && isInLive(env, path.resolve(cwd, written))) return notAllowed('the live plan folder holds only the plan; name another place with --out');
+  if (place.noWrites || isPrimary(place.copyOf)) ctx.keepTransaction = true;
+  if (!place.noWrites && (place.live || (place.copyOf && !isPrimary(place.copyOf)))) {
+    ctx.revalidatePlace = () => revalidatePlace(env, place);
+  }
+  const defaultRender = cmd === 'render' && !place.live ? path.join(place.dir, 'render') : undefined;
+  const written = ['render', 'view'].includes(cmd) && (one(flags, 'out') ?? defaultRender);
+  if (written && isInLive(env, path.resolve(cwd, written), { primaryOnly: role.value.isRoot })) {
+    return notAllowed('the live plan folder holds only the plan; name another place with --out');
+  }
   if (place.copyOf) repairs.push(`this is a branch's own copy; the live plan is @${place.copyOf.name} at ${place.copyOf.plan}`);
   if (['add', 'set', 'replace-check', 'show', 'move-to-issue', 'split', 'dep', 'complete', 'accept'].includes(cmd) && !pos[1]) return usageErr(`${cmd} needs a node ID`);
   const numbered = Object.keys(flags).find((name) => Object.hasOwn(VALUE_FLAGS, name) && VALUE_FLAGS[name] !== 'plain');

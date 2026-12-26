@@ -14,7 +14,7 @@ export const TABLE = Object.freeze({
   'gate add': 'root', 'gate open': 'root', 'gate close': 'root', 'gate set': 'root', 'group set': 'root', 'artifact register': 'root', 'artifact retire': 'root', 'repo alias': 'root', 'repo rm': 'root', 'external add': 'root', 'external remove': 'root',
   'sync --apply': 'root', 'sync --accept-history': 'root', 'repair --keep-current': 'root',
   'claim take': 'root', 'claim takeover': 'root', 'claim drop': 'root', 'claim reconcile': 'root', 'claim reset': 'root', 'live init': 'root',
-  'live adopt': 'root', publish: 'root', 'history --verify': 'root',
+  'live adopt': 'root', 'live register-primary': 'root', publish: 'root', 'history --verify': 'root',
 });
 /** Commands with a second word, and flags that select a different right. */
 const WITH_ACTION = ['gate', 'group', 'artifact', 'repo', 'external', 'claim', 'live'];

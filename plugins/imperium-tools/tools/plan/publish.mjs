@@ -5,10 +5,12 @@
 // is held without a gap from the comparison until HEAD has moved, and never while the network is used. If anything stops the
 // run, the live plan stays usable and the next run goes on from there.
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
-import { git, gitWith } from './git.mjs';
+import { git, gitWith, repositoryAround } from './git.mjs';
 import { runGh } from './github.mjs';
 import { appendHistory, readHistory } from './history.mjs';
+import { isPrimary } from './live-primary.mjs';
 import { changedFields, decide, differing } from './merge3.mjs';
 import { resolveOrigin } from './origin.mjs';
 import { batchesOf, broughtBy, commitFiles, contentsOf, dropDamagedBatches, fieldReader, filesAt, filesOnDisk, homeOf, isAncestor, judgeFiles, labelOf, ownCommits, refsNow, settledOf, strangersIn, wayOf } from './plan-git.mjs';
@@ -33,6 +35,24 @@ export const holdPublishLock = (ctx, fn) => holdLock(path.join(stateDir(ctx.env)
 });
 
 const branchOf = (live) => `plan/${live.name}-batch`;
+
+function hasDirectHead(worktree) {
+  const at = repositoryAround(worktree);
+  if (!at) return false;
+  const head = path.join(at.gitDir, 'HEAD');
+  // A regular file with an object ID is a detached HEAD. Git handles other storage and legacy symlink symrefs.
+  const direct = attempt(() => fs.lstatSync(head).isFile() && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(fs.readFileSync(head, 'utf8').trim()));
+  if (direct.ok && direct.value) return true;
+  const symbolic = git(worktree, 'symbolic-ref', '--quiet', 'HEAD');
+  return !symbolic.ok && symbolic.status === 1;
+}
+
+function requireDetached(live, { pushed = false } = {}) {
+  if (isPrimary(live)) return { ...err('publish is unavailable for a live plan in the primary checkout'), data: { code: 'publish-primary' } };
+  if (hasDirectHead(live.worktree)) return ok(null);
+  const outcome = pushed ? 'The batch is on the remote. The pull request was left as it was' : 'Nothing was published';
+  return { ...err(`publish needs a detached HEAD in the registered live worktree. ${outcome}`), data: { code: 'publish-attached' } };
+}
 
 /** May the plan go into this repository? Only a private one is fine without being asked for; an internal one is not. */
 function checkVisibility({ gh, repo, branch }, live, f) {
@@ -78,6 +98,8 @@ function pushBatch(ctx, f, remote, commit) {
   if (JSON.stringify(again.value) !== JSON.stringify(remote.where)) return err('origin leads to another address than a moment ago');
   const allowed = checkVisibility(remote, ctx.live, f);
   if (!allowed.ok) return allowed;
+  const detached = requireDetached(ctx.live);
+  if (!detached.ok) return detached;
   return gitWith(ctx.live.worktree, { timeout: NETWORK_MS }, 'push', '--porcelain', '--no-follow-tags', '--no-recurse-submodules', remote.where.push, `${commit}:refs/heads/${remote.branch}`);
 }
 
@@ -209,6 +231,8 @@ function prepare(ctx, answer, remote) {
   const { live } = ctx;
   const step = ctx.onStep ?? (() => {});
   step('plan locked');
+  const detached = requireDetached(live);
+  if (!detached.ok) return detached;
   sweepTemps(ctx.dir);
   const head = git(live.worktree, 'rev-parse', '--verify', 'HEAD^{commit}');
   const refs = head.ok ? refsNow(live) : head;
@@ -239,6 +263,8 @@ function prepare(ctx, answer, remote) {
   if (!judged.ok) return judged;
   if (judged.value.wrong) return { ...err(`the live plan together with ${live.base} does not pass check, so nothing was changed: ${judged.value.wrong}`), data: { code: 'merged-invalid' } };
   step('checked');
+  const beforeCommit = requireDetached(live);
+  if (!beforeCommit.ok) return beforeCommit;
 
   const summary = summarize(sides.base, merged, contents.value);
   const tipFiles = remote?.tip && remote.open ? filesAt(live, remote.tip).value : null;
@@ -263,6 +289,8 @@ function prepare(ctx, answer, remote) {
     }
   }
   step('committed');
+  const beforeWrite = requireDetached(live);
+  if (!beforeWrite.ok) return beforeWrite;
 
   const changes = takenIn.map((name) => ({ file: path.join(ctx.dir, name), content: merged.has(name) ? contents.value.get(merged.get(name)) : null }));
   // policy.json goes alone: the repair of an interrupted change knows only plan.json and the nodes.
@@ -289,6 +317,8 @@ function prepare(ctx, answer, remote) {
     ...(end && !others.some((b) => b.sha === end) ? [`create ${settledOf(live)}${n} ${end}`] : []),
     ...(isNew ? [`create ${batchesOf(live)}${n + 1} ${commit}`] : []), 'prepare', 'commit', '',
   ];
+  const beforeRef = requireDetached(live);
+  if (!beforeRef.ok) return beforeRef;
   const moved = gitWith(live.worktree, { input: moves.join('\n') }, 'update-ref', '--stdin');
   if (!moved.ok) return moved;
   step('moved');
@@ -312,10 +342,25 @@ function followBase(ctx, from, to) {
   const [a, b] = [filesAt(live, from, true), filesAt(live, to, true)];
   const plain = a.ok && b.ok ? differing(a.value, b.value).filter((n) => !/^(plan|policy)\.json$|^nodes\//.test(n)) : [];
   const untouched = plain.filter((n) => !a.value.has(n) || git(top, 'hash-object', '--', `${inside}/${n}`).value === a.value.get(n));
+  if (!requireDetached(live).ok) {
+    ctx.onRepair('HEAD is attached or unreadable; skipped resetting the index and following the target branch');
+    return;
+  }
   const reset = git(top, 'reset', '--quiet');
   const present = untouched.filter((n) => b.value.has(n));
   const out = present.length ? git(top, 'checkout', '--quiet', 'HEAD', '--', ...present.map((n) => `:(top,literal)${inside}/${n}`)) : ok('');
   if (!reset.ok || !out.ok) ctx.onRepair('git status in the live folder may show more than it should until the next publish');
+}
+
+function withDetachedPlanLock(ctx, fn) {
+  return withLock(ctx.dir, fn, {
+    ...ctx,
+    revalidatePlace() {
+      const current = ctx.revalidatePlace?.();
+      if (current && !current.ok) return current;
+      return requireDetached(ctx.live);
+    },
+  });
 }
 
 function runPublish(ctx, f) {
@@ -325,11 +370,15 @@ function runPublish(ctx, f) {
   return holdPublishLock(ctx, () => {
     const step = ctx.onStep ?? (() => {});
     step('publish locked');
+    const current = ctx.revalidatePlace?.();
+    if (current && !current.ok) return current;
+    const detached = requireDetached(ctx.live);
+    if (!detached.ok) return detached;
     if (dropDamagedBatches(ctx.live)) ctx.onRepair('the record of a batch was damaged and is gone now, so publish may ask about changes that were our own');
     const remote = f['no-push'] ? ok(null) : lookAtRemote(ctx, f);
     if (!remote.ok) return remote;
     step('fetched');
-    const done = withLock(ctx.dir, () => prepare(ctx, answer.value, remote.value), ctx);
+    const done = withDetachedPlanLock(ctx, () => prepare(ctx, answer.value, remote.value));
     if (!done.ok) return done;
     const { commit, target, summary, takenIn, strangers } = done.value;
     step('plan released');
@@ -343,13 +392,20 @@ function runPublish(ctx, f) {
 
     const { gh, repo, branch, tip } = remote.value;
     const later = 'The live plan is unharmed and the commit is kept; run publish again';
+    const beforePush = requireDetached(ctx.live);
+    if (!beforePush.ok) return { ...beforePush, data: { ...data, ...beforePush.data } };
     if (tip !== commit) {
       const pushed = pushBatch(ctx, f, remote.value, commit);
-      if (!pushed.ok) return { ...err(`the batch could not be pushed to ${branch}: ${pushed.error}. ${later}`), data: { ...data, code: 'push-failed' } };
+      if (!pushed.ok) {
+        if (pushed.data?.code === 'publish-attached') return { ...pushed, data: { ...data, ...pushed.data } };
+        return { ...err(`the batch could not be pushed to ${branch}: ${pushed.error}. ${later}`), data: { ...data, code: 'push-failed' } };
+      }
     }
     data.pushed = true;
     step('pushed');
     const open = openPull(gh, repo, branch);
+    const beforePull = requireDetached(ctx.live, { pushed: data.pushed });
+    if (!beforePull.ok) return { ...beforePull, data: { ...data, ...beforePull.data } };
     const { title, body } = pullText(summary);
     const text = !open.ok ? open : open.value
       ? gh('pr', 'edit', String(open.value.number), '--repo', repo, '--title', title, '--body', body)
@@ -365,7 +421,9 @@ function runPublish(ctx, f) {
 function discard(ctx, f) {
   const [id, note] = [last(f, 'discard').trim(), last(f, 'note')?.trim()];
   if (!note) return usageErr('publish --discard <ID> needs --note <why>');
-  return holdPublishLock(ctx, () => withLock(ctx.dir, () => {
+  return holdPublishLock(ctx, () => withDetachedPlanLock(ctx, () => {
+    const detached = requireDetached(ctx.live);
+    if (!detached.ok) return detached;
     sweepTemps(ctx.dir);
     const [old, now] = [filesAt(ctx.live, 'HEAD'), filesOnDisk(ctx.live)];
     const failed = [old, now].find((r) => !r.ok);
@@ -390,11 +448,13 @@ function discard(ctx, f) {
     const added = appendHistory(ctx.dir, line);
     if (!added.ok) ctx.onRepair(`the history could not be written: ${added.error}`);
     return ok({ text: `${id} is as on ${ctx.live.base} again; the next publish shows it`, data: { id, changed: true } });
-  }, ctx));
+  }));
 }
 
 export function publishCommand(ctx, pos, f) {
   if (!ctx.live) return err('only a live plan is published; give --plan @<name>');
+  const detached = requireDetached(ctx.live);
+  if (!detached.ok) return detached;
   if (pos.length > 1) return usageErr('publish takes no arguments; it always publishes the whole live plan');
   if (f.discard) return f.discard.length > 1 || f.take || f.digest || f['no-push'] ? usageErr('--discard takes one node and stands alone') : discard(ctx, f);
   return runPublish(ctx, f);
