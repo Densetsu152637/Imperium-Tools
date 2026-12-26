@@ -183,7 +183,7 @@ def _clocks(calls: _Calls, count: int) -> dict[str, float]:
         return {}
     if {core.index for core in cores} != set(range(count)):
         return {}
-    return {f"core.{core.index}/clock": core.current for core in cores if core.current}
+    return {f"core.{core.index}/reported_clock": core.current for core in cores if core.current}
 
 
 class WindowsReader:
