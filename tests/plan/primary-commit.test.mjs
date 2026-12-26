@@ -6,6 +6,9 @@ import { test } from 'node:test';
 import { git } from './live-helpers.mjs';
 import { makeTmp, rmTmp } from './helpers.mjs';
 import { plantAt } from './shared-helpers.mjs';
+import { HISTORY_FILE, readHistory } from '../../plugins/imperium-tools/tools/plan/history.mjs';
+import { recordEdit } from '../../plugins/imperium-tools/tools/plan/place.mjs';
+import { repairPrimary } from '../../plugins/imperium-tools/tools/plan/primary-repair.mjs';
 import { editing, editNodeLocked } from '../../plugins/imperium-tools/tools/plan/snapshot.mjs';
 import { withLock } from '../../plugins/imperium-tools/tools/plan/store.mjs';
 import { ok } from '../../plugins/imperium-tools/tools/plan/result.mjs';
@@ -30,20 +33,24 @@ function seed(t) {
   const write = (file, content) => fs.writeFileSync(path.join(top, file), content);
   write('staged.txt', 'initial\n');
   write('unstaged.txt', 'initial\n');
-  write('.gitignore', '.plan-history/\n.plan.lock\n');
-  git(top, 'add', '--', roadmap, 'staged.txt', 'unstaged.txt', '.gitignore');
+  write('.git/info/exclude', HISTORY_FILE + '\n.plan.lock\n');
+  git(top, 'add', '--', roadmap, 'staged.txt', 'unstaged.txt');
   git(top, 'commit', '-qm', 'initial');
   const parent = git(top, 'rev-parse', 'HEAD');
   write('staged.txt', 'staged\n');
   git(top, 'add', '--', 'staged.txt');
   write('staged.txt', 'further unstaged content\n');
   write('unstaged.txt', 'unstaged\n');
-  const ctx = { dir: plan, live: { mode: 'primary', base: 'main', branch: 'refs/heads/main', worktree: top, plan } };
+  const ctx = {
+    dir: plan, now: new Date('2026-12-26T10:00:00Z'), who: { actor: 'root', host: 'test', session: 'one' },
+    live: { mode: 'primary', base: 'main', branch: 'refs/heads/main', worktree: top, plan },
+  };
   const marker = path.join(top, '.git', 'imperium-plan-primary-commit.json');
+  const transaction = path.join(plan, '.plan.txn.json');
   const head = () => git(top, 'rev-parse', 'HEAD');
   const read = (file) => fs.readFileSync(path.join(top, file), 'utf8');
   const hook = (name, body) => fs.writeFileSync(path.join(top, '.git', 'hooks', name), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
-  return { top, plan, ctx, marker, parent, head, read, hook, write };
+  return { top, plan, ctx, marker, transaction, parent, head, read, hook, write };
 }
 
 function unrelated(w) {
@@ -53,91 +60,74 @@ function unrelated(w) {
   assert.equal(w.read('unstaged.txt'), 'unstaged\n');
 }
 
-test('one primary commit contains only the authorized changes and preserves history and unrelated work', (t) => {
+function batch(w) {
+  const checked = repairPrimary(w.ctx, false);
+  assert.ok(checked.ok, checked.error);
+  assert.equal(checked.value.data.verdict, 'batch');
+  return checked.value.data;
+}
+
+test('primary saves checkpoint exact add, update and delete paths and advance the actual ignored history', (t) => {
   const w = seed(t);
-  const history = path.join(roadmap, '.plan-history');
-  fs.mkdirSync(path.join(w.top, history));
-  const ignored = path.join(history, 'history.jsonl');
-  w.write(ignored, 'local history\n');
-  const result = editing(w.ctx, (state) => {
+  const ctx = { ...w.ctx, onSaved: (change) => recordEdit(w.ctx, 'set', change) };
+  const result = editing(ctx, (state) => {
     state.nodes.set('C', { ...state.nodes.get('A'), id: 'C', title: 'New node' });
     state.nodes.delete('B');
     return changeTitle('A', 'Edited')(state);
   });
-  assert.equal(result.ok, true, result.error);
-  assert.equal(git(w.top, 'rev-parse', 'HEAD^'), w.parent);
-  assert.deepEqual(git(w.top, 'diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', 'HEAD').split(/\r?\n/), [
-    'M\t' + nodePath('A'), 'D\t' + nodePath('B'), 'A\t' + nodePath('C'),
-  ]);
-  assert.equal(JSON.parse(git(w.top, 'show', 'HEAD:' + nodePath('A'))).title, 'Edited');
-  assert.equal(w.read(ignored), 'local history\n');
-  assert.equal(fs.existsSync(w.marker), false);
+  assert.ok(result.ok, result.error);
+  assert.equal(w.head(), w.parent);
+  const verified = batch(w);
+  assert.equal(verified.parent, w.parent);
+  assert.deepEqual(verified.files.map((f) => f.name), ['a', 'b', 'c'].map(nodePath));
+  assert.equal(verified.files[1].after, null);
+  assert.equal(verified.files[2].before, null);
+  const history = readHistory(w.plan).value.lines;
+  assert.equal(history[0].command, 'set');
+  assert.ok(history[0].nodes.some(({ id }) => id === 'A'));
+  assert.equal(git(w.top, 'check-ignore', '--', roadmap + '/' + HISTORY_FILE), roadmap + '/' + HISTORY_FILE);
+  assert.equal(fs.existsSync(w.transaction), false);
   unrelated(w);
 });
 
-test('a claim-mode edit uses the same commit path, and replaying the same payload makes no new commit', (t) => {
+test('claim-mode edits share the uncommitted batch and replay leaves it unchanged', (t) => {
   const w = seed(t);
-  const action = () => withLock(w.plan, () => editNodeLocked(w.ctx, 'A', changeTitle('A', 'Claim update'), 'claim'), w.ctx);
-  const first = action();
+  const edit = (id) => withLock(w.plan, () => editNodeLocked(w.ctx, id, changeTitle(id, id + ' update'), 'claim'), w.ctx);
+  for (const id of ['A', 'B']) assert.ok(edit(id).ok);
+  const before = fs.readFileSync(w.marker, 'utf8');
+  assert.ok(edit('B').ok);
+  assert.equal(fs.readFileSync(w.marker, 'utf8'), before);
+  assert.deepEqual(batch(w).files.map(({ name }) => name), ['A', 'B'].map(nodePath));
+  assert.equal(w.head(), w.parent);
+  unrelated(w);
+});
+
+test('manual local commit of the exact batch permits a new batch without a stale hold', (t) => {
+  const w = seed(t);
+  const first = editing(w.ctx, changeTitle('A', 'Batch one'));
   assert.ok(first.ok, first.error);
-  const saved = w.head();
-  assert.notEqual(saved, w.parent);
-  const second = action();
-  assert.ok(second.ok, second.error);
-  assert.equal(w.head(), saved);
-  assert.equal(fs.existsSync(w.marker), false);
+  git(w.top, 'commit', '-qm', 'coordinator commit', '--only', '--', nodePath('A'));
+  const tip = w.head();
+  assert.notEqual(tip, w.parent);
+  const next = editing(w.ctx, changeTitle('B', 'Batch two'));
+  assert.ok(next.ok, next.error);
+  assert.equal(batch(w).parent, tip);
+  assert.deepEqual(batch(w).files.map(({ name }) => name), [nodePath('B')]);
+  assert.equal(w.head(), tip);
   unrelated(w);
 });
 
-test('refuse preexisting staged and unstaged graph changes before applying a payload', (t) => {
+test('primary graph writes do not invoke commit hooks or move refs', (t) => {
   const w = seed(t);
-  const changed = w.read(nodePath('B')).replace('"title": "B"', '"title": "Manual change"');
-  w.write(nodePath('B'), changed);
-  const unsaved = editing(w.ctx, changeTitle('A', 'Must refuse'));
-  assert.match(unsaved.error, /edits outside this command/);
-  git(w.top, 'add', '--', nodePath('B'));
-  const staged = editing(w.ctx, changeTitle('A', 'Must refuse'));
-  assert.match(staged.error, /staged changes/);
+  w.hook('pre-commit', 'exit 1');
+  const result = editing(w.ctx, changeTitle('A', 'Pending coordinator'));
+  assert.ok(result.ok, result.error);
   assert.equal(w.head(), w.parent);
-  assert.equal(JSON.parse(w.read(nodePath('A'))).title, 'A');
-  assert.equal(w.read(nodePath('B')), changed);
-  assert.equal(fs.existsSync(w.marker), false);
-});
-
-test('refuse a pending Git operation', (t) => {
-  const w = seed(t);
-  w.write('.git/MERGE_HEAD', w.parent + '\n');
-  const result = editing(w.ctx, changeTitle('A', 'Must refuse'));
-  assert.match(result.error, /pending \(MERGE_HEAD\)/);
-  assert.equal(w.head(), w.parent);
-  assert.equal(JSON.parse(w.read(nodePath('A'))).title, 'A');
+  assert.deepEqual(batch(w).files.map(({ name }) => name), [nodePath('A')]);
   unrelated(w);
 });
 
-test('a rejecting Git hook restores only the attempted payload and allows the same edit to retry', (t) => {
-  const w = seed(t);
-  const before = w.read(nodePath('A'));
-  const edit = (state) => {
-    state.nodes.set('C', { ...state.nodes.get('A'), id: 'C', title: 'Retry' });
-    return changeTitle('A', 'Retry')(state);
-  };
-  w.hook('pre-commit', 'echo deliberate-hook-refusal >&2\nexit 1');
-  const refused = editing(w.ctx, edit);
-  assert.match(refused.error, /deliberate-hook-refusal/);
-  assert.equal(w.head(), w.parent);
-  assert.equal(w.read(nodePath('A')), before);
-  assert.equal(fs.existsSync(path.join(w.top, nodePath('C'))), false);
-  assert.equal(fs.existsSync(w.marker), false);
-  unrelated(w);
-  fs.unlinkSync(path.join(w.top, '.git', 'hooks', 'pre-commit'));
-  const retry = editing(w.ctx, edit);
-  assert.ok(retry.ok, retry.error);
-  assert.equal(git(w.top, 'rev-parse', 'HEAD^'), w.parent);
-  assert.equal(JSON.parse(w.read(nodePath('C'))).title, 'Retry');
-  unrelated(w);
-});
-
-test('a ref moved after acquiring the graph lock is refused before writing the graph', (t) => {
+test('a moved main or a pending Git operation refuses an edit before changing graph files', (t) => {
   const w = seed(t);
   const tree = git(w.top, 'rev-parse', 'HEAD^{tree}');
   const moved = git(w.top, 'commit-tree', tree, '-p', w.parent, '-m', 'concurrent move');
@@ -147,27 +137,65 @@ test('a ref moved after acquiring the graph lock is refused before writing the g
   });
   assert.match(result.error, /local main moved/);
   assert.equal(w.head(), moved);
+  w.write('.git/MERGE_HEAD', moved + '\n');
+  assert.match(editing(w.ctx, changeTitle('A', 'Must refuse')).error, /pending \(MERGE_HEAD\)/);
   assert.equal(JSON.parse(w.read(nodePath('A'))).title, 'A');
-  assert.equal(fs.existsSync(w.marker), false);
+  assert.equal(fs.existsSync(w.transaction), false);
   unrelated(w);
 });
 
-test('a ref moved by a hook stops the writer and leaves explicit pending evidence', (t) => {
+test('an intervening edit of a source is preserved and the primary transaction remains inspectable', (t) => {
   const w = seed(t);
-  const tree = git(w.top, 'rev-parse', 'HEAD^{tree}');
-  const moved = git(w.top, 'commit-tree', tree, '-p', w.parent, '-m', 'concurrent move');
-  w.hook('pre-commit', 'git update-ref refs/heads/main ' + moved + ' ' + w.parent);
-  const result = editing(w.ctx, changeTitle('A', 'Indeterminate'));
-  assert.equal(result.data?.code, 'primary-commit-pending');
-  assert.equal(w.head(), moved);
-  assert.ok(fs.existsSync(w.marker));
-  const retry = editing(w.ctx, changeTitle('B', 'Must refuse'));
-  assert.equal(retry.data?.code, 'primary-commit-pending');
-  assert.equal(JSON.parse(w.read(nodePath('B'))).title, 'B');
+  const intervening = w.read(nodePath('A')).replace('"title": "A"', '"title": "Intervening"');
+  const opts = { ...w.ctx, io: { onStep: (step) => { if (step === 'before-primary-file') w.write(nodePath('A'), intervening); } } };
+  const result = editing(opts, changeTitle('A', 'Must refuse'));
+  assert.match(result.error, /source changed/);
+  assert.equal(w.read(nodePath('A')), intervening);
+  assert.equal(fs.existsSync(w.transaction), true);
+  assert.equal(repairPrimary(w.ctx, false).value.data.files[0].state, 'other');
+  assert.equal(w.head(), w.parent);
   unrelated(w);
 });
 
-test('a detached live edit keeps its existing non-committing behavior', (t) => {
+test('a real staged addition is preserved when a simultaneous new path collides', (t) => {
+  const w = seed(t);
+  const opts = { ...w.ctx, io: { onStep: (step) => {
+    if (step !== 'transaction') return;
+    w.write(nodePath('C'), 'intervening staged contents\n');
+    git(w.top, 'add', '--', nodePath('C'));
+  } } };
+  const result = editing(opts, (state) => {
+    state.nodes.set('C', { ...state.nodes.get('A'), id: 'C' });
+    return ok({ text: '' });
+  });
+  assert.equal(result.ok, false);
+  assert.equal(git(w.top, 'show', ':' + nodePath('C')), 'intervening staged contents');
+  assert.equal(w.read(nodePath('C')), 'intervening staged contents\n');
+  assert.equal(w.head(), w.parent);
+  assert.equal(fs.existsSync(w.transaction), true);
+});
+
+test('an interruption immediately after journal installation can be inspected and acknowledged', (t) => {
+  const w = seed(t);
+  const opts = { ...w.ctx, io: { onStep: (step) => { if (step === 'transaction') throw new Error('interrupted'); } } };
+  const failed = editing(opts, changeTitle('A', 'Must refuse'));
+  assert.match(failed.error, /interrupted/);
+  assert.equal(fs.existsSync(w.transaction), true);
+  assert.match(editing(w.ctx, changeTitle('B', 'Blocked')).error, /pending/);
+  const inspected = repairPrimary(w.ctx, false);
+  assert.equal(inspected.value?.data.verdict, 'interrupted');
+  assert.equal(inspected.value?.data.files[0].state, 'before');
+  const repaired = repairPrimary(w.ctx, true, 'Verified the original graph');
+  assert.ok(repaired.ok, repaired.error);
+  assert.equal(fs.existsSync(w.transaction), false);
+  assert.equal(JSON.parse(w.read(nodePath('A'))).title, 'A');
+  assert.ok(editing(w.ctx, changeTitle('B', 'After repair')).ok);
+  assert.deepEqual(batch(w).files.map(({ name }) => name), [nodePath('B')]);
+  assert.equal(w.head(), w.parent);
+  unrelated(w);
+});
+
+test('a detached live edit keeps its existing behavior', (t) => {
   const w = seed(t);
   git(w.top, 'switch', '--detach');
   const detached = { ...w.ctx, live: { ...w.ctx.live, mode: 'detached' } };
@@ -197,13 +225,13 @@ function startWriter(ctx, id) {
   });
 }
 
-test('simultaneous primary writers serialize through the Git commit and each gets its own parent', async (t) => {
+test('simultaneous primary writers serialize into one checkpoint without moving main', async (t) => {
   const w = seed(t);
   const results = await Promise.allSettled(['A', 'B'].map((id) => startWriter(w.ctx, id)));
   assert.deepEqual(results.map((result) => result.status === 'fulfilled' ? 'ok' : result.reason.message), ['ok', 'ok']);
-  assert.equal(git(w.top, 'rev-parse', 'HEAD~2'), w.parent);
-  assert.equal(JSON.parse(git(w.top, 'show', 'HEAD:' + nodePath('A'))).title, 'A updated');
-  assert.equal(JSON.parse(git(w.top, 'show', 'HEAD:' + nodePath('B'))).title, 'B updated');
-  assert.equal(fs.existsSync(w.marker), false);
+  assert.equal(w.head(), w.parent);
+  assert.deepEqual(batch(w).files.map(({ name }) => name), ['A', 'B'].map(nodePath));
+  assert.equal(JSON.parse(w.read(nodePath('A'))).title, 'A updated');
+  assert.equal(JSON.parse(w.read(nodePath('B'))).title, 'B updated');
   unrelated(w);
 });

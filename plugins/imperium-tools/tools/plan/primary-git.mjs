@@ -16,11 +16,10 @@ const relative = (dir, file) => path.relative(dir, file).split(path.sep).join('/
 const graphFile = (name) => name === 'plan.json' || NODE.test(name);
 const present = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
 
-export function localGit(top, args, input = '') {
-  return gitWith(top, { input, noLazyFetch: true }, '--no-optional-locks', '--literal-pathspecs', ...args);
+export function localGit(top, args) {
+  return gitWith(top, { noLazyFetch: true }, '--no-optional-locks', '--literal-pathspecs', ...args);
 }
 
-export const pathInput = (paths) => paths.map((file) => file + '\0').join('');
 const entries = (text) => text.split('\0').filter(Boolean);
 
 function mainTip(top) {
@@ -56,14 +55,14 @@ export function primaryAtLock(dir, live, token) {
 }
 
 /** Recheck the writer lock, the attached ref and pending Git or roadmap operations. */
-export function checkPrimary(site, parent = site.parent) {
+export function checkPrimary(site, parent = site.parent, { allowTransaction = false } = {}) {
   const head = mainTip(site.top);
   if (!head.ok) return head;
   if (head.value !== parent) return err('local main moved during the roadmap edit');
   const state = attempt(() => {
     const pending = OPERATION_FILES.find((name) => present(path.join(site.gitDir, name)));
     return {
-      pending: pending ?? (present(path.join(site.dir, TXN_FILE)) ? TXN_FILE : null),
+      pending: pending ?? (!allowTransaction && present(path.join(site.dir, TXN_FILE)) ? TXN_FILE : null),
       ownsLock: fs.readFileSync(path.join(site.dir, '.plan.lock'), 'utf8') === site.token,
     };
   });

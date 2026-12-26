@@ -60,6 +60,7 @@ import { isMain } from './plan/is-main.mjs';
 import { initLive, isInLive, readRegistry } from './plan/live.mjs';
 import { addNode, editDeps, editGate, logRevision, mergeNodes, moveToIssue, setFields, splitNode } from './plan/ops.mjs';
 import { renderPlan } from './plan/render.mjs';
+import { repairPrimary } from './plan/primary-repair.mjs';
 import { publishCommand } from './plan/publish.mjs';
 import { addRepoAliases, canonicalRepo, describeRepos, nodeRepos, removeRepoAliases, unknownReposNote } from './plan/repos.mjs';
 import { attempt, err, idCompare, ok, usageErr } from './plan/result.mjs';
@@ -182,6 +183,7 @@ function repairCommand(ctx, _pos, f) {
   const note = one(f, 'note')?.trim();
   if (f['keep-current'] && !note) return usageErr('repair --keep-current needs --note <why>');
   if (f.note && !f['keep-current']) return usageErr('--note goes with --keep-current');
+  if (ctx.live?.mode === 'primary') return repairPrimary(ctx, f['keep-current'], note);
   return withLock(ctx.dir, () => {
     if (!hasTransaction(ctx.dir)) return ok({ text: 'nothing to repair', data: { files: [], verdict: 'none' } });
     const seen = inspectTransaction(ctx.dir);

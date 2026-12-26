@@ -136,7 +136,7 @@ export function withLock(dir, fn, opts = {}) {
   return holdLock(planPaths(dir).lock, (token) => {
     const primary = opts.live?.mode === 'primary';
     if (!opts.keepTransaction && hasTransaction(dir)) {
-      if (primary) return err('an interrupted roadmap transaction is pending; inspect it before editing the primary roadmap');
+      if (primary) return err('an interrupted roadmap transaction is pending; use plan repair before editing the primary roadmap');
       const repaired = repairTransaction(dir);
       if (!repaired.ok) return repaired;
       opts.onRepair?.(repaired.value);
