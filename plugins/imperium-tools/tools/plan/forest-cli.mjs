@@ -1,12 +1,16 @@
-// The `forest` command: show, list and off.
+// The `forest` command: show, list, off and the edits.
 import { buildOrder, dependencyEdges, filesOf, forestConfig, forestOff, hasForests, inputsOf, linksOf, membersOf } from './forest.mjs';
 import { readPolicy } from './policy.mjs';
+import { FOREST_EDITS } from './forest-ops.mjs';
 import { err, idCompare, ok, usageErr } from './result.mjs';
+import { editingSchedule } from './schedule-edit.mjs';
 import { reading } from './snapshot.mjs';
 import { withLock } from './store.mjs';
 
 const one = (f, k) => f[k]?.[f[k].length - 1];
-export const FOREST_USAGE = 'usage: forest show <F>|list|off --out <dir>';
+export const FOREST_USAGE = 'usage: forest show <F>|list|add <F> <NODE>...|set <F> <field> <value>|pin <F> --reason r|unpin <F>|rm <F>|move <NODE>... --to <F>|join <F> <tree> <tree>|split <F> --tree <t> --as <F2>|promote <NEW> --from <NODE,...> --path p --title t --part <NODE>=<n,...>|off --out <dir>';
+
+const csv = (values = []) => values.flatMap((v) => v.split(',')).map((x) => x.trim()).filter(Boolean);
 
 export function forestStatus(list) {
   const open = list.filter((n) => n.status !== 'done');
@@ -76,5 +80,9 @@ export function forestCommand(ctx, pos, f) {
       return made.ok ? ok({ text: `wrote ${made.value.nodes} node(s) without forests, at schema ${made.value.schema}, to ${made.value.out}`, data: made.value }) : made;
     }, ctx);
   }
-  return usageErr(FOREST_USAGE);
+  if (!Object.hasOwn(FOREST_EDITS, action ?? '')) return usageErr(FOREST_USAGE);
+  if (ctx.expected === undefined) return usageErr(`forest ${action} needs --if-revision <revision>; get it with: revision`);
+  if (f.as?.length && action !== 'split') return usageErr(`forest ${action} takes no --as ${one(f, 'as')}`);
+  const flags = { title: one(f, 'title'), reason: one(f, 'reason'), to: one(f, 'to'), as: one(f, 'as'), path: one(f, 'path'), trees: csv(f.tree), from: csv(f.from), parts: f.part ?? [] };
+  return editingSchedule(ctx, (state) => FOREST_EDITS[action](state, ctx, pos.slice(2), flags));
 }

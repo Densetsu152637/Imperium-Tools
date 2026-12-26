@@ -1,6 +1,7 @@
 import { resolveExternal, scheduleWithLinks } from './external.mjs';
 import { FOREST_SCHEMA_VERSION, requirementsOn } from './requirements.mjs';
-import { err } from './result.mjs';
+import { settle } from './forest-ops.mjs';
+import { err, ok } from './result.mjs';
 import { introducedCycle } from './schedule.mjs';
 import { editing, editNodeLocked, editPlanLocked } from './snapshot.mjs';
 import { readPlanDoc, withLock } from './store.mjs';
@@ -16,8 +17,12 @@ function checkEdit(ctx, edit) {
   return (after, before) => {
     const result = edit(after);
     if (!result.ok) return result;
+    const forests = settle(before, after);
+    if (!forests.ok) return forests;
     const cycle = scheduleEditProblem(ctx, before, after);
-    return cycle ? err(`that would make a cycle: ${cycle.message}; nothing was written`) : result;
+    if (cycle) return err(`that would make a cycle: ${cycle.message}; nothing was written`);
+    const joins = forests.value;
+    return joins.length ? ok({ ...result.value, text: [result.value.text, ...joins].join('\n'), data: { ...result.value.data, joins } }) : result;
   };
 }
 

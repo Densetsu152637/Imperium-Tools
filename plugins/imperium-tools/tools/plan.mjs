@@ -77,7 +77,7 @@ import { editingSchedule, editingScheduleGroup, scheduleEditProblem } from './pl
 import { isPendingCheckoff, isStaleCheckoff, otherObservation, SCHEMA_VERSION } from './plan/schema.mjs';
 import { formatStatus, planStatus } from './plan/status.mjs';
 import { checkGuards, editing, editingNode, loadScheduleSnapshot, loadSnapshot, reading, readingLocked, readOneNode, saveAndReport } from './plan/snapshot.mjs';
-import { cloneState, commitChanges, planPaths, planRevision, readPlanDir, sortKeys, stringify, withLock } from './plan/store.mjs';
+import { cloneState, commitChanges, planPaths, planRevision, readPlanDir, readPlanDoc, sortKeys, stringify, withLock } from './plan/store.mjs';
 import { acceptCommand, completeCommand, known, readyWithFacts, syncCommand } from './plan/sync.mjs';
 import { forgetTransaction, hasTransaction, inspectTransaction, sweepTemps } from './plan/transaction.mjs';
 import { buildModel } from './plan/view/model.mjs';
@@ -87,7 +87,7 @@ import { adoptCommand, unpublished, verifyHistory } from './plan/verify.mjs';
 import { VERSION } from './plan/version.mjs';
 
 const USAGE = 'usage: plan.mjs init|migrate|add|set|replace-check|dep|merge|split|move-to-issue|sync|status|complete|accept|update|claim|live|publish|history|forest|gate|group|artifact|repo|external|revision|show|list|ready|oversplit|check|repair|render|view|import-md --plan <dir or @name> [--json] [--if-node <revision>] [--if-graph <revision>] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
-const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps', 'keep-current', 'branch-copy', 'all', 'no-push', 'allow-public', 'dry-run', 'verify', 'releases']);
+const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps', 'keep-current', 'branch-copy', 'all', 'no-push', 'allow-public', 'dry-run', 'verify', 'releases', 'rebuild']);
 /**
  * Flags that take a value, each with what the value names. 'number' marks a flag that names a node's items by their
  * position. Positions move when a node is split, merged or edited, so `run` refuses such a flag without --if-node, whatever
@@ -101,16 +101,17 @@ export const VALUE_FLAGS = Object.freeze({
   'accept-history': 'plain', prs: 'plain', 'revert-cleared': 'plain', 'title-covered': 'plain',
   'max-seconds': 'plain', worktree: 'plain', branch: 'plain', holder: 'plain', token: 'plain', held: 'plain',
   free: 'plain', name: 'plain', dir: 'plain', base: 'plain', actor: 'plain', since: 'plain', take: 'plain', digest: 'plain', discard: 'plain', from: 'plain',
+  to: 'plain', tree: 'plain', max: 'plain', pairs: 'plain',
   requires: 'plain', expect: 'plain', text: 'plain', goal: 'plain', producer: 'plain',
   check: 'number', uncheck: 'number', met: 'number', unmet: 'number', part: 'number', evidence: 'number',
 });
 
 /** Flags that only some commands know; anywhere else they are a usage error, so a slip is not silently ignored. */
 const FLAG_COMMANDS = {
-  holds: ['list', 'ready'], force: ['view', 'set', 'claim'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync'], overlaps: ['sync'], 'max-seconds': ['sync'], releases: ['sync'], requested: ['add'], 'keep-current': ['repair'],
+  holds: ['list', 'ready'], force: ['view', 'set', 'claim'], 'made-at': ['view'], 'made-from': ['view'], apply: ['sync', 'forest'], to: ['forest'], tree: ['forest'], max: ['forest'], pairs: ['forest'], rebuild: ['forest'], overlaps: ['sync'], 'max-seconds': ['sync'], releases: ['sync'], requested: ['add'], 'keep-current': ['repair'],
   worktree: ['claim'], branch: ['claim', 'external'], holder: ['claim'], token: ['claim'], held: ['claim'], free: ['claim'], all: ['claim'],
   name: ['live'], dir: ['live'], base: ['live'], actor: ['history'], since: ['history'], evidence: ['update'],
-  take: ['publish'], discard: ['publish'], 'no-push': ['publish'], 'allow-public': ['publish'], digest: ['publish'], from: ['live'], 'dry-run': ['live', 'migrate'], verify: ['history'], 'accept-history': ['sync'],
+  take: ['publish'], discard: ['publish'], 'no-push': ['publish'], 'allow-public': ['publish'], digest: ['publish'], from: ['live', 'forest'], 'dry-run': ['live', 'migrate'], verify: ['history'], 'accept-history': ['sync'],
   prs: ['complete'], 'revert-cleared': ['complete'], met: ['accept'], unmet: ['accept'], 'title-covered': ['accept'],
   requires: ['add', 'set', 'replace-check'], expect: ['replace-check', 'gate', 'group'], text: ['replace-check'], goal: ['group'], producer: ['artifact'],
 };
@@ -272,7 +273,7 @@ const COMMANDS = {
     }
     const edit = (state) => setFields(state, id, pairs, extra);
     const groupChange = pairs.some(([field]) => field === 'group');
-    const done = extra.requires !== undefined ? editingSchedule(ctx, edit)
+    const done = extra.requires !== undefined || readPlanDoc(ctx.dir)?.forests ? editingSchedule(ctx, edit)
       : groupChange ? editingScheduleGroup(ctx, id, edit) : editingNode(ctx, id, edit);
     if (!done.ok || !f.pr || !ctx.live) return done;
     const ended = handInFor(ctx, id);
@@ -295,7 +296,7 @@ const COMMANDS = {
     }
     return editingSchedule(ctx, (s) => splitNode(s, id, parts, ctx.now));
   },
-  'move-to-issue': (ctx, [, id, ref]) => editing(ctx, (s) => moveToIssue(s, id, ref, ctx.now)),
+  'move-to-issue': (ctx, [, id, ref]) => editingSchedule(ctx, (s) => moveToIssue(s, id, ref, ctx.now)),
   sync: syncCommand,
   update: updateCommand,
   claim: claimCommand,
@@ -562,7 +563,8 @@ export function run(argv, opts = {}) {
   }
   if (place.copyOf) repairs.push(`this is a branch's own copy; the live plan is @${place.copyOf.name} at ${place.copyOf.plan}`);
   if (['add', 'set', 'replace-check', 'show', 'move-to-issue', 'split', 'dep', 'complete', 'accept'].includes(cmd) && !pos[1]) return usageErr(`${cmd} needs a node ID`);
-  const numbered = Object.keys(flags).find((name) => Object.hasOwn(VALUE_FLAGS, name) && VALUE_FLAGS[name] !== 'plain');
+  // `forest` edits are guarded by --if-revision, which covers every item number.
+  const numbered = cmd !== 'forest' && Object.keys(flags).find((name) => Object.hasOwn(VALUE_FLAGS, name) && VALUE_FLAGS[name] !== 'plain');
   if (numbered && target === undefined) return usageErr(`--${numbered} is not supported by ${cmd}`);
   if (numbered || cmd === 'replace-check') {
     const allowed = needsNode(ctx.guards, target, numbered ? `--${numbered} names items by their number, so ${cmd}` : 'replace-check');

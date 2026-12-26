@@ -3,6 +3,7 @@
 import { howToDeclare, looksExternal, splitRef } from './external-ref.mjs';
 import { buildSchedule, gateKey } from './schedule.mjs';
 import { err, idCompare, ok, uniqSorted } from './result.mjs';
+import { retree } from './forest.mjs';
 import { needsRequirementsSchema } from './requirements.mjs';
 import { GROUP_RE, ID_RE, KINDS, REF_RE, SIZES, STATUSES, isDay, newNode, settleCheckoff } from './schema.mjs';
 import { isReservedSlug, slug } from './store.mjs';
@@ -205,6 +206,8 @@ export function mergeNodes(state, ids, as, now) {
   const flagged = members.filter((m) => m.security);
   if (flagged.length && flagged.length < members.length) return err(`cannot merge: ${flagged.map((m) => m.id).join(', ')} is security-flagged and must not mix with other nodes`);
   if (new Set(members.map((m) => m.kind)).size > 1) return err('cannot merge nodes of different kinds');
+  const { forest } = members[0];
+  if (members.some((m) => m.forest !== forest)) return err('cannot merge nodes of different forests; move them into one forest first');
   const target = state.nodes.get(as);
   const ordered = [target, ...members.filter((m) => m !== target)];
   const merged = {
@@ -224,6 +227,13 @@ export function mergeNodes(state, ids, as, now) {
   if (requested) merged.requested = requested;
   for (const id of ids) state.nodes.delete(id);
   state.nodes.set(as, merged);
+  if (forest !== undefined) {
+    // The trees of the merged nodes are one tree from now on.
+    const trees = new Set(members.map((m) => m.tree));
+    Object.assign(merged, { forest, tree: members[0].tree });
+    for (const n of state.nodes.values()) if (n.forest === forest && trees.has(n.tree)) n.tree = merged.tree;
+    retree(state.plan, state.nodes, [forest]);
+  }
   for (const g of state.plan.gates) {
     if (g.nodes.some((x) => set.has(x))) g.nodes = uniqSorted(g.nodes.map((x) => (set.has(x) ? as : x)));
     if (g.dependsOnNodes?.some((x) => set.has(x))) g.dependsOnNodes = uniqSorted(g.dependsOnNodes.map((x) => (set.has(x) ? as : x)));
@@ -268,7 +278,7 @@ export function splitNode(state, id, parts, now) {
   }
   if (used.size === n.acceptance.length) return err(`${id} must keep at least one acceptance item; assign fewer items`);
   n.acceptance = n.acceptance.filter((_, i) => !used.has(i + 1)).map((a) => ({ ...a, origin: a.origin || id }));
-  for (const m of made) state.nodes.set(m.id, m);
+  for (const m of made) state.nodes.set(m.id, n.forest === undefined ? m : Object.assign(m, { forest: n.forest, tree: n.tree }));
   const newIds = made.map((m) => m.id);
   for (const o of state.nodes.values()) {
     if (o.id !== id && !newIds.includes(o.id) && o.depends.includes(id)) o.depends = uniqSorted([...o.depends, ...newIds]);
@@ -278,6 +288,7 @@ export function splitNode(state, id, parts, now) {
     if (g.dependsOnNodes?.includes(id)) g.dependsOnNodes = uniqSorted([...g.dependsOnNodes, ...newIds]);
   }
   logRevision(state, now, 'split', `split ${newIds.join(', ')} out of ${id}`, { from: id, into: newIds });
+  if (n.forest !== undefined) retree(state.plan, state.nodes, [n.forest]);
   return ok({ text: `split ${newIds.join(', ')} out of ${id}`, data: { from: id, parts: newIds } });
 }
 

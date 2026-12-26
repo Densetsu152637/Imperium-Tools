@@ -340,6 +340,16 @@ test('an agent can report a blocker and lift its own, but not one of the coordin
 
 /** A command line for every row of the table of rights. */
 const EXAMPLES = {
+  'forest add': ['forest', 'add', 'F1'],
+  'forest set': ['forest', 'set', 'F1'],
+  'forest pin': ['forest', 'pin', 'F1'],
+  'forest unpin': ['forest', 'unpin', 'F1'],
+  'forest rm': ['forest', 'rm', 'F1'],
+  'forest move': ['forest', 'move', 'F1'],
+  'forest join': ['forest', 'join', 'F1'],
+  'forest split': ['forest', 'split', 'F1'],
+  'forest promote': ['forest', 'promote', 'F1'],
+  'forest group --apply': ['forest', 'group', '--apply'],
   migrate: ['migrate'], 'replace-check': ['replace-check', 'A', '1'],
   'gate set': ['gate', 'set', 'G'], 'group set': ['group', 'set', 'default'],
   'artifact register': ['artifact', 'register', 'pkg@1'], 'artifact retire': ['artifact', 'retire', 'pkg@1'],
