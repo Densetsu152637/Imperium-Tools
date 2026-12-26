@@ -2,20 +2,27 @@
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { attempt, err, ok } from './result.mjs';
-import { blobId, checkPrimary, cleanGraph, graphPathsChanged, indexGraph, localGit, primaryGraph, sameEntries, treeGraph } from './primary-git.mjs';
+import { blobId, checkPrimary, cleanGraph, indexGraph, mainContains, primaryGraph, sameEntries, treeGraph } from './primary-git.mjs';
 
 const oid = (value) => typeof value === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(value);
 
-function readCheckpoint(site) {
+/** A refusal that the coordinator can settle by adopting the current files. The message names that command. */
+const adoptable = (why) => ({
+  ...err(why + '. Check the current roadmap files, then keep them with plan repair --as root --keep-current --note <why>'), isAdoptable: true,
+});
+
+/** The recorded batch, or null when there is none. */
+export function readCheckpoint(site) {
   const read = attempt(() => {
     const stat = fs.lstatSync(site.marker, { throwIfNoEntry: false });
     return !stat ? null : stat.isFile() ? JSON.parse(fs.readFileSync(site.marker, 'utf8')) : false;
   });
   if (!read.ok || read.value === null) return read;
   const item = read.value;
-  const valid = (file) => typeof file?.name === 'string' && site.isGraphFile(file.name) && ((file.after === null && file.disk === null) || (oid(file.after) && oid(file.disk)));
+  const valid = (file) => typeof file?.name === 'string' && site.isGraphFile(file.name) && (file.before === null || oid(file.before)) &&
+    ((file.after === null && file.disk === null) || (oid(file.after) && oid(file.disk)));
   return item?.format === 2 && oid(item.parent) && Array.isArray(item.files) && item.files.every(valid) &&
-    new Set(item.files.map(({ name }) => name)).size === item.files.length ? read : err('the primary roadmap checkpoint is malformed');
+    new Set(item.files.map(({ name }) => name)).size === item.files.length ? read : err('the primary roadmap checkpoint is malformed. Inspect ' + site.marker + ' and move it out of the .git folder before retrying');
 }
 
 export function updateGraph(base, updates) {
@@ -32,58 +39,62 @@ export function ownedFiles(base, goal) {
     .map((name) => ({ name, before: base.get(name) ?? null, after: goal.get(name) ?? null }));
 }
 
-function reconciled(site, checkpoint, current) {
-  const head = localGit(site.top, ['rev-list', '--parents', '-n', '1', site.parent]);
-  if (!head.ok) return head;
-  const [, ...parents] = head.value.trim().split(' ');
-  if (parents.length !== 1 || parents[0] !== checkpoint.parent) return err('local main moved beyond the recorded primary roadmap batch');
-  const old = { ...site, parent: checkpoint.parent };
-  const paths = graphPathsChanged(old, site.parent);
-  if (!paths.ok) return paths;
-  const owned = new Set(checkpoint.files.map(({ name }) => name));
-  if (paths.value.length !== owned.size || paths.value.some((name) => !owned.has(name))) {
-    return err('local main moved with a commit that differs from the recorded roadmap paths');
-  }
-  const base = treeGraph(old, old.parent);
-  if (!base.ok) return base;
-  return sameEntries(updateGraph(base.value, checkpoint.files), current)
-    ? ok(null) : err('local main moved with bytes that differ from the recorded roadmap batch');
+/**
+ * Where the recorded batch stands on the current main: { state, files still waiting for a commit }. Only the owned paths count,
+ * so other commits and merges may move main. A batch that is partly committed or overwritten needs the coordinator.
+ */
+function settleBatch(site, checkpoint, base) {
+  if (!checkpoint) return ok({ state: 'none', files: [] });
+  const { parent, files } = checkpoint;
+  if (parent === site.parent) return ok({ state: 'current', files });
+  const contained = mainContains(site, parent);
+  if (!contained.ok) return contained;
+  if (!contained.value) return adoptable('local main no longer contains ' + parent + ', the commit the roadmap batch was recorded on');
+  const matches = (side) => files.every((file) => (base.get(file.name) ?? null) === file[side]);
+  if (matches('after')) return ok({ state: 'committed', files: [] });
+  if (matches('before')) return ok({ state: 'moved', files });
+  const differing = files.find((file) => (base.get(file.name) ?? null) !== file.after);
+  return adoptable('local main moved and its ' + differing.name + ' differs from the recorded roadmap batch');
 }
 
-/** Verify the batch, current graph and scoped index. Only repair may exclude explicitly recorded interrupted paths. */
-export function inspectPrimaryBatch(site, { interrupted = null } = {}) {
-  const ready = checkPrimary(site, site.parent, { allowTransaction: interrupted !== null });
+/** The committed graph and the current files, refused while Git is busy or roadmap paths are staged. */
+export function observePrimary(site, { allowTransaction = false } = {}) {
+  const ready = checkPrimary(site, site.parent, { allowTransaction });
   if (!ready.ok) return ready;
-  const saved = readCheckpoint(site);
-  if (!saved.ok) return saved;
   const base = treeGraph(site, site.parent);
   if (!base.ok) return base;
   const index = indexGraph(site);
   if (!index.ok) return index;
   if (!sameEntries(base.value, index.value)) return err('the primary roadmap has staged changes; retain or resolve them before editing');
   const graph = primaryGraph(site);
-  if (!graph.ok) return graph;
-  const checkpoint = saved.value;
-  const previous = checkpoint && checkpoint.parent !== site.parent;
-  if (previous) {
-    if (interrupted !== null) return err('local main moved during the interrupted roadmap operation');
-    const matched = reconciled(site, checkpoint, base.value);
-    if (!matched.ok) return matched;
-  }
-  const batchFiles = checkpoint && !previous ? checkpoint.files : [];
-  const expected = updateGraph(base.value, batchFiles);
-  const literal = batchFiles.filter(({ name }) => !interrupted?.has(name));
-  const changed = literal.find(({ name, disk }) => {
-    const bytes = graph.value.get(name);
-    return (bytes === undefined ? null : blobId(bytes, site.parent)) !== disk;
+  return graph.ok ? ok({ base: base.value, disk: graph.value }) : graph;
+}
+
+/**
+ * Verify the batch, current graph and scoped index. Only repair may exclude explicitly recorded interrupted paths.
+ * `state` is none, current, moved (still waiting, on a newer main) or committed.
+ */
+export function inspectPrimaryBatch(site, { interrupted = null } = {}) {
+  const seen = observePrimary(site, { allowTransaction: interrupted !== null });
+  if (!seen.ok) return seen;
+  const saved = readCheckpoint(site);
+  if (!saved.ok) return saved;
+  const { base, disk } = seen.value;
+  const settled = settleBatch(site, saved.value, base);
+  if (!settled.ok) return settled;
+  const { state, files } = settled.value;
+  const expected = updateGraph(base, files);
+  const literal = files.filter(({ name }) => !interrupted?.has(name));
+  const changed = literal.find((file) => {
+    const bytes = disk.get(file.name);
+    return (bytes === undefined ? null : blobId(bytes, site.parent)) !== file.disk;
   });
-  if (changed) return err('the current roadmap bytes differ from the verified checkpoint at ' + changed.name);
+  if (changed) return adoptable('the current roadmap bytes differ from the verified checkpoint at ' + changed.name);
   const guarded = new Set([...literal.map(({ name }) => name), ...(interrupted ?? [])]);
-  const unguarded = (files) => new Map([...files].filter(([name]) => !guarded.has(name)));
-  const clean = cleanGraph(site, unguarded(graph.value), unguarded(expected));
+  const unguarded = (graph) => new Map([...graph].filter(([name]) => !guarded.has(name)));
+  const clean = cleanGraph(site, unguarded(disk), unguarded(expected));
   if (!clean.ok) return clean;
-  if (!clean.value) return err('the primary roadmap has edits outside the verified batch');
-  return ok({ base: base.value, expected, disk: graph.value, checkpoint, previous });
+  return clean.value ? ok({ base, expected, disk, state }) : adoptable('the primary roadmap has edits outside the verified batch');
 }
 
 /** Record only verified batch paths. The marker is local Git metadata and never enters the working index. */

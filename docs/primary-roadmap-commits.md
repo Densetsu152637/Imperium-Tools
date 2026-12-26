@@ -12,17 +12,40 @@ update records its normal audit line in the ignored `.plan.history.jsonl` file.
 
 Hold the roadmap writer slot for the whole handoff. Run
 `plan repair --plan @roadmap --json` and use its parent and files to verify the
-coherent batch. The text form lists the verified paths. Inspect the changes and
-confirm that local main is still at the reported parent. Commit just those paths
+coherent batch. The text form lists the verified paths. Inspect the changes.
+Commit just those paths
 with your repository's ordinary Git command and hooks. For a new path, make it
 eligible for a path-limited commit with intent-to-add for that path only. The next
-authorized save accepts the prior batch as committed when the new local main is
-its direct child and has exactly the recorded paths and blob IDs.
+authorized save settles the batch as described below.
 
 The plan tool preserves unrelated staged, unstaged and untracked work. Before
 making another batch edit, resolve any staged graph changes, graph changes outside
 the recorded batch, or a pending Git operation. Keep the writer slot held until
 the exact commit and the remaining Git status have been reviewed.
+
+## When local main moves
+
+Other commits and merges may land before or after the batch is committed. As long
+as main still contains the commit the batch was recorded on, the tool compares
+only the paths of the batch:
+
+| Batch paths on main | Next save, or `plan repair --as root --keep-current --note "reason"` |
+| --- | --- |
+| All as in the batch | The batch is committed. Its record is cleared. |
+| All as before the batch | The batch still waits. Its record moves to the new main. |
+| Anything else, such as a partial commit or an edit by someone else | A save is refused. The coordinator adopts the files. |
+
+A save is also refused when main no longer contains that commit because its
+history was rewritten, and when roadmap files were edited by hand outside the
+batch. Every such refusal names the command to run.
+
+To adopt, compare the worktree files with main, correct them if needed and run
+`plan repair --plan @roadmap --as root --keep-current --note "reason"`. The files
+must pass `check`. The command writes no graph file: it records every difference
+from main as the new batch, with a line in private history. It names each path
+that has a newer version on main, because committing the batch replaces that
+version. Until then the newer version stays in Git. Staged roadmap changes and a pending Git
+operation still have to be resolved first.
 
 ## Interrupted graph write
 
@@ -48,6 +71,14 @@ current graph, records the kept paths in the batch and releases the interruption
 so the next authorized edit can proceed. The command records the kept graph
 revisions in private history before releasing the interruption. If a recovery
 entry contains distinct intervening bytes, verify it and move that entry from the
-scratch folder to a safe location before retrying. Unreadable journals and moved
-parents require manual inspection. Keep their records and copies until the coordinator can establish the
-working tree's ownership.
+scratch folder to a safe location before retrying.
+
+Inspection also works after local main has moved. It then names both commits and
+still lists the recovery copies. Keeping the current graph in that case adopts it
+as described above. Recovery copies that differ from the kept files stay in their
+`.plan-primary-*` folder, and the command prints their paths. Remove that folder
+yourself once nothing in it is needed, and do not commit it.
+
+Unreadable journals and a malformed batch record require manual inspection. The
+message gives the path of the batch record. Keep both until the coordinator can
+establish the working tree's ownership.

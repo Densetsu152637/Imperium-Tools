@@ -141,22 +141,38 @@ export const sameEntries = (a, b, equal = (value, other) => value === other) =>
 
 export const sameGraph = (a, b) => sameEntries(a, b, (bytes, other) => bytes.equals(other));
 
-/** Apply the registration baseline: both Git's hashes and the saved bytes must match, allowing CRLF checkout. */
-export function cleanGraph(site, disk, baseline) {
-  if (!sameEntries(disk, baseline, (bytes, oid) => matchesWriterBytes(bytes, oid, site.parent))) return ok(false);
-  if (disk.size === 0) return ok(true);
-  const names = [...disk.keys()];
+/** The blob IDs Git would stage for these worktree files, in order, without writing an object or running a filter. */
+function stagedIds(site, names) {
+  if (names.length === 0) return ok([]);
   if (names.some((name) => /[\r\n]/.test(name) || name.startsWith('"'))) return err('the primary graph has a filename that cannot be verified');
   const allowed = verifyNoFilters(site, names);
   if (!allowed.ok) return allowed;
   const hashes = localGit(site.top, ['hash-object', '--stdin-paths'], names.join('\n') + '\n');
   if (!hashes.ok) return hashes;
   const oids = hashes.value.trim().split(/\r?\n/);
-  if (oids.length !== names.length) return err('Git did not verify every primary graph file');
-  return ok(names.every((name, i) => oids[i] === baseline.get(name)));
+  return oids.length === names.length ? ok(oids) : err('Git did not verify every primary graph file');
 }
 
-export const graphPathsChanged = (site, head) => {
-  const changed = localGit(site.top, ['diff-tree', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z', site.parent, head]);
-  return changed.ok ? ok(entries(changed.value)) : changed;
-};
+/** Apply the registration baseline: both Git's hashes and the saved bytes must match, allowing CRLF checkout. */
+export function cleanGraph(site, disk, baseline) {
+  if (!sameEntries(disk, baseline, (bytes, oid) => matchesWriterBytes(bytes, oid, site.parent))) return ok(false);
+  const names = [...disk.keys()];
+  const oids = stagedIds(site, names);
+  return oids.ok ? ok(names.every((name, i) => oids.value[i] === baseline.get(name))) : oids;
+}
+
+/** The whole graph as Git would stage it: name to blob ID. Refuses a conversion that changes more than line endings. */
+export function canonicalGraph(site, disk) {
+  const names = [...disk.keys()];
+  const oids = stagedIds(site, names);
+  if (!oids.ok) return oids;
+  const changed = names.find((name, i) => !matchesWriterBytes(disk.get(name), oids.value[i], site.parent));
+  return changed
+    ? err('Git conversion changes roadmap bytes beyond CRLF normalization at ' + changed) : ok(new Map(names.map((name, i) => [name, oids.value[i]])));
+}
+
+/** Whether local main still contains a commit. A commit Git no longer has counts as not contained. */
+export function mainContains(site, commit) {
+  const answer = localGit(site.top, ['merge-base', '--is-ancestor', commit, site.parent]);
+  return answer.ok ? ok(true) : [1, 128].includes(answer.status) ? ok(false) : answer;
+}

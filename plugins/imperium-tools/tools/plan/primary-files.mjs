@@ -21,17 +21,17 @@ function oidAt(site, file) {
 function validJournal(site, journal) {
   const oid = (value) => value === null || (typeof value === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(value));
   return journal?.format === FORMAT && typeof journal.scratch === 'string' && /^\.plan-primary-[A-Za-z0-9]+$/.test(journal.scratch) &&
-    journal.parent === site.parent && Array.isArray(journal.files) && journal.files.length > 0 &&
+    oid(journal.parent) && journal.parent !== null && Array.isArray(journal.files) && journal.files.length > 0 &&
     journal.files.every((entry) => typeof entry?.name === 'string' && site.isGraphFile(entry.name) && oid(entry.before) && oid(entry.after)) &&
     new Set(journal.files.map((entry) => entry.name)).size === journal.files.length;
 }
 
-/** Read the transaction for this exact primary parent; unsupported journals are left for inspection. */
+/** Read the pending transaction. Its `parent` may be behind the current main. Unsupported journals are left for inspection. */
 export function readPrimaryJournal(site) {
   const seen = attempt(() => JSON.parse(fs.readFileSync(path.join(site.dir, TXN_FILE), 'utf8')));
   if (!seen.ok) return seen;
   if (seen.value?.format === 1) return ok(null);
-  return validJournal(site, seen.value) ? seen : err('the primary transaction is malformed or its local main parent moved');
+  return validJournal(site, seen.value) ? seen : err('the primary transaction is malformed');
 }
 
 /** Announce the transaction before changing any graph pathname. All candidate bytes are already in the recovery folder. */
@@ -142,4 +142,19 @@ export function finishPrimaryFiles(site, journal) {
     return ok(null);
   });
   return removed.ok ? removed.value : removed;
+}
+
+/**
+ * End the transaction after the coordinator adopted the current files. Copies that differ from those files stay where they are:
+ * after an adoption they may be the only record of those bytes. Returns the kept paths.
+ */
+export function releasePrimaryFiles(site, journal) {
+  const states = primaryFileStates(site, journal);
+  if (!states.ok) return states;
+  const kept = states.value.flatMap(({ current, saved, prepared, original, candidate }) => [
+    ...(saved !== null && saved !== current ? [original] : []),
+    ...(prepared !== null && prepared !== current ? [candidate] : []),
+  ]);
+  const closed = kept.length ? attempt(() => fs.unlinkSync(path.join(site.dir, TXN_FILE))) : finishPrimaryFiles(site, journal);
+  return closed.ok ? ok(kept) : closed;
 }

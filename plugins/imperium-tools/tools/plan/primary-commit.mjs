@@ -67,9 +67,9 @@ export function savePrimaryChanges(locked, changes, io) {
   if (!changes.length) return ok(0);
   const files = exactChanges(site, changes);
   if (!files.ok) return files;
-  if (before.value.previous) {
-    const cleared = storePrimaryBatch(site, before.value.base, before.value.base, before.value.disk);
-    if (!cleared.ok) return cleared;
+  if (['moved', 'committed'].includes(before.value.state)) {
+    const settled = storePrimaryBatch(site, before.value.base, before.value.expected, before.value.disk);
+    if (!settled.ok) return settled;
   }
   return saveFiles(site, before.value, files.value, io);
 }

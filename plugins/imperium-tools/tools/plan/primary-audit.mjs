@@ -21,22 +21,28 @@ function recoveredNode(site, name, bytes, prior) {
   return { id, fields: ['recovered'], before: known?.after ?? null, after: bytes ? nodeRevision(bytes) : null };
 }
 
-/** A failed or repeated repair leaves the same audit identity, so retries can finish the journal without duplicate entries. */
+/**
+ * An `adopted` file is recorded when its last known revision differs, or when it has none. For the other states see primaryFileStates.
+ * A failed or repeated repair leaves the same audit identity, so retries can finish the journal without duplicate entries.
+ */
 export function recordPrimaryRepair(ctx, site, seen, disk, note) {
   const { lines, nodes: prior, plan: priorPlan } = lastAudit(site.dir);
   const planName = site.qualify('plan.json');
   const changed = seen.files.filter(({ name, state }) => {
-    if (state !== 'before') return true;
+    if (!['before', 'adopted'].includes(state)) return true;
     const previous = name === planName ? priorPlan?.planAfter : prior.get(name.slice(site.qualify('').length))?.after;
     const bytes = disk.get(name);
-    return previous !== undefined && previous !== (bytes ? nodeRevision(bytes) : null);
+    return (state === 'adopted' || previous !== undefined) && previous !== (bytes ? nodeRevision(bytes) : null);
   });
+  const last = lines.at(-1);
+  const isAdoption = seen.files.every(({ state }) => state === 'adopted');
+  if (isAdoption && !changed.length && last?.command === 'repair' && last.note === note) return ok(null);
   const nodes = changed.filter(({ name }) => name !== planName)
     .map(({ name }) => recoveredNode(site, name, disk.get(name), prior));
   const plan = changed.some(({ name }) => name === planName) ? { plan: ['recovered'], planAfter: nodeRevision(disk.get(planName)) } : {};
   const identity = [site.parent, seen.journal?.scratch ?? null, seen.files.map(({ name }) => name),
     nodes.map(({ id, after }) => [id, after]), plan.planAfter ?? null, note];
   const repair = nodeRevision(JSON.stringify(identity));
-  if (lines.at(-1)?.repair === repair) return ok(null);
+  if (last?.repair === repair) return ok(null);
   return appendHistory(site.dir, { v: 1, at: ctx.now.toISOString(), ...ctx.who, command: 'repair', repair, note, nodes, ...plan });
 }

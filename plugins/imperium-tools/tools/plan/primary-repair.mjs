@@ -1,8 +1,8 @@
 // Coordinator inspection of primary write interruptions and of the verified paths ready for a local Git commit.
-import { checkPlan } from './check.mjs';
+import { adoptPrimary, checkedGraph } from './primary-adopt.mjs';
 import { recordPrimaryRepair } from './primary-audit.mjs';
 import { err, ok } from './result.mjs';
-import { readPlanDir, withLock } from './store.mjs';
+import { withLock } from './store.mjs';
 import { forgetTransaction, hasTransaction, inspectTransaction } from './transaction.mjs';
 import { canonicalBlobId, sameGraph } from './primary-git.mjs';
 import { inspectPrimaryBatch, ownedFiles, storePrimaryBatch, updateGraph } from './primary-checkpoint.mjs';
@@ -21,21 +21,22 @@ function inspectJournal(site) {
   })) }) : legacy;
 }
 
-function readyBatch(site, keep) {
+function readyBatch(ctx, site, keep, note) {
   const batch = inspectPrimaryBatch(site);
-  if (!batch.ok) return batch;
-  if (batch.value.previous) {
-    if (keep) {
-      const closed = storePrimaryBatch(site, batch.value.base, batch.value.base, batch.value.disk);
-      if (!closed.ok) return closed;
-    }
+  if (!batch.ok) return keep && batch.isAdoptable ? adoptPrimary(ctx, site, { journal: null, files: [] }, note) : batch;
+  const { state, base, expected, disk } = batch.value;
+  if (keep && ['moved', 'committed'].includes(state)) {
+    const settled = storePrimaryBatch(site, base, expected, disk);
+    if (!settled.ok) return settled;
+  }
+  if (state === 'committed') {
     return ok({ text: 'The recorded roadmap batch matches the commit on local main.', data: { verdict: 'committed', parent: site.parent, files: [] } });
   }
-  const files = ownedFiles(batch.value.base, batch.value.expected);
+  const files = ownedFiles(base, expected);
   if (!files.length) return ok({ text: 'No primary roadmap batch or interrupted write.', data: { verdict: 'none', parent: site.parent, files } });
   for (const { name, after } of files) {
     if (after === null) continue;
-    const current = canonicalBlobId(site, name, batch.value.disk.get(name));
+    const current = canonicalBlobId(site, name, disk.get(name));
     if (!current.ok) return current;
     if (current.value !== after) return err('Git conversion for the roadmap changed after it was saved: ' + name);
   }
@@ -45,14 +46,15 @@ function readyBatch(site, keep) {
   });
 }
 
+const hasMoved = (site, journal) => Boolean(journal) && journal.parent !== site.parent;
+
 function keepInterrupted(ctx, site, seen, note) {
   const affected = new Set(seen.files.map(({ name }) => name));
+  if (hasMoved(site, seen.journal)) return adoptPrimary(ctx, site, seen, note);
   const batch = inspectPrimaryBatch(site, { interrupted: affected });
-  if (!batch.ok) return batch;
-  const graph = readPlanDir(site.dir);
+  if (!batch.ok) return batch.isAdoptable ? adoptPrimary(ctx, site, seen, note) : batch;
+  const graph = checkedGraph(site);
   if (!graph.ok) return graph;
-  const problem = checkPlan(graph.value).find(({ level }) => level === 'error');
-  if (problem) return err('the current primary roadmap does not pass check: ' + problem.message);
   const { base, expected, disk } = batch.value;
   if (seen.journal) {
     const safe = verifyPrimaryCopies(site, seen.journal);
@@ -87,17 +89,20 @@ export function repairPrimary(ctx, keep, note) {
     const pinned = locked.primaryCommit;
     if (!pinned?.ok) return pinned ?? err('the primary roadmap writer lock is missing');
     const site = pinned.value;
-    if (!hasTransaction(site.dir)) return readyBatch(site, keep);
+    if (!hasTransaction(site.dir)) return readyBatch(ctx, site, keep, note);
     const seen = inspectJournal(site);
     if (!seen.ok) return err('inspect the primary roadmap transaction before clearing it: ' + seen.error);
     if (keep) return keepInterrupted(ctx, site, seen.value, note);
+    const { journal } = seen.value;
+    const moved = hasMoved(site, journal);
     return ok({
       text: [
+        ...(moved ? ['Local main moved from ' + journal.parent + ' to ' + site.parent + ' after this write began.'] : []),
         ...seen.value.files.map(({ name, state, original, candidate }) =>
           [name + ': ' + state, ...(original ? ['original at ' + original] : []), ...(candidate ? ['candidate at ' + candidate] : [])].join('; ')),
         'Review the current files and recovery copies. Retain a valid graph with repair --as root --keep-current --note <why>.',
       ].join('\n'),
-      data: { verdict: 'interrupted', parent: site.parent, files: seen.value.files },
+      data: { verdict: 'interrupted', parent: site.parent, files: seen.value.files, ...(moved ? { recordedParent: journal.parent } : {}) },
     });
   }, locked);
 }
