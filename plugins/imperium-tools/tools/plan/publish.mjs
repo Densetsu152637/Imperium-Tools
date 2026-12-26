@@ -98,6 +98,8 @@ function pushBatch(ctx, f, remote, commit) {
   if (JSON.stringify(again.value) !== JSON.stringify(remote.where)) return err('origin leads to another address than a moment ago');
   const allowed = checkVisibility(remote, ctx.live, f);
   if (!allowed.ok) return allowed;
+  const detached = requireDetached(ctx.live);
+  if (!detached.ok) return detached;
   return gitWith(ctx.live.worktree, { timeout: NETWORK_MS }, 'push', '--porcelain', '--no-follow-tags', '--no-recurse-submodules', remote.where.push, `${commit}:refs/heads/${remote.branch}`);
 }
 
@@ -338,6 +340,17 @@ function followBase(ctx, from, to) {
   if (!reset.ok || !out.ok) ctx.onRepair('git status in the live folder may show more than it should until the next publish');
 }
 
+function withDetachedPlanLock(ctx, fn) {
+  return withLock(ctx.dir, fn, {
+    ...ctx,
+    revalidatePlace() {
+      const current = ctx.revalidatePlace?.();
+      if (current && !current.ok) return current;
+      return requireDetached(ctx.live);
+    },
+  });
+}
+
 function runPublish(ctx, f) {
   const answer = readAnswer(f);
   if (!answer.ok) return answer;
@@ -353,7 +366,7 @@ function runPublish(ctx, f) {
     const remote = f['no-push'] ? ok(null) : lookAtRemote(ctx, f);
     if (!remote.ok) return remote;
     step('fetched');
-    const done = withLock(ctx.dir, () => prepare(ctx, answer.value, remote.value), ctx);
+    const done = withDetachedPlanLock(ctx, () => prepare(ctx, answer.value, remote.value));
     if (!done.ok) return done;
     const { commit, target, summary, takenIn, strangers } = done.value;
     step('plan released');
@@ -371,7 +384,10 @@ function runPublish(ctx, f) {
     if (!beforePush.ok) return { ...beforePush, data: { ...data, ...beforePush.data } };
     if (tip !== commit) {
       const pushed = pushBatch(ctx, f, remote.value, commit);
-      if (!pushed.ok) return { ...err(`the batch could not be pushed to ${branch}: ${pushed.error}. ${later}`), data: { ...data, code: 'push-failed' } };
+      if (!pushed.ok) {
+        if (pushed.data?.code === 'publish-attached') return { ...pushed, data: { ...data, ...pushed.data } };
+        return { ...err(`the batch could not be pushed to ${branch}: ${pushed.error}. ${later}`), data: { ...data, code: 'push-failed' } };
+      }
     }
     data.pushed = true;
     step('pushed');
@@ -393,7 +409,7 @@ function runPublish(ctx, f) {
 function discard(ctx, f) {
   const [id, note] = [last(f, 'discard').trim(), last(f, 'note')?.trim()];
   if (!note) return usageErr('publish --discard <ID> needs --note <why>');
-  return holdPublishLock(ctx, () => withLock(ctx.dir, () => {
+  return holdPublishLock(ctx, () => withDetachedPlanLock(ctx, () => {
     const detached = requireDetached(ctx.live);
     if (!detached.ok) return detached;
     sweepTemps(ctx.dir);
@@ -420,7 +436,7 @@ function discard(ctx, f) {
     const added = appendHistory(ctx.dir, line);
     if (!added.ok) ctx.onRepair(`the history could not be written: ${added.error}`);
     return ok({ text: `${id} is as on ${ctx.live.base} again; the next publish shows it`, data: { id, changed: true } });
-  }, ctx));
+  }));
 }
 
 export function publishCommand(ctx, pos, f) {

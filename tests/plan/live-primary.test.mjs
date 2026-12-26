@@ -1,11 +1,10 @@
 import '../quiet-git.mjs';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { HISTORY_FILE } from '../../plugins/imperium-tools/tools/plan/history.mjs';
-import { filesIn, git, good, makeWorld } from './live-helpers.mjs';
+import { filesIn, git, good, makeWorld, writeUndoJournal } from './live-helpers.mjs';
 import { plantAt } from './shared-helpers.mjs';
 
 const NODES = [{ id: 'A' }, { id: 'B' }];
@@ -13,6 +12,18 @@ const registration = (w, dir = w.source) => ['live', 'register-primary', '--name
 const registry = (w) => path.join(w.env.IMPERIUM_PLAN_STATE_DIR, 'live.json');
 const marker = (root) => path.join(git(root, 'rev-parse', '--absolute-git-dir'), 'plan-live.json');
 const stage = (w) => fs.cpSync(w.plan, w.source, { recursive: true });
+
+function commitStagedGraph(w) {
+  git(w.repo, 'add', '-A', '--', w.source);
+  if (git(w.repo, 'diff', '--cached', '--name-only', '--', w.source)) {
+    git(w.repo, 'commit', '-qm', 'primary graph baseline', '--', w.source);
+  }
+}
+
+function stageAndCommit(w) {
+  stage(w);
+  commitStagedGraph(w);
+}
 const absentState = (w) => ({ IMPERIUM_PLAN_STATE_DIR: path.join(w.path, 'absent-state') });
 
 function gitState(dir) {
@@ -22,7 +33,7 @@ function gitState(dir) {
 function world(t) {
   const w = makeWorld(t, NODES, { inProcess: {} });
   git(w.repo, 'config', 'user.name', 'Plan Test');
-  git(w.repo, 'config', 'user.email', 'plan-test@example.invalid');
+  git(w.repo, 'config', 'user.email', 't@example.com');
   return w;
 }
 
@@ -43,7 +54,7 @@ test('the alias and an existing worker claim follow byte-identical primary regis
   fs.writeFileSync(nextB, JSON.stringify({ ...b, notes: 'different audit baseline' }));
   git(w.repo, 'add', nextB);
   git(w.repo, 'commit', '-qm', 'primary baseline differs');
-  stage(w);
+  stageAndCommit(w);
   const gitBefore = gitState(w.repo);
   const registered = good(w.in(w.repo, ...registration(w)));
 
@@ -110,7 +121,7 @@ test('registration leaves the old registry and source active when staged graph, 
 
 test('only the matching primary marker and branch allow canonical writes, even without all graph files', (t) => {
   const w = world(t);
-  stage(w);
+  stageAndCommit(w);
   good(w.in(w.repo, ...registration(w)));
   const markerFile = marker(w.repo);
   const saved = fs.readFileSync(markerFile, 'utf8');
@@ -135,7 +146,7 @@ test('only the matching primary marker and branch allow canonical writes, even w
 
 test('retired and linked copies cannot be edited, and the primary marker scopes to one graph', (t) => {
   const w = world(t);
-  stage(w);
+  stageAndCommit(w);
   good(w.in(w.repo, ...registration(w)));
   const linked = path.join(w.path, 'plan-branch');
   git(w.repo, 'worktree', 'add', '-q', '-b', 'plan-branch', linked);
@@ -173,7 +184,7 @@ test('publish refuses every variant before touching an attached checkout or cont
   assert.deepEqual(before(), saved);
 
   git(w.liveDir, 'checkout', '-q', '--detach');
-  stage(w);
+  stageAndCommit(w);
   good(w.in(w.repo, ...registration(w)));
   const primary = [gitState(w.repo), filesIn(w.source)];
   for (const args of modes) assert.equal(w.root('publish', ...args).error.code, 'publish-primary');
@@ -185,7 +196,7 @@ test('a prior registry cannot reauthorize either retired marker format after cut
   const worker = w.claim('A');
   const stale = fs.readFileSync(registry(w));
   const originalMarker = fs.readFileSync(marker(w.liveDir));
-  stage(w);
+  stageAndCommit(w);
   good(w.in(w.repo, ...registration(w)));
   const latest = fs.readFileSync(registry(w));
   good(w.in(worker, 'update', '--note', 'only on canonical'));
@@ -209,7 +220,7 @@ for (const point of ['primary marker', 'registry']) {
   test(`registration resumes after failing to install the ${point}`, (t) => {
     const w = world(t);
     const state = fs.readFileSync(registry(w));
-    stage(w);
+    stageAndCommit(w);
     const graph = filesIn(w.plan);
     const method = point === 'primary marker' ? 'linkSync' : 'renameSync';
     const target = point === 'primary marker' ? marker(w.repo) : registry(w);
@@ -241,7 +252,7 @@ for (const point of ['primary marker', 'registry']) {
 test('a worker that resolved the detached plan before cutover fails after obtaining its old plan lock', (t) => {
   const w = world(t);
   const worker = w.claim('A');
-  stage(w);
+  stageAndCommit(w);
   const graph = filesIn(w.plan);
   const lock = path.join(w.plan, '.plan.lock');
   const write = fs.writeFileSync;
@@ -267,20 +278,12 @@ test('a worker that resolved the detached plan before cutover fails after obtain
 
 test('implicit render and automatic transaction recovery leave primary copies untouched', (t) => {
   const w = world(t);
-  stage(w);
+  stageAndCommit(w);
   good(w.in(w.repo, ...registration(w)));
   const linked = path.join(w.path, 'plan-branch');
   git(w.repo, 'worktree', 'add', '-q', '-b', 'plan-branch', linked);
-  const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
   for (const dir of [w.plan, path.join(linked, 'docs', 'roadmap')]) {
-    const node = 'nodes/a.json';
-    const temp = `${node}.12345.0.tmp`;
-    const before = fs.readFileSync(path.join(dir, node));
-    const after = Buffer.from(`${before.toString().trim()}\n\n`);
-    fs.writeFileSync(path.join(dir, temp), after);
-    fs.writeFileSync(path.join(dir, '.plan.txn.json'), JSON.stringify({
-      format: 1, files: [{ path: node, temp, before: digest(before), after: digest(after) }],
-    }));
+    writeUndoJournal(dir);
     const untouched = filesIn(dir);
     for (const role of [[], ['--as', 'root']]) {
       assert.equal(w.in(w.code, 'render', '--plan', dir, ...role).error.code, 'not-allowed');
@@ -288,4 +291,60 @@ test('implicit render and automatic transaction recovery leave primary copies un
       assert.deepEqual(filesIn(dir), untouched);
     }
   }
+});
+
+test('registration requires the exact committed graph and a clean scoped index', (t) => {
+  const w = world(t);
+  good(w.root('set', 'A', '--note', 'dirty detached change'));
+  stage(w);
+  const state = fs.readFileSync(registry(w));
+  const register = () => w.in(w.repo, ...registration(w));
+  assert.match(register().error.error, /differs from its committed snapshot/);
+  git(w.repo, 'add', '-A', '--', w.source);
+  assert.match(register().error.error, /has staged changes/);
+  assert.deepEqual(fs.readFileSync(registry(w)), state);
+  assert.equal(fs.existsSync(marker(w.repo)), false);
+  assert.equal(JSON.parse(fs.readFileSync(marker(w.liveDir), 'utf8')).format, 1);
+
+  commitStagedGraph(w);
+  const other = path.join(w.repo, 'other.txt');
+  fs.writeFileSync(other, 'unrelated staged change\n');
+  git(w.repo, 'add', '--', other);
+  const before = gitState(w.repo);
+  good(register());
+  assert.deepEqual(gitState(w.repo), before);
+  assert.match(w.node('A').notes, /dirty detached change/);
+});
+
+test('registration accepts Git-normalized CRLF graph bytes against an LF commit', (t) => {
+  const w = world(t);
+  git(w.repo, 'config', 'core.autocrlf', 'true');
+  const relative = 'nodes/a.json';
+  const file = path.join(w.plan, relative);
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/\r?\n/g, '\r\n'));
+  stageAndCommit(w);
+  assert.match(fs.readFileSync(path.join(w.source, relative), 'utf8'), /\r\n/);
+  assert.doesNotMatch(git(w.repo, 'show', `HEAD:docs/roadmap/${relative}`), /\r\n/);
+  good(w.in(w.repo, ...registration(w)));
+  good(w.root('history', '--verify'));
+});
+
+test('a legacy active claim outside a linked worktree blocks cutover without changing claims', (t) => {
+  const w = world(t);
+  good(w.root('claim', 'take', 'A', '--worktree', w.code, '--branch', 'main'));
+  const linked = w.claim('B');
+  const claimFile = path.join(git(w.code, 'rev-parse', '--absolute-git-dir'), 'plan-claim.json');
+  const snapshot = () => [fs.readFileSync(registry(w)), fs.readFileSync(claimFile), good(w.root('claim', 'list'))];
+  stageAndCommit(w);
+  const before = snapshot();
+  const blocked = w.in(w.repo, ...registration(w));
+  assert.deepEqual([blocked.error.code, blocked.error.nodes], ['primary-claim-worktree', ['A']]);
+  assert.deepEqual(snapshot(), before);
+  assert.equal(fs.existsSync(marker(w.repo)), false);
+  assert.equal(JSON.parse(fs.readFileSync(marker(w.liveDir), 'utf8')).format, 1);
+
+  good(w.root('claim', 'drop', 'A', '--note', 'resolve legacy assignment', '--force'));
+  good(w.in(w.repo, ...registration(w)));
+  good(w.in(linked, 'update', '--note', 'preserved linked claim'));
+  assert.match(w.node('B').notes, /preserved linked claim/);
 });

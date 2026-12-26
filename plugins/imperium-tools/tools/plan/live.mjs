@@ -7,12 +7,13 @@
 // A live copy can be a detached sparse worktree or a graph in the primary checkout on main.
 import fs from 'node:fs';
 import path from 'node:path';
+import { activeClaims } from './claims.mjs';
 import { git, realPath, repositoryAround, worktreeOf } from './git.mjs';
 import { HISTORY_FILE } from './history.mjs';
-import { compareCutover, isPrimary, matchesPrimaryMarker, primaryLocation, PRIMARY_BASE, PRIMARY_BRANCH, PRIMARY_MARKER_FORMAT, PRIMARY_MODE, validPrimaryEntry } from './live-primary.mjs';
+import { compareCutover, isPrimary, matchesPrimaryMarker, primaryLocation, PRIMARY_BASE, PRIMARY_BRANCH, PRIMARY_MARKER_FORMAT, PRIMARY_MODE, validPrimaryEntry, verifyPrimaryBaseline } from './live-primary.mjs';
 import { attempt, err, ok, usageErr } from './result.mjs';
 import { notAllowed } from './rights.mjs';
-import { planKey, stateDir } from './state.mjs';
+import { planKey, stateDir, withStore } from './state.mjs';
 import { holdLock, withLock } from './store.mjs';
 
 /** Exit code when a command would write to a branch's own copy of a plan that has a live one. */
@@ -380,6 +381,20 @@ function savePrimary(ctx, entry, source, at, old, plans) {
   });
 }
 
+function eligibleClaims(env, key) {
+  return withStore(env, key, (db) => {
+    const blockers = activeClaims(db).filter(({ worktree }) => {
+      const current = worktreeOf(worktree);
+      const at = current.value;
+      return !current.ok || !at || at.top !== worktree || at.gitDir === at.commonDir;
+    }).map(({ node }) => node);
+    return blockers.length ? {
+      ...err(`primary registration requires active claims in linked worktrees. Resolve the claims for ${blockers.join(', ')} before moving the plan`),
+      data: { code: 'primary-claim-worktree', nodes: blockers },
+    } : ok(null);
+  });
+}
+
 function switchToPrimary(ctx, at, source, plans) {
   const old = worktreeOf(source.plan);
   if (!old.ok) return old;
@@ -392,6 +407,10 @@ function switchToPrimary(ctx, at, source, plans) {
   if (!baseline.ok) return baseline;
   const same = compareCutover(source.plan, at.plan);
   if (!same.ok) return same;
+  const eligible = eligibleClaims(ctx.env, source.key);
+  if (!eligible.ok) return eligible;
+  const committed = verifyPrimaryBaseline(at, same.value);
+  if (!committed.ok) return committed;
   return savePrimary(ctx, {
     key: source.key, name: source.name, worktree: at.top, plan: at.plan,
     base: PRIMARY_BASE, mode: PRIMARY_MODE, branch: PRIMARY_BRANCH, auditBase: baseline.value,

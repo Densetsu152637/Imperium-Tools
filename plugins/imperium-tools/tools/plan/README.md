@@ -58,7 +58,7 @@ Every command takes `--plan <dir>`. An edit either changes the plan or changes n
 | `oversplit` | Chains of pending, non-security `pr` nodes in one group with overlapping paths, joined by direct dependencies, each with at most 2 acceptance items. Prints the `merge` command for each and changes nothing. A chain whose merge would be refused is left out. |
 | `check [--strict]` | Schema, unknown dependencies (an alias or a moved node is named), self edges, cycles (reported as a path), duplicate IDs, alias completeness (every ID a merge retired still resolves), unknown groups and gate targets, and size sanity (warnings: a `pr` node without a size, a large minor set, a done node with unchecked items). Warnings fail only with `--strict`. |
 | `live init`, `live list`, `history` | [One live plan](#one-live-plan-for-many-worktrees) and who changed what in it. |
-| `live register-primary --plan <folder> --name <existing name> --as root` | [Move a registered live plan into the primary checkout](primary.md). |
+| `live register-primary --plan <folder> --name <existing name> --as root` | [Move a registered live plan into the primary checkout](primary.md) after committing the graph snapshot on local main. |
 | `publish`, `history --verify`, `live adopt --from <folder> --dry-run` | [Publish a detached live plan](#publishing-the-live-plan), audit a live plan, or compare another copy. |
 | `claim ...`, `update` | [Claims](#claims) and what an agent reports about its own node. |
 | `repair [--keep-current --note <why>]` | Show what an interrupted change left, or keep the files as they are and forget that change. See [interrupted changes](#interrupted-changes). |

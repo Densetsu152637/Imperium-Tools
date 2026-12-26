@@ -1,7 +1,8 @@
 // Identity and byte-for-byte cutover checks for a live plan kept in the primary checkout.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { git, realPath, worktreeOf } from './git.mjs';
+import { git, gitWith, realPath, worktreeOf } from './git.mjs';
 import { HISTORY_FILE } from './history.mjs';
 import { isPlanFile } from './plan-git.mjs';
 import { attempt, err, ok } from './result.mjs';
@@ -62,14 +63,88 @@ export function compareCutover(source, target) {
   const compared = attempt(() => {
     const a = cutoverFiles(source);
     const b = cutoverFiles(target);
-    if (!a.ok || !b.ok || !a.value || !b.value || JSON.stringify(a.value) !== JSON.stringify(b.value)) return 'the plan file sets differ or cannot be read';
+    if (!a.ok || !b.ok || !a.value || !b.value || JSON.stringify(a.value) !== JSON.stringify(b.value)) return err('the plan file sets differ or cannot be read');
+    const graph = new Map();
     for (const name of a.value) {
       const [old, next] = [source, target].map((dir) => path.join(dir, name));
-      if (![old, next].every((file) => fs.lstatSync(file).isFile())) return `${name} must be a regular file in both copies`;
-      if (!fs.readFileSync(old).equals(fs.readFileSync(next))) return `${name} differs between the two copies`;
+      if (![old, next].every((file) => fs.lstatSync(file).isFile())) return err(`${name} must be a regular file in both copies`);
+      const bytes = fs.readFileSync(next);
+      if (!fs.readFileSync(old).equals(bytes)) return err(`${name} differs between the two copies`);
+      if (isPlanFile(name)) graph.set(name, bytes);
     }
-    return null;
+    return ok(graph);
   });
-  if (!compared.ok) return compared;
-  return compared.value ? err(compared.value) : ok(null);
+  return compared.ok ? compared.value : compared;
+}
+
+function scopedEntries(at, args, format) {
+  const qualify = (name) => `${at.inside}/${name}`;
+  const paths = ['plan.json', 'policy.json', 'nodes', HISTORY_FILE].map(qualify);
+  const result = gitWith(at.top, { noLazyFetch: true }, '--no-optional-locks', '--literal-pathspecs', ...args, '--', ...paths);
+  if (!result.ok) return result;
+  const entries = new Map();
+  for (const row of result.value.split('\0').filter(Boolean)) {
+    const tab = row.indexOf('\t');
+    const full = row.slice(tab + 1);
+    if (tab < 0 || !full.startsWith(`${at.inside}/`)) return err('Git returned a path outside the primary graph scope');
+    const name = full.slice(at.inside.length + 1);
+    if (name === HISTORY_FILE) return err('the private plan history must stay outside the primary commit and index');
+    if (!isPlanFile(name)) continue;
+    const oid = format.exec(row.slice(0, tab))?.[1];
+    if (!oid || !OID.test(oid) || entries.has(name)) return err('the primary graph must use regular tracked files and ordinary index entries');
+    entries.set(name, oid);
+  }
+  return ok(entries);
+}
+
+const sameEntries = (a, b) => a.size === b.size && [...a].every(([name, oid]) => b.get(name) === oid);
+const blob = (bytes, algorithm) => createHash(algorithm).update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+function matchesWriterBytes(graph, tree, algorithm) {
+  return graph.size === tree.size && [...graph].every(([name, bytes]) => {
+    const oid = tree.get(name);
+    return oid === blob(bytes, algorithm) || oid === blob(Buffer.from(bytes.toString('utf8').replace(/\r\n/g, '\n')), algorithm);
+  });
+}
+
+function gitNormalized(at, names) {
+  const files = names.map((name) => `${at.inside}/${name}`);
+  if (files.some((name) => /[\r\n]/.test(name) || name.startsWith('"'))) return err('the primary graph has a filename that cannot be verified');
+  const hashed = gitWith(at.top, { input: `${files.join('\n')}\n`, noLazyFetch: true }, 'hash-object', '--stdin-paths');
+  if (!hashed.ok) return hashed;
+  const oids = hashed.value.trim().split(/\r?\n/);
+  return oids.length === names.length ? ok(new Map(names.map((name, index) => [name, oids[index]]))) : err('Git did not verify every primary graph file');
+}
+
+function mainHead(at) {
+  const branch = git(at.top, 'symbolic-ref', '--quiet', 'HEAD');
+  return branch.ok && branch.value === PRIMARY_BRANCH
+    ? git(at.top, 'rev-parse', '--verify', `${PRIMARY_BRANCH}^{commit}`)
+    : err('the primary checkout must stay on main during registration');
+}
+
+const scopedIndex = (at) => scopedEntries(at, ['ls-files', '-v', '--stage', '-z'], /^H 100644 ([0-9a-f]+) 0$/);
+
+/** Compare the committed tree, scoped index and exact staged graph before authorizing primary writes. */
+export function verifyPrimaryBaseline(at, graph) {
+  const head = mainHead(at);
+  if (!head.ok) return head;
+  const tree = scopedEntries(at, ['ls-tree', '-r', '-z', head.value], /^100644 blob ([0-9a-f]+)$/);
+  if (!tree.ok) return tree;
+  const index = scopedIndex(at);
+  if (!index.ok) return index;
+  if (!sameEntries(index.value, tree.value)) return err('the primary graph has staged changes; commit the exact graph before registration');
+  const algorithm = head.value.length === 64 ? 'sha256' : 'sha1';
+  const normalized = gitNormalized(at, [...graph.keys()]);
+  if (!normalized.ok) return normalized;
+  if (!sameEntries(normalized.value, tree.value) || !matchesWriterBytes(graph, tree.value, algorithm)) {
+    return err('the primary graph differs from its committed snapshot; commit the exact graph before registration');
+  }
+  const finalIndex = scopedIndex(at);
+  if (!finalIndex.ok) return finalIndex;
+  const finalHead = mainHead(at);
+  if (!finalHead.ok) return finalHead;
+  return finalHead.value === head.value && sameEntries(finalIndex.value, tree.value)
+    ? ok(null)
+    : err('main or the graph index changed during registration; pause Git changes and retry');
 }

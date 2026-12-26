@@ -8,8 +8,8 @@ import { test } from 'node:test';
 import { runGh } from '../../plugins/imperium-tools/tools/plan/github.mjs';
 import { resolveOrigin } from '../../plugins/imperium-tools/tools/plan/origin.mjs';
 import { makeTmp, rmTmp } from './helpers.mjs';
-import { filesIn, git, good, makeBystander } from './live-helpers.mjs';
-import { answerTo, BRANCH, makePublishWorld, note, refs, state, tip } from './publish-helpers.mjs';
+import { filesIn, git, good, makeBystander, writeUndoJournal } from './live-helpers.mjs';
+import { answerTo, BRANCH, fakeGh, makePublishWorld, note, refs, state, tip } from './publish-helpers.mjs';
 import { items } from './shared-helpers.mjs';
 
 const ABC = [{ id: 'A', acceptance: items('A', 2) }, { id: 'B' }, { id: 'C' }];
@@ -185,3 +185,59 @@ for (const step of ['plan released', 'pushed']) {
     assert.equal(w.gh().calls.some((args) => args[0] === 'pr' && ['edit', 'create'].includes(args[1])), false);
   });
 }
+
+test('attachment after fetch prevents recovery of a pending graph transaction', (t) => {
+  const w = makePublishWorld(t, ABC);
+  writeUndoJournal(w.plan);
+  const graph = filesIn(w.plan);
+  const before = git(w.remote, 'for-each-ref');
+  const result = w.publish([], { onStep: (step) => {
+    if (step === 'fetched') git(w.liveDir, 'checkout', '-qb', 'attached-after-fetch');
+  } });
+  assert.equal(result.data?.code, 'publish-attached');
+  assert.deepEqual(filesIn(w.plan), graph);
+  assert.equal(git(w.remote, 'for-each-ref'), before);
+  assert.deepEqual(w.gh().pulls, []);
+});
+
+test('attachment while discard acquires the graph lock prevents recovery', (t) => {
+  const w = makePublishWorld(t, ABC);
+  writeUndoJournal(w.plan);
+  const graph = filesIn(w.plan);
+  const lock = path.join(w.plan, '.plan.lock');
+  const write = fs.writeFileSync;
+  let attached = false;
+  const mock = t.mock.method(fs, 'writeFileSync', (file, ...args) => {
+    if (file === lock && !attached) {
+      attached = true;
+      git(w.liveDir, 'checkout', '-qb', 'attached-at-discard');
+    }
+    return write(file, ...args);
+  });
+  try {
+    assert.equal(w.publish(['--discard', 'A', '--note', 'refused']).data?.code, 'publish-attached');
+  } finally {
+    mock.mock.restore();
+  }
+  assert.equal(attached, true);
+  assert.deepEqual(filesIn(w.plan), graph);
+});
+
+test('attachment during the second visibility check prevents the Git push', (t) => {
+  const w = makePublishWorld(t, ABC);
+  note(w, 'A', 'held back');
+  const before = git(w.remote, 'for-each-ref');
+  const gh = fakeGh(w.ghFile);
+  let visibilityChecks = 0;
+  const result = w.publish([], { github: (args) => {
+    if (args[0] === 'repo' && args[1] === 'view' && ++visibilityChecks === 2) {
+      git(w.liveDir, 'checkout', '-qb', 'attached-at-visibility');
+    }
+    return gh(args);
+  } });
+  assert.equal(visibilityChecks, 2);
+  assert.equal(result.data?.code, 'publish-attached');
+  assert.equal(result.data.pushed, false);
+  assert.equal(git(w.remote, 'for-each-ref'), before);
+  assert.deepEqual(w.gh().pulls, []);
+});
