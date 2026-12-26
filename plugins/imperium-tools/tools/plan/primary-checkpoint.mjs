@@ -21,8 +21,10 @@ export function readCheckpoint(site) {
   const item = read.value;
   const valid = (file) => typeof file?.name === 'string' && site.isGraphFile(file.name) && (file.before === null || oid(file.before)) &&
     ((file.after === null && file.disk === null) || (oid(file.after) && oid(file.disk)));
+  const isOwned = (name) => item.files.some((file) => file.name === name);
   return item?.format === 2 && oid(item.parent) && Array.isArray(item.files) && item.files.every(valid) &&
-    new Set(item.files.map(({ name }) => name)).size === item.files.length ? read : err('the primary roadmap checkpoint is malformed. Inspect ' + site.marker + ' and move it out of the .git folder before retrying');
+    new Set(item.files.map(({ name }) => name)).size === item.files.length &&
+    (item.replaced === undefined || (Array.isArray(item.replaced) && item.replaced.every(isOwned))) ? read : err('the primary roadmap checkpoint is malformed. Inspect ' + site.marker + ' and move it out of the .git folder before retrying');
 }
 
 export function updateGraph(base, updates) {
@@ -38,6 +40,28 @@ export function ownedFiles(base, goal) {
   return [...new Set([...base.keys(), ...goal.keys()])].sort().filter((name) => base.get(name) !== goal.get(name))
     .map((name) => ({ name, before: base.get(name) ?? null, after: goal.get(name) ?? null }));
 }
+
+/** The paths of a recorded batch that still wait and would replace a newer version on main. */
+function waitingReplaced(checkpoint, base) {
+  const after = new Map(checkpoint?.files.map((file) => [file.name, file.after]));
+  return (checkpoint?.replaced ?? []).filter((name) => (base.get(name) ?? null) !== after.get(name));
+}
+
+/** The same paths for the current record and the changes now to be recorded, together with newly found ones. */
+export function replacedPaths(checkpoint, base, goal, found = []) {
+  return [...new Set([...waitingReplaced(checkpoint, base), ...found])].filter((name) => base.get(name) !== goal.get(name)).sort();
+}
+
+/** The paths to warn about, read from the record alone, for a graph that cannot be verified yet. */
+export function recordedReplaced(site) {
+  const saved = readCheckpoint(site);
+  if (!saved.ok) return saved;
+  const base = treeGraph(site, site.parent);
+  return base.ok ? ok(waitingReplaced(saved.value, base.value)) : base;
+}
+
+export const replacedWarnings = (names) =>
+  names.map((name) => 'local main has a newer ' + name + '; compare the two before you commit the batch');
 
 /**
  * Where the recorded batch stands on the current main: { state, files still waiting for a commit }. Only the owned paths count,
@@ -94,11 +118,17 @@ export function inspectPrimaryBatch(site, { interrupted = null } = {}) {
   const unguarded = (graph) => new Map([...graph].filter(([name]) => !guarded.has(name)));
   const clean = cleanGraph(site, unguarded(disk), unguarded(expected));
   if (!clean.ok) return clean;
-  return clean.value ? ok({ base, expected, disk, state }) : adoptable('the primary roadmap has edits outside the verified batch');
+  return clean.value ? ok({ base, expected, disk, state, replaced: replacedPaths(saved.value, base, expected) }) : adoptable('the primary roadmap has edits outside the verified batch');
 }
 
-/** Record only verified batch paths. The marker is local Git metadata and never enters the working index. */
-export function storePrimaryBatch(site, base, goal, disk) {
+/**
+ * Record only verified batch paths. The marker is local Git metadata and never enters the working index. Paths that would replace
+ * a newer version on main stay marked until they are committed; `found` adds new ones.
+ */
+export function storePrimaryBatch(site, base, goal, disk, found = []) {
+  const recorded = readCheckpoint(site);
+  if (!recorded.ok) return recorded;
+  const replaced = replacedPaths(recorded.value, base, goal, found);
   const files = ownedFiles(base, goal).map((file) => ({
     ...file, disk: file.after === null ? null : blobId(disk.get(file.name), site.parent),
   }));
@@ -108,7 +138,7 @@ export function storePrimaryBatch(site, base, goal, disk) {
       return files;
     }
     const temp = site.marker + '.' + randomUUID() + '.tmp';
-    fs.writeFileSync(temp, JSON.stringify({ format: 2, parent: site.parent, files }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    fs.writeFileSync(temp, JSON.stringify({ format: 2, parent: site.parent, files, ...(replaced.length ? { replaced } : {}) }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
     fs.renameSync(temp, site.marker);
     return files;
   });

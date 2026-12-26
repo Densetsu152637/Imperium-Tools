@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { checkPlan } from './check.mjs';
 import { recordPrimaryRepair } from './primary-audit.mjs';
-import { observePrimary, ownedFiles, readCheckpoint, storePrimaryBatch } from './primary-checkpoint.mjs';
+import { observePrimary, ownedFiles, readCheckpoint, replacedPaths, replacedWarnings, storePrimaryBatch } from './primary-checkpoint.mjs';
 import { releasePrimaryFiles } from './primary-files.mjs';
 import { canonicalGraph, sameGraph, treeGraph } from './primary-git.mjs';
 import { err, ok } from './result.mjs';
@@ -56,20 +56,22 @@ export function adoptPrimary(ctx, site, seen, note) {
   const again = observePrimary(site, { allowTransaction: true });
   if (!again.ok) return again;
   if (!sameGraph(disk, again.value.disk)) return err('the current roadmap bytes changed while verifying the repair');
-  const names = [...seen.files, ...(recorded.value?.files ?? []), ...ownedFiles(base, goal.value)].map(({ name }) => name);
+  const pending = ownedFiles(base, goal.value);
+  const newer = replacedOnMain(site, seen.journal?.parent ?? recorded.value?.parent, base, pending);
+  const replaced = replacedPaths(recorded.value, base, goal.value, newer);
+  const names = [...seen.files, ...(recorded.value?.files ?? []), ...pending].map(({ name }) => name);
   const files = [...new Set(names)].sort().map((name) => ({ name, state: 'adopted' }));
-  const audit = recordPrimaryRepair(ctx, site, { journal: seen.journal, files }, disk, note);
+  const audit = recordPrimaryRepair(ctx, site, { journal: seen.journal, files, replaced }, disk, note);
   if (!audit.ok) return err('could not record the repair in private history; nothing was released: ' + audit.error);
-  const saved = storePrimaryBatch(site, base, goal.value, disk);
+  const saved = storePrimaryBatch(site, base, goal.value, disk, replaced);
   if (!saved.ok) return saved;
   const released = release(site, seen.journal);
   if (!released.ok) return released;
-  const replaced = replacedOnMain(site, seen.journal?.parent ?? recorded.value?.parent, base, saved.value);
   return ok({
     text: [
       'Kept the current roadmap files as they are and recorded them as the batch on ' + site.parent + '.',
       ...saved.value.map(({ name }) => name),
-      ...replaced.map((name) => 'local main has a newer ' + name + '; compare the two before you commit the batch'),
+      ...replacedWarnings(replaced),
       ...released.value.map((file) => 'recovery copy kept at ' + file),
     ].join('\n'),
     data: { verdict: 'adopted', parent: site.parent, files: saved.value, copies: released.value, replaced },

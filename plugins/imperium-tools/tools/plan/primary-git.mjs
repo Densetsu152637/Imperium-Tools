@@ -8,8 +8,9 @@ import { TXN_FILE } from './transaction.mjs';
 
 const MAIN = 'refs/heads/main';
 const NODE = /^nodes\/[a-z0-9._-]+\.json$/;
+// Not AUTO_MERGE: Git leaves it behind after a finished rebase, cherry-pick or revert, and each unfinished one has another file.
 const OPERATION_FILES = [
-  'index.lock', 'HEAD.lock', 'refs/heads/main.lock', 'MERGE_HEAD', 'MERGE_MSG', 'MERGE_AUTOSTASH', 'AUTO_MERGE',
+  'index.lock', 'HEAD.lock', 'refs/heads/main.lock', 'MERGE_HEAD', 'MERGE_MSG', 'MERGE_AUTOSTASH',
   'SQUASH_MSG', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer', 'BISECT_START',
 ];
 const relative = (dir, file) => path.relative(dir, file).split(path.sep).join('/');

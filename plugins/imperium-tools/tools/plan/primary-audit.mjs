@@ -23,6 +23,7 @@ function recoveredNode(site, name, bytes, prior) {
 
 /**
  * An `adopted` file is recorded when its last known revision differs, or when it has none. For the other states see primaryFileStates.
+ * `seen.replaced` names kept files that are older than their version on main; each gets an entry, so the node's history shows it.
  * A failed or repeated repair leaves the same audit identity, so retries can finish the journal without duplicate entries.
  */
 export function recordPrimaryRepair(ctx, site, seen, disk, note) {
@@ -35,14 +36,18 @@ export function recordPrimaryRepair(ctx, site, seen, disk, note) {
     return (state === 'adopted' || previous !== undefined) && previous !== (bytes ? nodeRevision(bytes) : null);
   });
   const last = lines.at(-1);
+  const relative = (name) => name.slice(site.qualify('').length);
+  const replaced = seen.replaced?.length ? { replaced: seen.replaced.map(relative) } : {};
+  const isSameWarning = JSON.stringify(last?.replaced) === JSON.stringify(replaced.replaced);
   const isAdoption = seen.files.every(({ state }) => state === 'adopted');
-  if (isAdoption && !changed.length && last?.command === 'repair' && last.note === note) return ok(null);
-  const nodes = changed.filter(({ name }) => name !== planName)
+  if (isAdoption && !changed.length && last?.command === 'repair' && last.note === note && isSameWarning) return ok(null);
+  const entries = seen.files.filter((file) => changed.includes(file) || seen.replaced?.includes(file.name));
+  const nodes = entries.filter(({ name }) => name !== planName)
     .map(({ name }) => recoveredNode(site, name, disk.get(name), prior));
-  const plan = changed.some(({ name }) => name === planName) ? { plan: ['recovered'], planAfter: nodeRevision(disk.get(planName)) } : {};
+  const plan = entries.some(({ name }) => name === planName) ? { plan: ['recovered'], planAfter: nodeRevision(disk.get(planName)) } : {};
   const identity = [site.parent, seen.journal?.scratch ?? null, seen.files.map(({ name }) => name),
-    nodes.map(({ id, after }) => [id, after]), plan.planAfter ?? null, note];
+    nodes.map(({ id, after }) => [id, after]), plan.planAfter ?? null, note, ...(replaced.replaced ?? [])];
   const repair = nodeRevision(JSON.stringify(identity));
   if (last?.repair === repair) return ok(null);
-  return appendHistory(site.dir, { v: 1, at: ctx.now.toISOString(), ...ctx.who, command: 'repair', repair, note, nodes, ...plan });
+  return appendHistory(site.dir, { v: 1, at: ctx.now.toISOString(), ...ctx.who, command: 'repair', repair, note, nodes, ...plan, ...replaced });
 }

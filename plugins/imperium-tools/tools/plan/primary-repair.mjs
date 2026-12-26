@@ -5,7 +5,7 @@ import { err, ok } from './result.mjs';
 import { withLock } from './store.mjs';
 import { forgetTransaction, hasTransaction, inspectTransaction } from './transaction.mjs';
 import { canonicalBlobId, sameGraph } from './primary-git.mjs';
-import { inspectPrimaryBatch, ownedFiles, storePrimaryBatch, updateGraph } from './primary-checkpoint.mjs';
+import { inspectPrimaryBatch, ownedFiles, recordedReplaced, replacedWarnings, storePrimaryBatch, updateGraph } from './primary-checkpoint.mjs';
 import { finishPrimaryFiles, primaryFileStates, readPrimaryJournal, verifyPrimaryCopies } from './primary-files.mjs';
 
 function inspectJournal(site) {
@@ -24,7 +24,7 @@ function inspectJournal(site) {
 function readyBatch(ctx, site, keep, note) {
   const batch = inspectPrimaryBatch(site);
   if (!batch.ok) return keep && batch.isAdoptable ? adoptPrimary(ctx, site, { journal: null, files: [] }, note) : batch;
-  const { state, base, expected, disk } = batch.value;
+  const { state, base, expected, disk, replaced } = batch.value;
   if (keep && ['moved', 'committed'].includes(state)) {
     const settled = storePrimaryBatch(site, base, expected, disk);
     if (!settled.ok) return settled;
@@ -41,8 +41,8 @@ function readyBatch(ctx, site, keep, note) {
     if (current.value !== after) return err('Git conversion for the roadmap changed after it was saved: ' + name);
   }
   return ok({
-    text: ['The verified primary roadmap batch is ready for a coordinator commit.', ...files.map(({ name }) => name)].join('\n'),
-    data: { verdict: 'batch', parent: site.parent, files },
+    text: ['The verified primary roadmap batch is ready for a coordinator commit.', ...files.map(({ name }) => name), ...replacedWarnings(replaced)].join('\n'),
+    data: { verdict: 'batch', parent: site.parent, files, replaced },
   });
 }
 
@@ -76,9 +76,11 @@ function keepInterrupted(ctx, site, seen, note) {
   if (!audit.ok) return err('could not record the repair in private history; the transaction is still pending: ' + audit.error);
   const closed = seen.journal ? finishPrimaryFiles(site, seen.journal) : forgetTransaction(site.dir);
   if (!closed.ok) return closed;
+  const replaced = recordedReplaced(site);
+  if (!replaced.ok) return replaced;
   return ok({
-    text: 'Kept the checked primary graph and recorded its coordinator batch.',
-    data: { verdict: 'kept', parent: site.parent, files: saved.value },
+    text: ['Kept the checked primary graph and recorded its coordinator batch.', ...replacedWarnings(replaced.value)].join('\n'),
+    data: { verdict: 'kept', parent: site.parent, files: saved.value, replaced: replaced.value },
   });
 }
 
@@ -95,14 +97,16 @@ export function repairPrimary(ctx, keep, note) {
     if (keep) return keepInterrupted(ctx, site, seen.value, note);
     const { journal } = seen.value;
     const moved = hasMoved(site, journal);
+    const replaced = recordedReplaced(site);
     return ok({
       text: [
         ...(moved ? ['Local main moved from ' + journal.parent + ' to ' + site.parent + ' after this write began.'] : []),
         ...seen.value.files.map(({ name, state, original, candidate }) =>
           [name + ': ' + state, ...(original ? ['original at ' + original] : []), ...(candidate ? ['candidate at ' + candidate] : [])].join('; ')),
+        ...(replaced.ok ? replacedWarnings(replaced.value) : [replaced.error]),
         'Review the current files and recovery copies. Retain a valid graph with repair --as root --keep-current --note <why>.',
       ].join('\n'),
-      data: { verdict: 'interrupted', parent: site.parent, files: seen.value.files, ...(moved ? { recordedParent: journal.parent } : {}) },
+      data: { verdict: 'interrupted', parent: site.parent, files: seen.value.files, replaced: replaced.value ?? [], ...(moved ? { recordedParent: journal.parent } : {}) },
     });
   }, locked);
 }

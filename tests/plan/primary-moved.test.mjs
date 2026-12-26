@@ -148,6 +148,86 @@ test('an owned path that someone else changed on main is refused, then adopted w
   unrelated(w);
 });
 
+test('the warning about a newer version on main lasts until the batch is committed', (t) => {
+  const w = seed(t);
+  const warning = /local main has a newer .*a\.json; compare the two before you commit/;
+  mustEdit(w, 'A', 'Mine');
+  commitElsewhere(w, 'A', 'Theirs');
+  adopt(w);
+  const history = w.text('history', 'A').value.split('\n');
+  assert.match(history.at(-1), /repair .*kept over a newer version on main: nodes\/a\.json/);
+  assert.match(w.text('repair').value, warning);
+  mustEdit(w, 'B', 'Another save');
+  mustEdit(w, 'A', 'Mine again');
+  commitUnrelated(w);
+  assert.match(w.text('repair').value, warning);
+  assert.match(w.text(...ADOPT).value, warning);
+  assert.match(edit(w, 'B', 'Candidate', { onStep: (step) => {
+    if (step === 'change') throw new Error('interrupted');
+  } }).error, /interrupted/);
+  assert.match(w.text('repair').value, warning);
+  assert.match(w.text(...ADOPT).value, warning);
+  assert.deepEqual(batch(w).replaced, [nodePath('A')]);
+  commitPath(w, nodePath('A'));
+  assert.deepEqual(adopt(w).replaced, [], 'the half that still waits has no newer version');
+  assert.doesNotMatch(w.text('repair').value, warning);
+  commitPath(w, nodePath('B'));
+  mustEdit(w, 'A', 'Next batch');
+  assert.deepEqual(batch(w).replaced, []);
+  unrelated(w);
+});
+
+test('a finished rebase, cherry-pick or revert does not block saves, an unfinished one does', (t) => {
+  const w = seed(t);
+  withoutOtherWork(w);
+  const attempt = (...args) => { try { git(w.top, ...args); } catch { /* a conflict makes Git fail */ } };
+  const change = (name, content) => {
+    w.write(name, content);
+    commitPath(w, name, name + ' ' + content);
+    return w.head();
+  };
+  const autoMerge = path.join(w.top, '.git', 'AUTO_MERGE');
+  let saves = 0;
+  const saved = (label) => {
+    // Older Git versions remove the file themselves. The save has to work with it there.
+    if (!fs.existsSync(autoMerge)) fs.writeFileSync(autoMerge, git(w.top, 'rev-parse', 'HEAD^{tree}') + '\n');
+    const result = edit(w, 'A', 'Save ' + ++saves);
+    assert.ok(result.ok, label + ': ' + result.error);
+    commitPath(w, nodePath('A'));
+  };
+  const base = w.head();
+  git(w.top, 'switch', '-qc', 'side');
+  const picked = change('staged.txt', 'side\n');
+  git(w.top, 'switch', '-q', 'main');
+  change('unstaged.txt', 'main\n');
+  // The rebase comes first: it gives main's own commits new names, and a batch recorded on one of them would be refused for that.
+  git(w.top, 'rebase', '-q', 'side');
+  assert.notEqual(git(w.top, 'rev-parse', 'HEAD~1'), base);
+  saved('rebase');
+  git(w.top, 'revert', '--no-edit', picked);
+  saved('revert');
+  git(w.top, 'cherry-pick', picked);
+  saved('cherry-pick');
+
+  const conflicts = {
+    merge: ['merge', 'rival'], rebase: ['rebase', 'rival'], 'cherry-pick': ['cherry-pick', 'rival'], revert: ['revert', '--no-edit', 'older'],
+  };
+  git(w.top, 'switch', '-qc', 'rival');
+  change('unstaged.txt', 'rival\n');
+  git(w.top, 'switch', '-q', 'main');
+  change('unstaged.txt', 'one\n');
+  git(w.top, 'branch', 'older');
+  change('unstaged.txt', 'two\n');
+  for (const [name, args] of Object.entries(conflicts)) {
+    attempt(...args);
+    assert.match(git(w.top, 'status', '--porcelain'), /^(?:UU|AA) unstaged\.txt$/m, name + ' stops at a conflict');
+    const refused = edit(w, 'A', 'Must refuse');
+    assert.match(refused.error ?? '', /operation is pending|requires HEAD on local main/, name);
+    git(w.top, name, '--abort');
+  }
+  saved('after the aborts');
+});
+
 test('a later committed edit of an owned path stays when the coordinator adopts it', (t) => {
   const w = seed(t);
   mustEdit(w, 'A', 'Mine');

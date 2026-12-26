@@ -249,7 +249,7 @@ It stops with exit code 8 and changes nothing if one of the files was edited aft
 A plan registered in the primary checkout keeps its recovery copies and waits for the coordinator after every interruption. Its saved edits form a batch that the coordinator commits:
 
 - Other commits and merges on `main` do not disturb the batch. Once its paths on `main` match the batch it counts as committed; while they are unchanged it keeps waiting.
-- If those paths differ in another way, if the history of `main` was rewritten, or if files were edited by hand, edits are refused. Compare the files with `main`, then run `repair --as root --keep-current --note <why>`. It writes no plan file and makes the current files the new batch. It names the paths that have a newer version on `main`.
+- If those paths differ in another way, if the history of `main` was rewritten, or if files were edited by hand, edits are refused. Compare the files with `main`, then run `repair --as root --keep-current --note <why>`. It writes no plan file and makes the current files the new batch. It names the paths that have a newer version on `main`, in its output and in the history. Every `repair` repeats that warning until the batch is committed.
 - `repair` alone changes nothing. It lists the recovery copies of an interrupted write, also after `main` has moved. Copies that differ from the adopted files are kept, and their paths are printed.
 
 ## One live plan for many worktrees

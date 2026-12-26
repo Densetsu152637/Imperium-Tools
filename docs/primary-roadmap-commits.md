@@ -12,7 +12,8 @@ update records its normal audit line in the ignored `.plan.history.jsonl` file.
 
 Hold the roadmap writer slot for the whole handoff. Run
 `plan repair --plan @roadmap --json` and use its parent and files to verify the
-coherent batch. The text form lists the verified paths. Inspect the changes.
+coherent batch. The text form lists the verified paths and warns about each one
+that has a newer version on main; in the JSON form these are in `replaced`. Inspect the changes.
 Commit just those paths
 with your repository's ordinary Git command and hooks. For a new path, make it
 eligible for a path-limited commit with intent-to-add for that path only. The next
@@ -44,7 +45,10 @@ To adopt, compare the worktree files with main, correct them if needed and run
 must pass `check`. The command writes no graph file: it records every difference
 from main as the new batch, with a line in private history. It names each path
 that has a newer version on main, because committing the batch replaces that
-version. Until then the newer version stays in Git. Staged roadmap changes and a pending Git
+version. The batch record and the history line keep these paths, and every
+`plan repair` repeats the warning until the batch is committed or the kept file
+is the same as main's. Read it before you commit: afterwards the newer version is only in Git
+history. Staged roadmap changes and a pending Git
 operation still have to be resolved first.
 
 ## Interrupted graph write
