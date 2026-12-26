@@ -104,6 +104,10 @@ describe('--holds', () => {
   });
 });
 
+const requiredNode = (id, requirement) => newNode({
+  id, title: id, group: 'g', kind: 'task', acceptance: [{ text: 'Verify the input', done: false, origin: id, requires: [requirement] }],
+});
+
 describe('the page data', () => {
   test('states, waits and hold counts agree with graph.mjs', () => {
     const dir = mixed();
@@ -138,6 +142,48 @@ describe('the page data', () => {
   test('two repositories with the same short name keep their full names', () => {
     const dir = seed([add('A', '--repo', 'x/app'), add('B', '--repo', 'y/app'), add('C', '--repo', 'y/lib')]);
     assert.deepEqual(modelOf(dir).repos.map((r) => r.label), ['x/app', 'y/app', 'lib']);
+  });
+
+  test('the overview shows missing, retired and cyclic requirements together with check paths', () => {
+    const dir = seed([add('CYCLEB', '--kind', 'task')]);
+    const { plan } = load(dir);
+    const nodes = new Map([
+      ['CYCLEA', requiredNode('CYCLEA', { producer: 'CYCLEB' })],
+      ['CYCLEB', newNode({ id: 'CYCLEB', title: 'CYCLEB', group: 'g', kind: 'task', depends: ['CYCLEA'] })],
+      ['MISSING', requiredNode('MISSING', { producer: 'ABSENT' })],
+      ['RETIRED', requiredNode('RETIRED', { artifact: 'pkg', version: '1' })],
+    ]);
+    const artifacts = [{ artifact: 'pkg', version: '1', producer: 'CYCLEB', retired: true }];
+    fs.writeFileSync(path.join(dir, 'plan.json'), JSON.stringify({ ...plan, schema: 2, artifacts }));
+    for (const [id, node] of nodes) fs.writeFileSync(path.join(dir, 'nodes', `${id.toLowerCase()}.json`), JSON.stringify(node));
+    const { html, r } = page(dir);
+    const model = JSON.parse(embedded(html));
+    assert.deepEqual(r.notes, model.notices);
+    assert.equal(json(dir, 'check', '--strict').errors, 3);
+    const notice = model.notices.join('\n');
+    assert.match(notice, /The plan has 3 error\(s\).*Run check for full diagnostics/);
+    assert.match(notice, /CYCLEA check 1.*CYCLEA -> CYCLEB -> CYCLEA/);
+    assert.match(notice, /MISSING check 1.*MISSING -> ABSENT/);
+    assert.match(notice, /RETIRED check 1.*retired artifact pkg@1/);
+    assert.ok(model.items.every(({ state }) => state === 'waiting'));
+    assert.match(model.items.find(({ id }) => id === 'MISSING').reason, /MISSING -> ABSENT/);
+  });
+
+  test('the overview bounds both the number and length of previews, and retains the full item path', () => {
+    const { plan } = load(seed([add('A')]));
+    const chain = Array.from({ length: 9 }, (_, index) => `CYCLE-${index}-${'x'.repeat(44)}`);
+    const [start, next] = chain;
+    const loop = chain.slice(1).map((id, index) => newNode({ id, title: id, group: 'g', kind: 'task', depends: [chain[index + 2] ?? start] }));
+    const missing = Array.from({ length: 8 }, (_, index) => requiredNode(`MISSING-${index}`, { producer: 'ABSENT' }));
+    const nodes = new Map([requiredNode(start, { producer: next }), ...loop, ...missing].map((node) => [node.id, node]));
+    const model = buildModel({ plan: { ...plan, schema: 2 }, nodes });
+    const path = [...chain, start].join(' -> ');
+    assert.equal(model.notices.length, 3);
+    assert.match(model.notices[0], /9 error\(s\).*Showing 3 of 9.*Run check for full diagnostics/);
+    assert.ok(model.notices.some((notice) => notice.endsWith('...')));
+    assert.ok(model.notices.join('').length < 650);
+    assert.ok(model.items.find(({ id }) => id === start).reason.includes(path));
+    assert.ok(model.items.every(({ state }) => state === 'waiting'));
   });
 
   test('a plan with errors is shown with a warning, and a dependency cycle does not hang the page', () => {

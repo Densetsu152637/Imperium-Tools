@@ -6,7 +6,10 @@ import { byHolds, gatesHolding, holdCounts, openWaits, readyNodes } from '../gra
 import { nodeRepos, unknownReposNote } from '../repos.mjs';
 import { idCompare, uniqSorted } from '../result.mjs';
 import { buildSchedule } from '../schedule.mjs';
+import { clean } from '../text.mjs';
 
+const ERROR_PREVIEW_COUNT = 3;
+const ERROR_PREVIEW_LENGTH = 160;
 const STATE_OF = { done: 'done', 'in progress': 'active', 'in review': 'active', blocked: 'blocked', 'owner-deferred': 'deferred' };
 
 /** Why a pending item cannot start, beyond the open items it waits for; an empty string when those say it all. */
@@ -45,6 +48,21 @@ function toItem(plan, node, { ready, waits, holds, info, schedule }) {
   };
 }
 
+function errorNotices(errors, preferred) {
+  if (!errors.length) return [];
+  const ordered = [preferred, ...errors.filter(({ check }) => check !== undefined), ...errors].filter(Boolean);
+  const byKind = new Map();
+  for (const error of ordered) {
+    const kind = error.code.endsWith('cycle') ? 'cycle' : error.code;
+    if (!byKind.has(kind)) byKind.set(kind, error);
+  }
+  const previews = [...new Set([...byKind.values(), ...ordered])].slice(0, ERROR_PREVIEW_COUNT)
+    .map(({ message }) => clean(message, ERROR_PREVIEW_LENGTH));
+  const count = previews.length < errors.length ? ` Showing ${previews.length} of ${errors.length}.` : '';
+  const summary = `The plan has ${errors.length} error(s), so numbers may be wrong.${count} Run check for full diagnostics.`;
+  return [`${summary} ${previews[0]}`, ...previews.slice(1)];
+}
+
 /**
  * The page's data for a loaded plan. Items come in the page's one order: most open items held up first, then ID.
  * made: { madeAt, madeFrom } as given on the command line; without them the page does not say when it was made.
@@ -58,14 +76,14 @@ export function buildModel({ plan, nodes }, { madeAt = '', madeFrom = '' } = {},
   const groups = new Map(plan.groups.map((g) => [g.id, g.title]));
   const linkedErrors = schedule.findings.filter(({ code }) => code === 'external-cycle');
   const errors = [...checkPlan({ plan, nodes: all, problems: [] }).filter(({ level }) => level === 'error'), ...linkedErrors];
-  const first = linkedErrors.find(({ check }) => check !== undefined) ?? errors[0];
+  const preferred = linkedErrors.find(({ check }) => check !== undefined);
   return {
     title: plan.title, madeAt, madeFrom, items,
     repos: repoLabels(uniqSorted(items.flatMap((i) => i.repos))),
     groups: uniqSorted(all.map((n) => n.group)).map((id) => ({ id, title: groups.get(id) || id })),
     gates: plan.gates.filter((g) => g.open).map((g) => ({ id: g.id, title: g.title })),
     notices: [
-      errors.length ? `The plan has ${errors.length} error(s), so numbers may be wrong; run check. First: ${first.message}` : null,
+      ...errorNotices(errors, preferred),
       unknownReposNote(plan, all),
       ...(outside?.notes ?? []),
     ].filter(Boolean),
