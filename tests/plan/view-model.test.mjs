@@ -151,6 +151,8 @@ describe('the page data', () => {
       ['CYCLEA', requiredNode('CYCLEA', { producer: 'CYCLEB' })],
       ['CYCLEB', newNode({ id: 'CYCLEB', title: 'CYCLEB', group: 'g', kind: 'task', depends: ['CYCLEA'] })],
       ['MISSING', requiredNode('MISSING', { producer: 'ABSENT' })],
+      ['MISSING2', requiredNode('MISSING2', { producer: 'ABSENT2' })],
+      ['PLAIN', newNode({ id: 'PLAIN', title: 'PLAIN', group: 'g', kind: 'task', depends: ['GONE'] })],
       ['RETIRED', requiredNode('RETIRED', { artifact: 'pkg', version: '1' })],
     ]);
     const artifacts = [{ artifact: 'pkg', version: '1', producer: 'CYCLEB', retired: true }];
@@ -159,12 +161,13 @@ describe('the page data', () => {
     const { html, r } = page(dir);
     const model = JSON.parse(embedded(html));
     assert.deepEqual(r.notes, model.notices);
-    assert.equal(json(dir, 'check', '--strict').errors, 3);
+    assert.equal(json(dir, 'check', '--strict').errors, 5);
     const notice = model.notices.join('\n');
-    assert.match(notice, /The plan has 3 error\(s\).*Run check for full diagnostics/);
+    assert.match(notice, /The plan has 5 error\(s\).*Showing 3 of 5.*Run check for full diagnostics/);
     assert.match(notice, /CYCLEA check 1.*CYCLEA -> CYCLEB -> CYCLEA/);
     assert.match(notice, /MISSING check 1.*MISSING -> ABSENT/);
     assert.match(notice, /RETIRED check 1.*retired artifact pkg@1/);
+    assert.doesNotMatch(notice, /MISSING2|GONE/);
     assert.ok(model.items.every(({ state }) => state === 'waiting'));
     assert.match(model.items.find(({ id }) => id === 'MISSING').reason, /MISSING -> ABSENT/);
   });

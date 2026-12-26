@@ -117,8 +117,8 @@ test('check: a missing node is an error, an alias is followed, a cycle through b
   assert.match(cycle.message, /level/);
 });
 
-test('offline strict, ready and claim agree on a linked cycle with typed edges on both sides', (t) => {
-  const { game, engine } = fixture(t);
+test('offline strict, ready, claim and view agree on linked cycles and missing inputs', (t) => {
+  const { game, engine, tmp } = fixture(t);
   const revision = (repo) => repo.ok('revision').value;
   game.ok('migrate', '--if-revision', revision(game));
   game.ok(...DECLARE);
@@ -132,13 +132,20 @@ test('offline strict, ready and claim agree on a linked cycle with typed edges o
   engine.ok('add', 'bridge', '--title', 'Bridge', '--depends', 'mygame:level');
   engine.ok('set', 'audio', '--accept', 'Use the bridge', '--requires', 'producer:bridge', '--if-revision', revision(engine));
   engine.commit();
+  game.ok('add', 'missing', '--title', 'Missing input', '--kind', 'task', '--depends', 'engine:absent');
   game.commit();
 
   const result = game.ok('check', '--strict', '--json');
   assert.equal(result.code, 1);
-  const { path, check } = JSON.parse(result.value).findings.find((item) => item.code === 'external-cycle' && item.id === 'level' && item.check === 1);
-  assert.equal(check, 1);
-  assert.deepEqual(path, ['level', 'build', 'engine:audio', 'engine:bridge', 'level']);
+  const strict = JSON.parse(result.value);
+  const cycle = strict.findings.find((item) => item.code === 'external-cycle' && item.id === 'level' && item.check === 1);
+  assert.deepEqual(cycle.path, ['level', 'build', 'engine:audio', 'engine:bridge', 'level']);
+  const missing = strict.findings.filter(({ code }) => code === 'external-missing');
+  assert.equal(missing.length, 1);
+  const rendered = JSON.parse(game.ok('view', '--out', path.join(tmp, 'linked-errors.html'), '--json').value);
+  const notice = rendered.notices.join('\n');
+  assert.ok(notice.includes(`The plan has ${strict.errors} error(s)`));
+  assert.ok(notice.includes(missing[0].message));
   assert.deepEqual(JSON.parse(ready(game).value), []);
   const claim = game.call(['claim', 'take', 'level', '--worktree', game.root]);
   assert.equal(claim.ok, false);

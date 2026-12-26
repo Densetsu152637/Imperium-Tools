@@ -96,16 +96,16 @@ export function resolveProducer(index, id) {
     const owners = index.owners.get(name) ?? [];
     const moves = index.moves.get(name) ?? [];
     if (owners.length + moves.length > 1) {
-      unresolved ??= { problem: `ambiguous producer ${name}`, path };
+      unresolved ??= { failure: 'ambiguous-producer', problem: `ambiguous producer ${name}`, path };
       continue;
     }
     if (moves.length) {
-      unresolved ??= { problem: `producer ${name} moved to ${moves[0]}`, path: [...path, moves[0]] };
+      unresolved ??= { failure: 'moved-producer', problem: `producer ${name} moved to ${moves[0]}`, path: [...path, moves[0]] };
       continue;
     }
     const owner = owners[0];
     if (!owner) {
-      unresolved ??= { problem: `missing producer ${name}`, path };
+      unresolved ??= { failure: 'missing-producer', problem: `missing producer ${name}`, path };
       continue;
     }
     producers.add(owner);
@@ -121,10 +121,10 @@ function resolveReference(index, ref) {
   if ('producer' in ref) return resolveProducer(index, ref.producer);
   const key = artifactKey(ref);
   const records = index.artifacts.get(key) ?? [];
-  if (records.length > 1) return { problem: `ambiguous artifact ${key}`, path: [key] };
+  if (records.length > 1) return { failure: 'ambiguous-artifact', problem: `ambiguous artifact ${key}`, path: [key] };
   const [record] = records;
-  if (!record) return { problem: `missing artifact ${key}`, path: [key] };
-  if (record.retired) return { problem: `retired artifact ${key}`, path: [key] };
+  if (!record) return { failure: 'missing-artifact', problem: `missing artifact ${key}`, path: [key] };
+  if (record.retired) return { failure: 'retired-artifact', problem: `retired artifact ${key}`, path: [key] };
   const outcome = resolveProducer(index, record.producer);
   return outcome.problem ? { ...outcome, path: [key, ...outcome.path] } : outcome;
 }
@@ -150,7 +150,7 @@ export function checkReferences(index, items, depends, idPattern) {
       return legacyReferences(index, item, depends).map((reference) => ({ check, reference, legacy: true }));
     }
     const malformed = malformedRequirements(item, idPattern).map((field) => ({
-      check, reference: field, problem: `malformed ${field}; use an exact producer ID or artifact version`, path: [`check ${check}`, field],
+      check, reference: field, failure: 'malformed-requirement', problem: `malformed ${field}; use an exact producer ID or artifact version`, path: [`check ${check}`, field],
     }));
     const declared = Array.isArray(item.requires) ? item.requires.filter((ref) => validRequirements([ref], idPattern)) : [];
     return [...malformed, ...declared.map((ref) => ({ check, reference: ref.producer ?? artifactKey(ref), ...resolveReference(index, ref) }))];

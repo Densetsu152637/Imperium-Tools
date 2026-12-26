@@ -326,11 +326,9 @@ export function scheduleWithLinks(ctx, { plan, nodes }, outside = resolveExterna
   return buildSchedule(plan, nodes, links);
 }
 
-/** Findings of `check` about other plans; checkPlan has already refused undeclared names. */
-export function externalFindings(ctx, plan, nodeList) {
-  if (!Object.keys(plan.externalPlans ?? {}).length || externalProblems(plan.externalPlans).length) return [];
-  const nodes = new Map(nodeList.map((n) => [n.id, n]));
-  const outside = resolveExternal(ctx, plan, nodes.values());
+/** Findings from an already-resolved linked snapshot and its structural schedule. */
+export function linkedFindings(nodeList, outside, schedule) {
+  if (!outside) return [];
   const out = [];
   for (const [ref, e] of outside.info) {
     const source = outside.sources.get(e.plan);
@@ -339,8 +337,16 @@ export function externalFindings(ctx, plan, nodeList) {
     else if (!outside.nodes.has(ref)) out.push({ level: 'error', code: 'external-missing', message: `${by} depends on ${ref}: ${outside.why.get(ref)}` });
     else if (e.renamed) out.push({ level: 'warning', code: 'external-alias', message: e.renamed });
   }
-  out.push(...scheduleWithLinks(ctx, { plan, nodes }, outside).findings.filter(({ code }) => code === 'external-cycle'));
+  out.push(...schedule.findings.filter(({ code }) => code === 'external-cycle'));
   return out;
+}
+
+/** Findings of `check` about other plans; checkPlan has already refused undeclared names. */
+export function externalFindings(ctx, plan, nodeList) {
+  if (!Object.keys(plan.externalPlans ?? {}).length || externalProblems(plan.externalPlans).length) return [];
+  const nodes = new Map(nodeList.map((n) => [n.id, n]));
+  const outside = resolveExternal(ctx, plan, nodes.values());
+  return linkedFindings(nodeList, outside, scheduleWithLinks(ctx, { plan, nodes }, outside));
 }
 
 // --- the command -----------------------------------------------------------------------------------------------------

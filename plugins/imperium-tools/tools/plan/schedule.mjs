@@ -17,10 +17,10 @@ const plainEdge = (to) => ({ to });
 
 function referencesFor(index, id, items, base) {
   const refs = checkReferences(index, items, base.map(({ to }) => to), ID_RE);
-  const findings = refs.flatMap(({ check, reference, legacy, problem, path }) => {
+  const findings = refs.flatMap(({ check, reference, legacy, failure, problem, path }) => {
     const details = { check, reference, path: [id, ...(path ?? [reference])] };
     if (legacy) return [finding('warning', 'acceptance-review', id, `${label(id, check)}: review the legacy reference ${reference}`, details)];
-    if (problem) return [finding('error', 'acceptance-requirement', id, `${label(id, check)}: ${problem} (${details.path.join(' -> ')})`, details)];
+    if (problem) return [finding('error', 'acceptance-requirement', id, `${label(id, check)}: ${problem} (${details.path.join(' -> ')})`, { ...details, failure })];
     return [];
   });
   const edges = refs.flatMap(({ check, reference, producers = [] }) => producers.map((to) => ({ to, check, reference })));

@@ -22,7 +22,7 @@ Preconditions: a plan with open items in at least two repositories, one of which
 
 - Reloading or bookmarking the address at any step shows the same view, and Back returns to the previous one.
 - The numbers equal those of `ready` and `list --holds`.
-- When an acceptance check declares an unfinished producer, the producer appears under the item's waits and the item stays out of “Can start now.” The plan's error notice gives the total and previews up to three diagnostics. Affected pending items retain their full wait reasons.
+- When an acceptance check declares an unfinished producer, the producer appears under the item's waits and the item stays out of “Can start now.” The plan's error notice gives the total, including known missing linked inputs, and previews up to three diagnostics. It gives distinct numbered acceptance failures priority. Affected pending items retain their full wait reasons.
 
 ## Edge and error branches
 
@@ -50,7 +50,7 @@ Preconditions: a plan with open items in at least two repositories, one of which
 
 ## What changed
 
-- 2026-12-26. Steps 1–2 preview multiple errors while keeping the overview bounded. The full diagnostic remains in each affected pending item's wait reason and in `check`.
+- 2026-12-26. Steps 1–2 preview multiple errors while keeping the overview bounded. Distinct numbered failures take priority, and linked errors share the count from `check`. Full acceptance paths remain in affected pending items' wait reasons.
 
 - 2026-12-26. Steps 1–2 and 5–6 include acceptance requirements in the ready view, warnings and wait chains.
 

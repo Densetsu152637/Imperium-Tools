@@ -1,7 +1,7 @@
 // The data behind the page that `view` writes: what the plan says plus what graph.mjs works out from it. Pure and
 // deterministic; the page's own code only filters, walks and draws what is here.
 import { checkPlan } from '../check.mjs';
-import { describeRef } from '../external.mjs';
+import { describeRef, linkedFindings } from '../external.mjs';
 import { byHolds, gatesHolding, holdCounts, openWaits, readyNodes } from '../graph.mjs';
 import { nodeRepos, unknownReposNote } from '../repos.mjs';
 import { idCompare, uniqSorted } from '../result.mjs';
@@ -53,7 +53,7 @@ function errorNotices(errors, preferred) {
   const ordered = [preferred, ...errors.filter(({ check }) => check !== undefined), ...errors].filter(Boolean);
   const byKind = new Map();
   for (const error of ordered) {
-    const kind = error.code.endsWith('cycle') ? 'cycle' : error.code;
+    const kind = error.code.endsWith('cycle') ? 'cycle' : error.failure ?? error.code;
     if (!byKind.has(kind)) byKind.set(kind, error);
   }
   const previews = [...new Set([...byKind.values(), ...ordered])].slice(0, ERROR_PREVIEW_COUNT)
@@ -74,9 +74,9 @@ export function buildModel({ plan, nodes }, { madeAt = '', madeFrom = '' } = {},
   const facts = { info: outside?.info ?? new Map(), ready: new Set(readyNodes(plan, nodes, undefined, outside?.nodes, schedule).map((n) => n.id)), waits, holds: holdCounts(plan, nodes, waits), schedule };
   const items = all.toSorted(byHolds(facts.holds)).map((n) => toItem(plan, n, facts));
   const groups = new Map(plan.groups.map((g) => [g.id, g.title]));
-  const linkedErrors = schedule.findings.filter(({ code }) => code === 'external-cycle');
-  const errors = [...checkPlan({ plan, nodes: all, problems: [] }).filter(({ level }) => level === 'error'), ...linkedErrors];
-  const preferred = linkedErrors.find(({ check }) => check !== undefined);
+  const linked = linkedFindings(all, outside, schedule);
+  const errors = [...checkPlan({ plan, nodes: all, problems: [] }), ...linked].filter(({ level }) => level === 'error');
+  const preferred = linked.find(({ code, check }) => code === 'external-cycle' && check !== undefined);
   return {
     title: plan.title, madeAt, madeFrom, items,
     repos: repoLabels(uniqSorted(items.flatMap((i) => i.repos))),
