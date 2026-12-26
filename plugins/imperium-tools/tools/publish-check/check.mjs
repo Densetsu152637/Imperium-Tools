@@ -25,11 +25,14 @@ function gitEnv() {
   return { ...inherited, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C' };
 }
 
-function git(repo, args, { env, raw = false, input } = {}) {
+function git(repo, command, { originalHistory = false, raw = false, input } = {}) {
   try {
-    const flags = ['-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false'];
-    const bytes = execFileSync(programPath('git'), [...flags, ...args], {
-      cwd: repo, env, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
+    const historyArgs = originalHistory ? ['-c', 'core.commitGraph=false'] : [];
+    const args = ['-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false', ...historyArgs, ...command];
+    const bytes = execFileSync(programPath('git'), args, {
+      cwd: repo,
+      env: { ...gitEnv(), ...(originalHistory ? { GIT_NO_REPLACE_OBJECTS: '1' } : {}) },
+      input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
     });
     if (!isUtf8(bytes)) return err('git returned non-UTF-8 output');
     const output = bytes.toString('utf8');
@@ -65,8 +68,8 @@ function baseRef(readGit, remote, branch) {
   return null;
 }
 
-function verifyHistory(readGit, env) {
-  if (Object.keys(env).some((key) => /^GIT_(?:GRAFT|SHALLOW)_FILE$/i.test(key))) {
+function verifyHistory(readGit) {
+  if (Object.keys(process.env).some((key) => /^GIT_(?:GRAFT|SHALLOW)_FILE$/i.test(key))) {
     return err('--base requires commit history without alternate graft or shallow files');
   }
   const shallow = readGit(['rev-parse', '--is-shallow-repository']);
@@ -119,14 +122,12 @@ export function runCheck(o) {
   }
   if (!fs.existsSync(repo)) return err(`repo ${slashed(repo)} does not exist`);
   const explicit = o.base !== undefined;
-  const env = explicit ? { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: '1' } : gitEnv();
-  const historyFlags = explicit ? ['-c', 'core.commitGraph=false'] : [];
-  const readGitAt = (folder, args, options) => git(folder, [...historyFlags, ...args], { ...options, env });
+  const readGitAt = (folder, args, options) => git(folder, args, { ...options, originalHistory: explicit });
   const readGit = (args, options) => readGitAt(repo, args, options);
   const head = checkedOutHead(readGit, remote, branch);
   if (!head.ok) return head;
   if (explicit) {
-    const history = verifyHistory(readGit, env);
+    const history = verifyHistory(readGit);
     if (!history.ok) return history;
   }
   const reviewed = readGit(['rev-parse', '--verify', '--end-of-options', `${reviewedHead}^{commit}`]);
