@@ -29,6 +29,13 @@ export function validRequirements(list, idPattern) {
   });
 }
 
+/** Identify malformed entries without treating the rest of the node as unreadable. */
+export function malformedRequirements(item, idPattern) {
+  if (!Object.hasOwn(item, 'requires')) return [];
+  if (!Array.isArray(item.requires)) return ['requires'];
+  return item.requires.flatMap((ref, index) => validRequirements([ref], idPattern) ? [] : [`requires[${index + 1}]`]);
+}
+
 /** Parse repeated CLI reference declarations. "none" explicitly classifies every mention as non-required. */
 export function parseRequirements(values, idPattern) {
   if (!values) return ok(undefined);
@@ -84,20 +91,30 @@ export function indexReferences(plan, nodes) {
 export function resolveProducer(index, id) {
   const discovered = new Map([[id, [id]]]);
   const producers = new Set();
+  let unresolved;
   for (const [name, path] of discovered) {
     const owners = index.owners.get(name) ?? [];
     const moves = index.moves.get(name) ?? [];
-    if (owners.length + moves.length > 1) return { problem: `ambiguous producer ${name}`, path };
-    if (moves.length) return { problem: `producer ${name} moved to ${moves[0]}`, path: [...path, moves[0]] };
+    if (owners.length + moves.length > 1) {
+      unresolved ??= { problem: `ambiguous producer ${name}`, path };
+      continue;
+    }
+    if (moves.length) {
+      unresolved ??= { problem: `producer ${name} moved to ${moves[0]}`, path: [...path, moves[0]] };
+      continue;
+    }
     const owner = owners[0];
-    if (!owner) return { problem: `missing producer ${name}`, path };
+    if (!owner) {
+      unresolved ??= { problem: `missing producer ${name}`, path };
+      continue;
+    }
     producers.add(owner);
     // Parts recorded against either the original ID or the surviving ID still belong to the producer.
     for (const part of [...(index.splits.get(name) ?? []), ...(index.splits.get(owner) ?? [])]) {
       if (!discovered.has(part)) discovered.set(part, [...path, part]);
     }
   }
-  return { producers: [...producers].sort(idCompare) };
+  return { producers: [...producers].sort(idCompare), ...unresolved };
 }
 
 function resolveReference(index, ref) {
@@ -126,13 +143,16 @@ function legacyReferences(index, item, depends) {
 }
 
 /** Resolve all check requirements for one node or gate, retaining check numbers and exact references. */
-export function checkReferences(index, items, depends) {
+export function checkReferences(index, items, depends, idPattern) {
   return items.flatMap((item, offset) => {
     const check = offset + 1;
     if (!Object.hasOwn(item, 'requires')) {
       return legacyReferences(index, item, depends).map((reference) => ({ check, reference, legacy: true }));
     }
-    if (!Array.isArray(item.requires)) return []; // Reported by schema validation; malformed plans cannot be scheduled.
-    return item.requires.filter(isRecord).map((ref) => ({ check, reference: ref.producer ?? artifactKey(ref), ...resolveReference(index, ref) }));
+    const malformed = malformedRequirements(item, idPattern).map((field) => ({
+      check, reference: field, problem: `malformed ${field}; use an exact producer ID or artifact version`, path: [`check ${check}`, field],
+    }));
+    const declared = Array.isArray(item.requires) ? item.requires.filter((ref) => validRequirements([ref], idPattern)) : [];
+    return [...malformed, ...declared.map((ref) => ({ check, reference: ref.producer ?? artifactKey(ref), ...resolveReference(index, ref) }))];
   });
 }

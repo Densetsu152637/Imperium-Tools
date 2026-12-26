@@ -28,7 +28,8 @@ function toItem(plan, node, { ready, waits, holds, info, schedule }) {
   const state = STATE_OF[node.status] ?? (ready.has(node.id) ? 'ready' : 'waiting');
   const own = waits.get(node.id) ?? [];
   const dependencies = schedule.dependencies.get(node.id);
-  const problem = schedule.blocked.get(node.id);
+  const finding = schedule.blocked.get(node.id);
+  const problem = finding?.code === 'unknown-dependency' ? null : finding;
   const missing = dependencies.filter((id) => !holds.has(id) && !info.has(id)).sort(idCompare);
   const others = dependencies.filter((id) => info.has(id)).sort(idCompare).map((id) => describeRef(info.get(id)));
   const otherText = others.length ? `Other plans: ${others.join('; ')}.` : '';
@@ -50,7 +51,7 @@ function toItem(plan, node, { ready, waits, holds, info, schedule }) {
  */
 export function buildModel({ plan, nodes }, { madeAt = '', madeFrom = '' } = {}, outside = null) {
   const all = [...nodes.values()];
-  const schedule = buildSchedule(plan, nodes);
+  const schedule = buildSchedule(plan, nodes, outside?.scheduleLinks);
   const waits = openWaits(plan, nodes, schedule);
   const facts = { info: outside?.info ?? new Map(), ready: new Set(readyNodes(plan, nodes, undefined, outside?.nodes, schedule).map((n) => n.id)), waits, holds: holdCounts(plan, nodes, waits), schedule };
   const items = all.toSorted(byHolds(facts.holds)).map((n) => toItem(plan, n, facts));

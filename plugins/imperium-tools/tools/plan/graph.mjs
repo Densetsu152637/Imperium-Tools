@@ -3,33 +3,6 @@ import { reach } from './reach.mjs';
 import { idCompare } from './result.mjs';
 import { buildSchedule, gateCovers, gateKey } from './schedule.mjs';
 
-/** The first dependency cycle as a list of IDs that starts and ends on the same node, or null. */
-export function findCycle(nodes) {
-  const color = new Map();
-  const stack = [];
-  const visit = (id) => {
-    color.set(id, 1);
-    stack.push(id);
-    for (const d of [...nodes.get(id).depends].sort(idCompare)) {
-      if (!nodes.has(d)) continue;
-      if (color.get(d) === 1) return [...stack.slice(stack.indexOf(d)), d];
-      if (!color.has(d)) {
-        const c = visit(d);
-        if (c) return c;
-      }
-    }
-    stack.pop();
-    color.set(id, 2);
-    return null;
-  };
-  for (const id of [...nodes.keys()].sort(idCompare)) {
-    if (color.has(id)) continue;
-    const c = visit(id);
-    if (c) return c;
-  }
-  return null;
-}
-
 /** The open gates that name the node or its group. */
 export const gatesHolding = (plan, node) => plan.gates.filter((g) => g.open && gateCovers(g, node));
 

@@ -21,6 +21,9 @@ export function loadSnapshot(ctx, options) {
   return planRevision(state.value) === ctx.expected ? state : err('stale revision: read the plan again before editing');
 }
 
+/** A read-only scheduling snapshot can isolate a malformed check while preserving the rest of the graph. */
+export const loadScheduleSnapshot = (ctx, options) => loadSnapshot(ctx, { ...options, forScheduling: true });
+
 /** Name, inode, exact time and size of every plan file, as one text; null while a writer is or was at work. */
 function marks(dir) {
   const p = planPaths(dir);

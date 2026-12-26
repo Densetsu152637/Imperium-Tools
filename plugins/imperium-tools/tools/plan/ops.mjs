@@ -183,7 +183,7 @@ export function editDeps(state, action, id, deps) {
     }
   }
   const cycle = action === 'add' ? cycleOf(state) : null;
-  if (cycle) return err(`that would make a cycle: ${cycle.message}`);
+  if (cycle) return err(`that would make a cycle: ${cycle.check ? cycle.message : cycle.path.join(' -> ')}`);
   return ok({ text: `${id} depends on: ${uniqSorted(n.depends).join(', ') || 'nothing'}`, data: { id, depends: uniqSorted(n.depends) } });
 }
 
@@ -232,7 +232,7 @@ export function mergeNodes(state, ids, as, now) {
     if (n.id !== as && n.depends.some((d) => set.has(d))) n.depends = uniqSorted(n.depends.map((d) => (set.has(d) ? as : d)));
   }
   const cycle = cycleOf(state);
-  if (cycle) return err(`the merge would leave a cycle: ${cycle.message}`);
+  if (cycle) return err(`the merge would leave a cycle: ${cycle.check ? cycle.message : cycle.path.join(' -> ')}`);
   dropDelivery(state, ids);
   const from = ids.filter((i) => i !== as);
   logRevision(state, now, 'merge', `merged ${from.join(', ')} into ${as}`, { into: as, from });
@@ -289,6 +289,10 @@ export function moveToIssue(state, id, ref, now) {
   if (!['pending', 'blocked', 'owner-deferred'].includes(n.status)) return err(`cannot move ${id}: its status is ${n.status} (only pending, blocked or owner-deferred nodes move)`);
   const gate = state.plan.gates.find((g) => g.dependsOnNodes?.includes(id));
   if (gate) return err(`cannot move ${id}: gate ${gate.id} requires it`);
+  for (const [consumer, edges] of buildSchedule(state.plan, state.nodes).edges) {
+    const required = edges.find(({ to, check }) => to === id && check !== undefined);
+    if (required && consumer !== id) return err(`cannot move ${id}: ${consumer} check ${required.check} requires ${required.reference}; update that requirement first`);
+  }
   state.nodes.delete(id);
   dropDelivery(state, [id]);
   for (const g of state.plan.gates) g.nodes = g.nodes.filter((x) => x !== id);
@@ -305,7 +309,7 @@ export function moveToIssue(state, id, ref, now) {
 }
 
 /** Add, open or close a gate: a named hold on groups or nodes that keeps them out of the ready set. */
-export function editGate(state, action, id, f, now) {
+export function editGate(state, action, id, f, now, scheduleFor = ({ plan, nodes }) => buildSchedule(plan, nodes)) {
   if (!ID_RE.test(id ?? '')) return err('give a gate ID');
   const g = state.plan.gates.find((x) => x.id === id);
   if (action === 'add') {
@@ -316,7 +320,7 @@ export function editGate(state, action, id, f, now) {
   } else {
     if (!g) return err(`no gate ${id}`);
     if (action === 'close') {
-      const schedule = buildSchedule(state.plan, state.nodes);
+      const schedule = scheduleFor(state);
       const problem = schedule.blocked.get(gateKey(id));
       if (problem) return err(`cannot close ${gateKey(id)}: ${problem.message}`);
       const unfinished = schedule.dependencies.get(gateKey(id)).filter((key) => !key.startsWith('gate ') && state.nodes.get(key)?.status !== 'done');

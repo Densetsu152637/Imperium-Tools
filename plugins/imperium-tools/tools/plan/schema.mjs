@@ -1,7 +1,7 @@
 // Versioned schema of a plan directory: plan.json (the plan document) and nodes/<id-slug>.json (one file per node).
 // Validators return a list of messages; an empty list means valid. Unknown fields are refused so a typo is caught.
 import { externalProblems, looksExternal } from './external-ref.mjs';
-import { REQUIREMENTS_SCHEMA_VERSION, validArtifacts, validRequirements } from './requirements.mjs';
+import { malformedRequirements, REQUIREMENTS_SCHEMA_VERSION, validArtifacts } from './requirements.mjs';
 import { uniqSorted } from './result.mjs';
 
 export const SCHEMA_VERSION = 1;
@@ -20,16 +20,15 @@ const isStr = (v) => typeof v === 'string';
 const strList = (v) => Array.isArray(v) && v.every(isStr);
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isAcceptance = (a) => isObj(a) && isStr(a.text) && Boolean(a.text.trim()) && typeof a.done === 'boolean' && isStr(a.origin) && ID_RE.test(a.origin) && ['evidence', 'unmet'].every((k) => !(k in a) || isStr(a[k]))
-  && (!Object.hasOwn(a, 'requires') || validRequirements(a.requires, ID_RE))
   && (!('reported' in a) || (isObj(a.reported) && ['text', 'by', 'at'].every((k) => isStr(a.reported[k]))));
 
-function checklistProblems(items, at, schema) {
+function checklistProblems(items, at, schema, allowMalformed = false) {
   if (!Array.isArray(items)) return [`${at}: acceptance must be a checklist`];
   return items.flatMap((item, index) => {
     const check = `${at}.acceptance[${index}]`;
     if (!isAcceptance(item)) return [`${check}: invalid acceptance item`];
     if (schema < REQUIREMENTS_SCHEMA_VERSION && Object.hasOwn(item, 'requires')) return [`${check}: requires plan schema ${REQUIREMENTS_SCHEMA_VERSION}`];
-    return [];
+    return allowMalformed ? [] : malformedRequirements(item, ID_RE).map((field) => `${check}: malformed ${field}`);
   });
 }
 
@@ -47,7 +46,7 @@ export function newNode(fields) {
 }
 
 /** Messages for everything wrong with one node object. */
-export function validateNode(n, schema = REQUIREMENTS_SCHEMA_VERSION) {
+export function validateNode(n, schema = REQUIREMENTS_SCHEMA_VERSION, { allowMalformed = false } = {}) {
   if (!isObj(n)) return ['node must be an object'];
   const m = [];
   for (const k of Object.keys(n)) if (!NODE_KEYS.includes(k) && !OPTIONAL_NODE_KEYS.includes(k)) m.push(`unknown field ${k}`);
@@ -75,6 +74,8 @@ export function validateNode(n, schema = REQUIREMENTS_SCHEMA_VERSION) {
         m.push(`acceptance item ${i + 1} needs valid text, done, origin and optional requirements or evidence`);
       } else if (schema < REQUIREMENTS_SCHEMA_VERSION && Object.hasOwn(a, 'requires')) {
         m.push(`acceptance item ${i + 1} requires plan schema ${REQUIREMENTS_SCHEMA_VERSION}`);
+      } else if (!allowMalformed) {
+        m.push(...malformedRequirements(a, ID_RE).map((field) => `acceptance item ${i + 1}: malformed ${field}`));
       }
     });
   }
@@ -115,7 +116,7 @@ function deliveryProblems(map) {
 }
 
 /** Messages for everything wrong with the plan document. */
-export function validatePlanDoc(p) {
+export function validatePlanDoc(p, { allowMalformed = false } = {}) {
   if (!isObj(p)) return ['plan.json must be an object'];
   const m = [];
   if (typeof p.schema !== 'number') m.push('schema must be a number');
@@ -151,7 +152,7 @@ export function validatePlanDoc(p) {
     for (const key of ['dependsOnNodes', 'dependsOnGates', 'rollupGroups']) {
       if (key in g && !strList(g[key])) m.push(`${at}: ${key} must be a list of strings`);
     }
-    if ('acceptance' in g) m.push(...checklistProblems(g.acceptance, at, p.schema));
+    if ('acceptance' in g) m.push(...checklistProblems(g.acceptance, at, p.schema, allowMalformed));
   });
   list('revisions', (r, at) => {
     if (!Number.isInteger(r.rev) || !isStr(r.date) || !isStr(r.op) || !isStr(r.note)) m.push(`${at}: needs rev (integer), date, op and note`);

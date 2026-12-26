@@ -11,7 +11,7 @@ export const MINOR_SET_MAX_ITEMS = 6;
 
 /** Check what readPlanDir returned: { plan, nodes: [node], problems }. */
 export function checkPlan({ plan, nodes, problems }) {
-  const out = problems.map((p) => ({ level: 'error', code: p.code, message: p.message }));
+  const out = problems.filter(({ code }) => code !== 'malformed-requirement').map((p) => ({ level: 'error', code: p.code, message: p.message }));
   const add = (level, code, message, id) => out.push({ level, code, message, ...(id ? { id } : {}) });
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const groups = new Set((plan.groups ?? []).map((g) => g.id));

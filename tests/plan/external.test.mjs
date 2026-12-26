@@ -117,6 +117,34 @@ test('check: a missing node is an error, an alias is followed, a cycle through b
   assert.match(cycle.message, /level/);
 });
 
+test('offline strict, ready and claim agree on a linked cycle with typed edges on both sides', (t) => {
+  const { game, engine } = fixture(t);
+  const revision = (repo) => repo.ok('revision').value;
+  game.ok('migrate', '--if-revision', revision(game));
+  game.ok(...DECLARE);
+  game.ok('external', 'link', 'engine', engine.root);
+  game.ok('add', 'build', '--title', 'Build', '--kind', 'task', '--status', 'done', '--depends', 'engine:audio');
+  game.ok('set', 'level', '--accept', 'Verify output', '--requires', 'producer:build', '--if-revision', revision(game));
+  assert.deepEqual(JSON.parse(ready(game).value), ['level']);
+
+  engine.ok('migrate', '--if-revision', revision(engine));
+  engine.ok('external', 'add', 'mygame', '--repo', 'acme/game', '--path', 'docs/plan');
+  engine.ok('add', 'bridge', '--title', 'Bridge', '--depends', 'mygame:level');
+  engine.ok('set', 'audio', '--accept', 'Use the bridge', '--requires', 'producer:bridge', '--if-revision', revision(engine));
+  engine.commit();
+  game.commit();
+
+  const result = game.ok('check', '--strict', '--json');
+  assert.equal(result.code, 1);
+  const { path, check } = JSON.parse(result.value).findings.find((item) => item.code === 'external-cycle' && item.id === 'level' && item.check === 1);
+  assert.equal(check, 1);
+  assert.deepEqual(path, ['level', 'build', 'engine:audio', 'engine:bridge', 'level']);
+  assert.deepEqual(JSON.parse(ready(game).value), []);
+  const claim = game.call(['claim', 'take', 'level', '--worktree', game.root]);
+  assert.equal(claim.ok, false);
+  assert.match(claim.error, /level check 1.*engine:bridge/);
+});
+
 test('refresh: facts from the linked checkout or gh are stored, used with their age, and nothing else is read', (t) => {
   const { tmp, env, game, engine } = fixture(t);
   game.ok(...DECLARE);

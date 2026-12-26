@@ -2,6 +2,7 @@
 import { logRevision } from './ops.mjs';
 import { artifactRef, indexReferences, needsRequirementsSchema, parseRequirements, REQUIREMENTS_SCHEMA_VERSION, resolveProducer } from './requirements.mjs';
 import { err, ok, usageErr } from './result.mjs';
+import { editingSchedule } from './schedule-edit.mjs';
 import { ID_RE } from './schema.mjs';
 import { editing, reading } from './snapshot.mjs';
 
@@ -21,7 +22,8 @@ function oldValue(flags, replacement, { empty = false, same = false } = {}) {
 }
 
 /** Read requirements for one newly appended check. The option never affects existing items. */
-export function newCheckRequirements(flags) {
+export function newCheckRequirements(ctx, flags) {
+  if (flags.requires && !ctx.expected) return usageErr('--requires needs --if-revision <revision> from the revision command');
   if (flags.requires && (flags.accept?.length !== 1 || !flags.accept[0].trim())) {
     return usageErr('--requires on add or set needs exactly one non-empty --accept');
   }
@@ -57,9 +59,10 @@ export function replaceCheckCommand(ctx, [, id, check, ...rest], flags) {
   }
   const edit = oldValue(flags, 'text', { same: Boolean(flags.requires) });
   if (!edit.ok) return edit;
+  if (flags.requires && !ctx.expected) return usageErr('--requires needs --if-revision <revision> from the revision command');
   const requires = parseRequirements(flags.requires, ID_RE);
   if (!requires.ok) return requires;
-  return editing(ctx, (state) => replaceCheck(state, id, number, { ...edit.value, requires: requires.value }, ctx.now));
+  return editingSchedule(ctx, (state) => replaceCheck(state, id, number, { ...edit.value, requires: requires.value }, ctx.now));
 }
 
 /** Update a gate title or group goal under the whole-plan revision and exact previous value. */
@@ -149,5 +152,5 @@ export function artifactCommand(ctx, [, action, name, ...rest], flags) {
   }
   const producer = flags.producer?.[0];
   if (action === 'register' && (flags.producer?.length !== 1 || !ID_RE.test(producer))) return usageErr('give exactly one --producer <ID>');
-  return editing(ctx, (state) => editRegistry(state, action, ref, producer, name, ctx.now));
+  return editingSchedule(ctx, (state) => editRegistry(state, action, ref, producer, name, ctx.now));
 }

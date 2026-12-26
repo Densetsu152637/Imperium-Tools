@@ -68,9 +68,10 @@ export function scheduleCycles(edges, incoming) {
     const internal = ids.flatMap((from) => edges.get(from).filter(({ to }) => members.has(to)).map((edge) => ({ from, ...edge })));
     if (!internal.length) return [];
     const gate = internal.find(({ from, to }) => from.startsWith('gate ') || to.startsWith('gate '));
+    const external = internal.find(({ from, to }) => from.includes(':') !== to.includes(':'));
     const annotated = internal.filter(({ check }) => check !== undefined);
-    const probes = [...new Set([gate ?? annotated[0] ?? internal[0], ...annotated])];
+    const probes = [...new Set([external, gate, ...annotated, !(external || gate || annotated.length) && internal[0]].filter(Boolean))];
     const cycles = probes.map((edge) => ({ ...edge, path: cycleThrough(edge.from, edge.to, members, edges) }));
-    return [{ members: ids, cycles }];
+    return [{ members: ids, cycles, internal }];
   });
 }

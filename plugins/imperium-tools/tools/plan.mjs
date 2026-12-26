@@ -54,7 +54,7 @@ import { claimCommand, handInFor, onClaims, refuseUpdate, UPDATE_FLAGS, updateCo
 import { activeClaim, describe } from './plan/claims.mjs';
 import { byHolds, chainRoot, holdCounts, oversplitChains } from './plan/graph.mjs';
 import { readHistory } from './plan/history.mjs';
-import { describeRef, externalCommand, externalFindings, externalRefs, resolveExternal } from './plan/external.mjs';
+import { describeRef, externalCommand, externalFindings, externalRefs, resolveExternal, scheduleWithLinks } from './plan/external.mjs';
 import { parseStagedPlan } from './plan/importmd.mjs';
 import { isMain } from './plan/is-main.mjs';
 import { initLive, isInLive, readRegistry } from './plan/live.mjs';
@@ -67,9 +67,10 @@ import { findPlan, hostOf, recordEdit } from './plan/place.mjs';
 import { notAllowed, readRole, rightOf } from './plan/rights.mjs';
 import { isEcosystemRoadmap, parseEcosystemRoadmap } from './plan/roadmap-import.mjs';
 import { graphRevision, needsNode, parseGuards } from './plan/revision.mjs';
+import { editingSchedule } from './plan/schedule-edit.mjs';
 import { SCHEMA_VERSION } from './plan/schema.mjs';
 import { formatStatus, planStatus } from './plan/status.mjs';
-import { checkGuards, editing, editingNode, loadSnapshot, reading, readingLocked, readOneNode, saveAndReport } from './plan/snapshot.mjs';
+import { checkGuards, editing, editingNode, loadScheduleSnapshot, loadSnapshot, reading, readingLocked, readOneNode, saveAndReport } from './plan/snapshot.mjs';
 import { cloneState, commitChanges, planPaths, planRevision, readPlanDir, sortKeys, stringify, withLock } from './plan/store.mjs';
 import { acceptCommand, completeCommand, known, readyWithFacts, syncCommand } from './plan/sync.mjs';
 import { forgetTransaction, hasTransaction, inspectTransaction, sweepTemps } from './plan/transaction.mjs';
@@ -229,9 +230,9 @@ const COMMANDS = {
     }, ctx);
   },
   add(ctx, [, id], f) {
-    const requires = newCheckRequirements(f);
+    const requires = newCheckRequirements(ctx, f);
     if (!requires.ok) return requires;
-    return editing(ctx, (s) => addNode(s, {
+    return editingSchedule(ctx, (s) => addNode(s, {
       id, title: one(f, 'title'), group: one(f, 'group'), kind: one(f, 'kind'), size: one(f, 'size'), status: one(f, 'status'),
       security: f.security === true, reason: one(f, 'reason'), repos: csv(f, 'repo'), paths: f.path ?? [], depends: csv(f, 'depends'), accept: f.accept ?? [], notes: one(f, 'notes') ?? '', requested: one(f, 'requested'), requires: requires.value,
     }));
@@ -240,7 +241,7 @@ const COMMANDS = {
     if (rest.length % 2) return usageErr('set takes <ID> then pairs of <field> <value>');
     const pairs = [];
     for (let i = 0; i < rest.length; i += 2) pairs.push([rest[i], rest[i + 1]]);
-    const requires = newCheckRequirements(f);
+    const requires = newCheckRequirements(ctx, f);
     if (!requires.ok) return requires;
     const extra = { pr: f.pr, issue: f.issue, accept: f.accept, check: f.check, uncheck: f.uncheck, note: f.note, force: f.force, requires: requires.value };
     if (!pairs.length && !Object.values(extra).some(Boolean)) return usageErr('set needs a field and value, or --pr, --issue, --accept, --check, --uncheck or --note');
@@ -248,7 +249,9 @@ const COMMANDS = {
       const allowed = needsNode(ctx.guards, id, ctx.live ? 'replacing a value in a live plan' : 'replacing the notes');
       if (!allowed.ok) return allowed;
     }
-    const done = editingNode(ctx, id, (s) => setFields(s, id, pairs, extra));
+    const edit = (state) => setFields(state, id, pairs, extra);
+    const changesSchedule = extra.requires !== undefined || pairs.some(([field]) => field === 'group');
+    const done = changesSchedule ? editingSchedule(ctx, edit) : editingNode(ctx, id, edit);
     if (!done.ok || !f.pr || !ctx.live) return done;
     const ended = handInFor(ctx, id);
     const note = !ended.ok ? ended.error : ended.value ? `this ended the claim of ${ended.value.holder}` : null;
@@ -257,9 +260,9 @@ const COMMANDS = {
   'replace-check': replaceCheckCommand,
   dep(ctx, [, action, id, ...deps]) {
     if (!['add', 'rm'].includes(action)) return usageErr('usage: dep add|rm <ID> <DEP>...');
-    return editing(ctx, (s) => editDeps(s, action, id, deps));
+    return editingSchedule(ctx, (s) => editDeps(s, action, id, deps));
   },
-  merge: (ctx, [, ...ids], f) => editing(ctx, (s) => mergeNodes(s, ids, one(f, 'as'), ctx.now)),
+  merge: (ctx, [, ...ids], f) => editingSchedule(ctx, (s) => mergeNodes(s, ids, one(f, 'as'), ctx.now)),
   split(ctx, [, id], f) {
     const titles = new Map((f['part-title'] ?? []).map((t) => [t.split('=')[0], t.slice(t.indexOf('=') + 1)]));
     const parts = [];
@@ -268,7 +271,7 @@ const COMMANDS = {
       if (!m) return usageErr(`--part must look like NEWID=1,2 (got ${p})`);
       parts.push({ id: m[1], title: titles.get(m[1]), items: m[2].split(',').filter((x) => x.trim()).map(Number) });
     }
-    return editing(ctx, (s) => splitNode(s, id, parts, ctx.now));
+    return editingSchedule(ctx, (s) => splitNode(s, id, parts, ctx.now));
   },
   'move-to-issue': (ctx, [, id, ref]) => editing(ctx, (s) => moveToIssue(s, id, ref, ctx.now)),
   sync: syncCommand,
@@ -314,7 +317,8 @@ const COMMANDS = {
       return ok({ text: lines.join('\n'), data: gate });
     });
     if (!['add', 'open', 'close'].includes(action)) return usageErr('usage: gate add|show|open|close|set <ID>');
-    return editing(ctx, (s) => editGate(s, action, id, { title: one(f, 'title'), groups: f.group, nodes: f.node }, ctx.now));
+    return editingSchedule(ctx, (s) => editGate(s, action, id, { title: one(f, 'title'), groups: f.group, nodes: f.node }, ctx.now,
+      action === 'close' ? (state) => scheduleWithLinks(ctx, state) : undefined));
   },
   group: groupCommand,
   artifact: artifactCommand,
@@ -347,7 +351,7 @@ const COMMANDS = {
     if (!ready.ok) return ready;
     const { rows, lines } = selectRows(state, ready.value.rows, f);
     return ok({ text: rows.length ? pad(lines) : 'nothing is ready', data: rows.map((n) => n.id), notes: [...repoNotes(state, f), ...ready.value.notes] });
-  }),
+  }, loadScheduleSnapshot),
   status: (ctx) => reading(ctx, (state) => {
     const found = known(ctx, state);
     if (!found.ok) return found;

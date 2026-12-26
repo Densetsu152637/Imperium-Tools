@@ -9,7 +9,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { attempt, err, ok } from './result.mjs';
 import { nodeRevision } from './revision.mjs';
-import { normalizeNode, renameNodeRepos, renamePlanRepos, validateNode, validatePlanDoc } from './schema.mjs';
+import { malformedRequirements, REQUIREMENTS_SCHEMA_VERSION } from './requirements.mjs';
+import { ID_RE, normalizeNode, renameNodeRepos, renamePlanRepos, validateNode, validatePlanDoc } from './schema.mjs';
 import { commitChanges, hasTransaction, pidGone, repairTransaction, sleep, whenFree } from './transaction.mjs';
 
 export { commitChanges };
@@ -216,7 +217,16 @@ export function readPlanDir(dir, { onUnreadable = () => {}, source = onDisk(dir)
     return err(`plan.json is not readable: ${e.message}`);
   }
   if (plan === null || typeof plan !== 'object' || Array.isArray(plan)) return err('plan.json must hold an object');
-  for (const m of validatePlanDoc(plan)) bad('schema', `plan.json: ${m}`);
+  const planProblems = validatePlanDoc(plan, { allowMalformed: true });
+  for (const m of planProblems) bad('schema', `plan.json: ${m}`);
+  const badRequirements = (id, items = []) => {
+    items.forEach((item, offset) => {
+      for (const field of malformedRequirements(item, ID_RE)) bad('malformed-requirement', `${id} check ${offset + 1}: malformed ${field}`);
+    });
+  };
+  if (!planProblems.length && plan.schema === REQUIREMENTS_SCHEMA_VERSION) {
+    for (const gate of plan.gates) badRequirements(`gate ${gate.id}`, gate.acceptance);
+  }
   let names = [];
   try {
     names = source.nodeNames().filter((f) => f.endsWith('.json')).sort();
@@ -238,7 +248,7 @@ export function readPlanDir(dir, { onUnreadable = () => {}, source = onDisk(dir)
       bad('schema', `nodes/${f}: not valid JSON (${e.message})`);
       continue;
     }
-    const msgs = validateNode(raw, plan.schema);
+    const msgs = validateNode(raw, plan.schema, { allowMalformed: true });
     msgs.forEach((m) => bad('schema', `nodes/${f}: ${m}`));
     if (msgs.length) continue;
     if (f !== `${slug(raw.id)}.json`) bad('schema', `nodes/${f}: the file name does not match id ${raw.id} (expected ${slug(raw.id)}.json)`);
@@ -246,6 +256,7 @@ export function readPlanDir(dir, { onUnreadable = () => {}, source = onDisk(dir)
       bad('duplicate-id', `duplicate id ${raw.id} in nodes/${files.get(raw.id)} and nodes/${f}`);
       continue;
     }
+    if (plan.schema === REQUIREMENTS_SCHEMA_VERSION) badRequirements(raw.id, raw.acceptance);
     files.set(raw.id, f);
     nodes.push(renameNodeRepos(raw));
     revisions.set(raw.id, nodeRevision(bytes));
@@ -254,11 +265,12 @@ export function readPlanDir(dir, { onUnreadable = () => {}, source = onDisk(dir)
 }
 
 /** Load a plan that must be sound: { plan, nodes: Map<id, node>, revisions: Map<id, rev> }. Any problem is an error pointing at check. */
-export function loadPlan(dir, options) {
+export function loadPlan(dir, { forScheduling = false, ...options } = {}) {
   const read = readPlanDir(dir, options);
   if (!read.ok) return read;
   const { plan, nodes, problems, revisions } = read.value;
-  if (problems.length) return err(`the plan has ${problems.length} problem(s); run check. First: ${problems[0].message}`);
+  const fatal = forScheduling ? problems.filter(({ code }) => code !== 'malformed-requirement') : problems;
+  if (fatal.length) return err(`the plan has ${fatal.length} problem(s); run check. First: ${fatal[0].message}`);
   return ok({ plan, nodes: new Map(nodes.map((n) => [n.id, n])), revisions });
 }
 

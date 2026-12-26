@@ -8,8 +8,11 @@ import { makePlan, must, refused, snapshot } from './sync-helpers.mjs';
 
 const task = (id, ...args) => ['add', id, '--title', id, '--kind', 'task', ...args];
 const migrate = (p) => must(p.go('migrate', '--if-revision', p.revision()));
-const replace = (p, id, rev, oldText, text, ...args) =>
-  p.go('replace-check', id, '1', '--if-node', rev, '--expect', oldText, '--text', text, ...args);
+const typed = (p, ...args) => p.go(...args, '--if-revision', p.revision());
+const replace = (p, id, rev, oldText, text, ...args) => {
+  const go = args.includes('--requires') ? (...command) => typed(p, ...command) : p.go;
+  return go('replace-check', id, '1', '--if-node', rev, '--expect', oldText, '--text', text, ...args);
+};
 const strict = (p) => p.go('check', '--strict', '--json');
 
 test('issue #46: legacy review finds the registered producer; a declared prerequisite exposes the cycle', (t) => {
@@ -28,7 +31,11 @@ test('issue #46: legacy review finds the registered producer; a declared prerequ
   assert.deepEqual(snapshot(p.dir), beforeMigration);
   migrate(p);
   const beforeGraph = p.json('revision').graph;
-  must(replace(p, 'VERIFY', p.rev('VERIFY'), original, original, '--requires', 'producer:BUILD'));
+  const beforeDeclaration = snapshot(p.dir);
+  refused(replace(p, 'VERIFY', p.rev('VERIFY'), original, original, '--requires', 'producer:BUILD'), /VERIFY check 1.*cycle/);
+  refused(typed(p, 'set', 'VERIFY', '--accept', original, '--requires', 'producer:BUILD'), /VERIFY check 2.*cycle/);
+  assert.deepEqual(snapshot(p.dir), beforeDeclaration);
+  p.addNode({ id: 'VERIFY', kind: 'task', acceptance: [{ text: original, done: false, origin: 'VERIFY', requires: [{ producer: 'BUILD' }] }] });
   assert.notEqual(p.json('revision').graph, beforeGraph);
   const failing = strict(p);
   assert.equal(failing.code, 1);
@@ -50,7 +57,7 @@ test('old readers and writers refuse opt-in schema data while ordinary plans sta
   assert.equal(p.doc().schema, 1);
   assert.deepEqual(cliSync(OLD, p.dir, 'ready').data, ['BUILD']);
   migrate(p);
-  must(p.go(...task('CHECK', '--accept', 'Test output', '--requires', 'producer:BUILD')));
+  must(typed(p, ...task('CHECK', '--accept', 'Test output', '--requires', 'producer:BUILD')));
   const before = snapshot(p.dir);
   const oldReady = cliSync(OLD, p.dir, 'ready');
   assert.equal(oldReady.code, 1);
@@ -60,16 +67,51 @@ test('old readers and writers refuse opt-in schema data while ordinary plans sta
   assert.deepEqual(p.ready(), ['BUILD']);
 });
 
+test('staged declarations stay blocked until their producers exist, and adding a back edge is refused', (t) => {
+  const p = makePlan(t, []);
+  migrate(p);
+  const step = task('CHECK', '--accept', 'Test output', '--requires', 'producer:BUILD');
+  refused(p.go(...step), /--if-revision/);
+  must(typed(p, ...step));
+  assert.deepEqual(p.ready(), []);
+  assert.match(JSON.parse(must(strict(p))).findings[0].message, /CHECK check 1.*missing producer BUILD/);
+  const before = snapshot(p.dir);
+  refused(p.go(...task('BUILD', '--depends', 'CHECK')), /CHECK check 1.*cycle/);
+  assert.deepEqual(snapshot(p.dir), before);
+  must(p.go(...task('BUILD', '--status', 'done')));
+  assert.equal(strict(p).code, 0);
+  assert.deepEqual(p.ready(), ['CHECK']);
+});
+
+test('final line breaks fail exact CLI and stored references without blocking an independent node', (t) => {
+  const p = makePlan(t, [task('BUILD', '--status', 'done'), task('FREE')]);
+  migrate(p);
+  must(p.go('artifact', 'register', 'pkg@1', '--producer', 'BUILD', '--if-revision', p.revision()));
+  const old = snapshot(p.dir);
+  for (const value of ['artifact:pkg@1\n', 'producer:BUILD\r\n']) {
+    refused(typed(p, ...task('CHECK', '--accept', 'Check the package', '--requires', value)), /--requires takes/);
+    assert.deepEqual(snapshot(p.dir), old);
+  }
+  p.addNode({ id: 'CHECK', kind: 'task', acceptance: [{ text: 'release', done: false, origin: 'CHECK', requires: [{ artifact: 'pkg', version: '1\n' }] }] });
+  must(p.go('ready'));
+  assert.deepEqual(p.ready(), ['FREE']);
+  const finding = JSON.parse(must(strict(p))).findings.find(({ id }) => id === 'CHECK');
+  assert.deepEqual([finding.check, finding.path], [1, ['CHECK', 'check 1', 'requires[1]']]);
+  const invalid = snapshot(p.dir);
+  refused(p.go('add', 'X', '--title', 'X'), /malformed requires/);
+  assert.deepEqual(snapshot(p.dir), invalid);
+});
+
 test('exact artifact versions distinguish active, missing, retired and ambiguous references', (t) => {
   const p = makePlan(t, [task('BUILD', '--status', 'done'), task('OTHER')]);
   migrate(p);
   const graph = p.json('revision').graph;
   must(p.go('artifact', 'register', 'pkg@1.0.0', '--producer', 'BUILD', '--if-revision', p.revision()));
   assert.notEqual(p.json('revision').graph, graph);
-  must(p.go(...task('CHECK', '--accept', 'Check the released package', '--requires', 'artifact:pkg@1.0.0')));
+  must(typed(p, ...task('CHECK', '--accept', 'Check the released package', '--requires', 'artifact:pkg@1.0.0')));
   assert.equal(strict(p).code, 0);
   assert.deepEqual(p.ready(), ['CHECK', 'OTHER']);
-  must(p.go(...task('FUTURE', '--accept', 'Check the next package', '--requires', 'artifact:pkg@2.0.0')));
+  must(typed(p, ...task('FUTURE', '--accept', 'Check the next package', '--requires', 'artifact:pkg@2.0.0')));
   const missing = JSON.parse(must(strict(p))).findings.find(({ id }) => id === 'FUTURE');
   assert.deepEqual([missing.check, missing.path], [1, ['FUTURE', 'pkg@2.0.0']]);
   assert.match(missing.message, /missing artifact pkg@2\.0\.0/);
@@ -90,8 +132,8 @@ test('legacy exact matches are warnings and explicit non-requirements are indepe
   const p = makePlan(t, [task('BUILD'), task('UNRELATED', '--accept', 'BUILD is an example; use an independent fixture.')]);
   migrate(p);
   must(p.go('artifact', 'register', 'pkg@1', '--producer', 'BUILD', '--if-revision', p.revision()));
-  must(p.go(...task('LEGACY', '--accept', 'Try pkg@1.')));
-  must(p.go(...task('FIXTURE', '--accept', 'Use pkg@1 as an example; optional comparison with `BUILD`', '--requires', 'none')));
+  must(typed(p, ...task('LEGACY', '--accept', 'Try pkg@1.')));
+  must(typed(p, ...task('FIXTURE', '--accept', 'Use pkg@1 as an example; optional comparison with `BUILD`', '--requires', 'none')));
   const findings = JSON.parse(must(strict(p))).findings;
   assert.deepEqual(findings.map(({ id, check, level }) => [id, check, level]), [['LEGACY', 1, 'warning']]);
   assert.deepEqual(p.ready(), ['BUILD', 'FIXTURE', 'LEGACY', 'UNRELATED']);
@@ -103,8 +145,8 @@ test('strict and ready find a closed-gate cycle despite an earlier ordinary cycl
   p.addNode({ id: 'A', kind: 'task', depends: ['Z'] });
   p.addNode({ id: 'Z', kind: 'task', depends: ['A'] });
   p.addNode({ id: 'BUILD', kind: 'task', status: 'done' });
-  must(p.go(...task('VERIFY', '--accept', 'Verify the result', '--requires', 'producer:BUILD')));
-  must(p.go(...task('DOWNSTREAM')));
+  must(typed(p, ...task('VERIFY', '--accept', 'Verify the result', '--requires', 'producer:BUILD')));
+  must(typed(p, ...task('DOWNSTREAM')));
   p.addNode({ id: 'DOWNSTREAM', kind: 'task', depends: ['BUILD'] });
   const doc = p.doc();
   p.writeDoc({ ...doc,
@@ -122,17 +164,20 @@ test('typed references survive aliasing, splitting and moves without discarding 
   const p = makePlan(t, [task('BUILD', '--accept', 'binary', '--accept', 'manifest'), task('BUNDLE')]);
   migrate(p);
   must(p.go('artifact', 'register', 'pkg@1', '--producer', 'BUILD', '--if-revision', p.revision()));
-  must(p.go(...task('CHECK', '--accept', 'Run the package', '--requires', 'artifact:pkg@1', '--requires', 'producer:BUILD')));
+  must(typed(p, ...task('CHECK', '--accept', 'Run the package', '--requires', 'artifact:pkg@1', '--requires', 'producer:BUILD')));
   must(p.go('merge', 'BUNDLE', 'BUILD', '--as', 'BUNDLE'));
   const item = p.node('CHECK').acceptance[0];
   must(p.go('split', 'BUNDLE', '--part', 'MANIFEST=2', '--if-node', p.rev('BUNDLE')));
   must(p.go('set', 'BUNDLE', 'status', 'done', '--force', '--note', 'work confirmed'));
   assert.deepEqual(p.ready(), ['MANIFEST']);
-  must(p.go('move-to-issue', 'MANIFEST', 'acme/api#12'));
-  const finding = JSON.parse(must(strict(p))).findings.find(({ id, reference }) => id === 'CHECK' && reference === 'pkg@1');
-  assert.deepEqual(finding.path, ['CHECK', 'pkg@1', 'BUILD', 'MANIFEST', 'acme/api#12']);
+  const before = snapshot(p.dir);
+  refused(p.go('move-to-issue', 'MANIFEST', 'acme/api#12'), /CHECK check 1 requires/);
+  assert.deepEqual(snapshot(p.dir), before);
   assert.deepEqual(p.node('CHECK').acceptance, [item]);
-  assert.equal(p.doc().moves[0].acceptance[0].origin, 'BUILD');
+  must(p.go('move-to-issue', 'CHECK', 'acme/api#11'));
+  must(p.go('move-to-issue', 'MANIFEST', 'acme/api#12'));
+  assert.deepEqual(p.doc().moves[0].acceptance, [item]);
+  assert.equal(p.doc().moves[1].acceptance[0].origin, 'BUILD');
   assert.deepEqual(p.ready(), []);
 });
 
@@ -199,6 +244,23 @@ test('two processes cannot both replace the same acceptance item from one revisi
   assert.equal(good(w.any('history')).filter(({ command }) => command === 'replace-check').length, 1);
 });
 
+test('a claim report protects the exact slot even when two items have the same text', (t) => {
+  const same = { text: 'same', origin: 'X', done: false };
+  const w = makeWorld(t, [{ id: 'X', acceptance: [same, same] }], { inProcess: {} });
+  const tree = w.claim('X');
+  const previous = w.node('X').nodeRevision;
+  good(w.in(tree, 'update', '--evidence', '1=observed', '--if-node', previous));
+  const latest = w.node('X').nodeRevision;
+  const before = filesIn(w.plan);
+  const replace = (slot, revision) => w.root('replace-check', 'X', slot, '--if-node', revision, '--expect', 'same', '--text', 'corrected');
+  assert.equal(replace('1', previous).code, 5);
+  assert.match(replace('1', latest).error.error, /completed or judged/);
+  assert.deepEqual(filesIn(w.plan), before);
+  good(replace('2', latest));
+  assert.equal(w.node('X').acceptance[0].reported.text, 'observed');
+  assert.equal(w.node('X').acceptance[1].text, 'corrected');
+});
+
 test('description corrections retain gate state and members and write one audited revision each', (t) => {
   const w = makeWorld(t, [{ id: 'X' }], { inProcess: {} });
   good(w.root('gate', 'add', 'RELEASE', '--title', 'Old title', '--node', 'X'));
@@ -227,7 +289,7 @@ test('live claims and published plans honor the same stored prerequisites', (t) 
   const w = makePublishWorld(t, [{ id: 'BUILD', kind: 'task' }]);
   good(w.root('migrate', '--if-revision', good(w.any('revision')).revision));
   good(w.root('artifact', 'register', 'pkg@1', '--producer', 'BUILD', '--if-revision', good(w.any('revision')).revision));
-  good(w.root(...task('CHECK', '--accept', 'Test package', '--requires', 'artifact:pkg@1')));
+  good(w.root(...task('CHECK', '--accept', 'Test package', '--requires', 'artifact:pkg@1'), '--if-revision', good(w.any('revision')).revision));
   const worktree = w.tree('verify');
   assert.deepEqual(good(w.any('ready')), ['BUILD']);
   const failed = w.root('claim', 'take', 'CHECK', '--worktree', worktree, '--holder', 'reviewer');
