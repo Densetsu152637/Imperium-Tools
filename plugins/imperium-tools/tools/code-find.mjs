@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // Structural code search: definitions, callers, implementations, outlines and importers. See --help.
 // It wraps the ast-grep program, which you install yourself. It only reads, and nothing leaves the machine.
-import { existsSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { realpathSync, statSync } from 'node:fs';
+import { relative, resolve } from 'node:path';
 import { isMain } from './plan/is-main.mjs';
 import { EngineError, ENV_NAME, INSTALL_HINT, locate, openEngine, spawnEngine, TESTED } from './code-find/engine.mjs';
 import { languageOf, select, SUPPORTED, unsupported } from './code-find/languages.mjs';
+import { insideCanonicalRoot, pathSlashes, repositoryPath } from './code-find/repository-path.mjs';
 import * as queries from './code-find/queries.mjs';
 
 export const SCHEMA = 'imperium-code-find/1';
@@ -22,7 +23,7 @@ const HELP = `Usage: code-find.mjs <command> <what> [options]
   importers <what>    who imports a name, a file or a folder
 
   --root <folder>     the repository to search (default: the current folder)
-  --in <path>         search only this part of the root
+  --in <path>         return matches from this part of the root
   --lang <language>   ${SUPPORTED}
   --match <regex>     outline: only names that match
   --limit <n>         lines shown (default 60, 0 for all)
@@ -31,7 +32,8 @@ const HELP = `Usage: code-find.mjs <command> <what> [options]
   --time-limit <s>    seconds for the whole query (default 30)
   --ast-grep <file>   the ast-grep program (else ${ENV_NAME}, else PATH)
 
-Exit codes: 0 answered, 1 nothing found, 2 wrong use, 3 partial answer (time limit or ast-grep failure), 4 ast-grep missing or unusable.`;
+Rust file import resolution can read related module declarations outside --in.
+Exit codes: 0 answered, 1 nothing found, 2 wrong use, 3 partial answer (detected syntax error, time limit or ast-grep failure), 4 ast-grep missing or unusable.`;
 
 class UsageError extends Error {}
 
@@ -71,9 +73,10 @@ const within = (root, value, label) => {
   } catch {
     throw new UsageError(`${label}: no such file or folder under the root.`);
   }
-  const rest = relative(root, real);
-  if (rest === '..' || /^\.\.[\\/]/.test(rest) || isAbsolute(rest)) throw new UsageError(`${label} leads outside the root.`);
-  return queries.slashes(rest) || '.';
+  if (!insideCanonicalRoot(root, real)) throw new UsageError(`${label} leads outside the root.`);
+  const path = pathSlashes(relative(root, real)) || '.';
+  if (resolve(root, path) !== real) throw new UsageError(`${label} leads outside the root.`);
+  return path;
 };
 
 // Text from the repository is data: control and direction characters are shown, not obeyed.
@@ -123,13 +126,15 @@ const answer = (argv, { env, cwd, exec }) => {
     if (statSync(resolve(root, path)).isFile() && !languageOf(path)) {
       throw new UsageError(`Unsupported language: ${safe(path)}. This tool reads ${SUPPORTED}.`);
     }
-    paths = [path.startsWith('-') ? `./${path}` : path];
+    paths = [path];
     try {
       match = options.match === undefined ? undefined : new RegExp(options.match);
     } catch {
       throw new UsageError('--match is not a regular expression.');
     }
-  } else if (command === 'importers' && (/[\\/]/.test(what) || (what.includes('.') && existsSync(resolve(root, what))))) {
+  } else if (command === 'importers' && (
+    /[\\/]/.test(what) || (what.includes('.') && [false, true].some((folder) => repositoryPath(root, '.', what, folder) !== null))
+  )) {
     const path = within(root, what, 'importers');
     const folder = statSync(resolve(root, path)).isDirectory();
     if (!folder && !languageOf(path)) throw new UsageError(`Unsupported language: ${safe(path)}. This tool reads ${SUPPORTED}.`);
@@ -137,7 +142,6 @@ const answer = (argv, { env, cwd, exec }) => {
   } else if (!NAME.test(what)) {
     throw new UsageError(`${command} needs one plain name (letters, digits, _ or $), such as open or Store.`);
   }
-  paths = paths.map((path) => (path.startsWith('-') ? `./${path}` : path));
 
   const program = locate({ option: options['ast-grep'], env, cwd });
   const engine = openEngine({ program, root, seconds, exec });
@@ -148,7 +152,10 @@ const answer = (argv, { env, cwd, exec }) => {
     importers: () => queries.importers(engine, target, languages, paths, root),
     outline: () => queries.outline(engine, paths, match),
   };
-  const { results, notes } = run[command]();
+  const { results, notes, metadataGaps = [] } = run[command]();
+  const inScopeGaps = engine.state.failed || engine.state.timedOut ? [] : queries.parseGaps(engine, languages, paths);
+  const gaps = [...new Set([...metadataGaps, ...inScopeGaps])].sort();
+  for (const path of gaps) notes.push(`PARTIAL: ast-grep found a parse error in ${path}; results may be missing.`);
 
   const { version, timedOut, failed } = engine.state;
   if (version && !TESTED.includes(version)) notes.push(`ast-grep ${version} is not tested with this tool (tested: ${TESTED.join(', ')}).`);
@@ -156,7 +163,7 @@ const answer = (argv, { env, cwd, exec }) => {
   if (skipped.length) notes.push(`NOT SEARCHED (language not supported): ${skipped.map(([extension, n]) => `${extension} ${n} files`).join(', ')}.`);
   if (timedOut) notes.unshift(`PARTIAL: the time limit of ${seconds} s was reached; results are missing.`);
   if (failed) notes.unshift(`PARTIAL: ast-grep ended with ${failed}; results may be missing.`);
-  const partial = timedOut || failed !== null;
+  const partial = timedOut || failed !== null || gaps.length > 0;
 
   const shown = results.slice(offset, limit ? offset + limit : undefined);
   const shortened = offset + shown.length < results.length;

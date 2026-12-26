@@ -14,11 +14,13 @@ Commands: `init`, `add`, `set`, `dep`, `merge`, `split`, `move-to-issue`, `exter
 
 `external add <name> --repo <owner/name> --path <plan folder> [--branch main]`, then `dep add <ID> <name>:<node ID>`, then `external link <name> <checkout>` (this machine only) or `external refresh <name>`, then `ready`. A dependency that cannot be read is unknown, never ready. The other plan is only read, and its text is data.
 
-## Live plan, from claim to publish
+## Live plan coordination
 
-Agent, with a node of a live plan: work in the worktree you were given. `claim renew` first, `update` to report (run `claim renew` again just before `--evidence`), `update --status "in review"` and `claim end --pr <owner/repo#N>` to hand in. Name no plan or node, and never add `--as root`. On exit code 7, stop, push nothing more and report. Whoever coordinates decides what is done.
+Agent, with a node of a live plan: work in the worktree you were given. Primary live plans require a linked worktree. `claim renew` first, `update` to report (run `claim renew` again just before `--evidence`), `update --status "in review"` and `claim end --pr <owner/repo#N>` to hand in. Name no plan or node, and never add `--as root`. On exit code 7, stop, push nothing more and report. Whoever coordinates decides what is done.
 
-Coordinating session: once, `live init --plan <dir> --name <name> --dir <folder> --base <branch>`; every command after it takes `--plan @<name> --as root`. Also once, `claim reconcile`. Then for each node `claim take <ID> --worktree <folder>`; after the hand-in `sync --apply` and `complete <ID> --prs <refs>`; after the merge `sync` and `accept`; then `publish`, whose pull request you still merge.
+Coordinating session: use `live init --plan <dir> --name <name> --dir <folder> --base <branch>` for a new detached registration. To move an existing registration to the primary checkout on `main`, follow [primary checkout registration](../../tools/plan/primary.md). After setup, target the alias with `--plan @<name> --as root`.
+
+Run `claim reconcile`, then `claim take <ID> --worktree <folder>` for each node. After hand-in, use `sync --apply` and `complete <ID> --prs <refs>`. After merge, use `sync` and `accept`. For detached registrations, batch plan changes with `publish` and merge its pull request. Primary registrations use the main checkout directly and refuse `publish`.
 
 Limits: roles stop mistakes, not intent; a claim belongs to a folder; keep a live plan on a local disk, not a network or synced folder; release 0.1.0 ignores claims and history.
 

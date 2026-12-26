@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DIRECT_EXAMPLES, exampleCall, MATRIX_OPERATIONS } from './direct-examples.mjs';
 import { CHANGES, MAX_LENGTH, normalise, Refused } from './normalise.mjs';
 import { pythonEnv } from './programs.mjs';
 import { ready, remove, setup } from './setup.mjs';
@@ -63,7 +64,7 @@ export function direct(name, argv) {
   const found = split(argv, [...VALUES, 'check', 'changed', 'outer'], ['json', 'latex', 'gaussian']);
   const { check, changed = '', outer, ...options } = found.values;
   const words = changed ? changed.split(',') : [];
-  if (check === undefined) throw new Usage('The hook is not active here; write the request to a file and use `run --file`.');
+  if (check === undefined) throw new Usage('The direct call arrived without the hook mark. Check `status` for direct-form availability or use `run --file`.');
   const texts = [...found.positional, ...Object.values(options)];
   if (!texts.every((text) => SET.test(text) && text.length <= MAX_LENGTH + 1) || !words.every((word) => CHANGES.includes(word))) {
     throw new Usage('a character is not allowed on the command line; use `run --file`');
@@ -231,7 +232,11 @@ async function command(io, [name, ...argv]) {
   if (name === 'remove') return split(argv, [], []), remove(io);
   if (name === 'functions') {
     const found = split(argv, [], ['json']);
-    return finish(python(io, ['functions', ...passed(found)]));
+    const result = python(io, ['functions', ...passed(found)]);
+    if (result.status !== 0 || found.flags.has('json')) return finish(result);
+    const examples = Object.keys(DIRECT_EXAMPLES).map((verb) => exampleCall(verb));
+    const operations = `Matrix --operation values: ${MATRIX_OPERATIONS.join(', ')}. For solve, pass the right-hand side as a second quoted formula.`;
+    return finish({ ...result, stdout: `${result.stdout}\nDirect form examples:\n${examples.join('\n')}\n${operations}\n` });
   }
   if (name === 'status') {
     const found = split(argv, ['check', 'outer'], ['json']);

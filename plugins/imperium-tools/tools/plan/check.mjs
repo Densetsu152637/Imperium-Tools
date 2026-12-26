@@ -1,7 +1,7 @@
 // plan check: schema, unknown dependencies, cycles, duplicate IDs, alias completeness and size sanity.
 // Findings are { level: 'error' | 'warning', code, id?, message }; errors make the command exit 1.
 import { howToDeclare, looksExternal, splitRef } from './external-ref.mjs';
-import { findCycle, findGateCycle } from './graph.mjs';
+import { buildSchedule } from './schedule.mjs';
 import { unknownRepos } from './repos.mjs';
 import { idCompare } from './result.mjs';
 import { ID_RE } from './schema.mjs';
@@ -11,7 +11,7 @@ export const MINOR_SET_MAX_ITEMS = 6;
 
 /** Check what readPlanDir returned: { plan, nodes: [node], problems }. */
 export function checkPlan({ plan, nodes, problems }) {
-  const out = problems.map((p) => ({ level: 'error', code: p.code, message: p.message }));
+  const out = problems.filter(({ code }) => code !== 'malformed-requirement').map((p) => ({ level: 'error', code: p.code, message: p.message }));
   const add = (level, code, message, id) => out.push({ level, code, message, ...(id ? { id } : {}) });
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const groups = new Set((plan.groups ?? []).map((g) => g.id));
@@ -62,10 +62,7 @@ export function checkPlan({ plan, nodes, problems }) {
     for (const x of g.dependsOnGates ?? []) if (!gateIds.has(x)) add('error', 'unknown-gate-input', `gate ${g.id} depends on unknown gate ${x}`);
     for (const x of g.rollupGroups ?? []) if (!groups.has(x)) add('error', 'unknown-gate-target', `gate ${g.id} names unknown rollup group ${x}`);
   }
-  const cycle = findCycle(byId);
-  if (cycle) add('error', 'cycle', `dependency cycle: ${cycle.join(' -> ')}`);
-  const gateCycle = !cycle && findGateCycle(byId, gates);
-  if (gateCycle) add('error', 'gate-cycle', `gate dependency cycle: ${gateCycle.join(' -> ')}`);
+  if (!problems.some(({ code }) => code === 'schema')) out.push(...buildSchedule(plan, byId).findings);
   for (const name of unknownRepos(plan, nodes)) {
     const ids = nodes.filter((n) => n.repos.includes(name)).map((n) => n.id).sort(idCompare);
     add('warning', 'unknown-repo', `repository ${name} is not in the alias map (used by ${ids.slice(0, 3).join(', ')}${ids.length > 3 ? ` and ${ids.length - 3} more` : ''})`);

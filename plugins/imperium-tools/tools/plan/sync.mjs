@@ -11,7 +11,7 @@ import { logRevision } from './ops.mjs';
 import { isListed, readPolicy } from './policy.mjs';
 import { canonicalRepo, githubRepo, nodeRepoKeys, parseRef, repoKey } from './repos.mjs';
 import { attempt, err, idCompare, ok, uniqSorted, usageErr } from './result.mjs';
-import { externalRefs, externalRepoNames, resolveExternal } from './external.mjs';
+import { externalRefs, externalRepoNames, resolveExternal, scheduleWithLinks } from './external.mjs';
 import { editing, reading } from './snapshot.mjs';
 import { annotate, mayRecord, nextStatus, stageOf } from './stages.mjs';
 import { planKey, stateDir, withStore } from './state.mjs';
@@ -341,7 +341,7 @@ export function completeCommand(ctx, pos, f) {
 export function acceptCommand(ctx, pos, f) {
   const covered = last(f, 'title-covered');
   if (!['yes', 'no'].includes(covered)) return usageErr('accept needs --title-covered yes|no');
-  const input = { met: csv(f.met), unmet: f.unmet ?? [], covered: covered === 'yes', reason: last(f, 'reason') };
+  const input = { met: csv(f.met), unmet: f.unmet ?? [], covered: covered === 'yes', reason: last(f, 'reason'), guards: ctx.guards };
   return judged(ctx, pos[1], (s, k) => accept(s, pos[1], input, k.facts, k.policy, ctx.now));
 }
 
@@ -365,7 +365,8 @@ export function readyWithFacts(ctx, state) {
   const outside = facts.external;
   const judged = outside ? { ...state.plan, delivery: { ...state.plan.delivery, ...outside.delivery } } : state.plan;
   const isMet = (dep, node) => usable(judged, dep, facts, policy, node).ok;
-  const judgedRows = readyNodes(state.plan, state.nodes, isMet, outside?.nodes).map((n) => ({ n, at: startable(state, n, facts, policy) }));
+  const schedule = scheduleWithLinks(ctx, state, outside);
+  const judgedRows = readyNodes(state.plan, state.nodes, isMet, outside?.nodes, schedule).map((n) => ({ n, at: startable(state, n, facts, policy, schedule) }));
   const kept = judgedRows.filter(({ at }) => at.ok);
   const provisional = kept.filter(({ at }) => at.provisional.length);
   const ages = Object.values(facts.repos).map((r) => `${r.name} read ${age(r.fetchedAt, ctx.now)}`);
@@ -375,5 +376,5 @@ export function readyWithFacts(ctx, state) {
     ...(reverted.length ? [`a revert is suspected, so nothing builds on: ${reverted.join(', ')}`] : []),
   ];
   const apart = outside ? unknownWaits(state, facts, policy) : [];
-  return ok({ rows: kept.map(({ n }) => n), notes: [...(notes.length ? [...notes, `stored facts: ${ages.join(', ')}`] : []), ...apart, ...(outside?.notes ?? [])] });
+  return ok({ rows: kept.map(({ n }) => n), notes: [...(notes.length ? [...notes, `stored facts: ${ages.join(', ')}`] : []), ...apart, ...schedule.findings.filter(({ level }) => level === 'error').map(({ message }) => message), ...(outside?.notes ?? [])] });
 }

@@ -308,6 +308,17 @@
   },
   {
     "id": "P13",
+    "protection": "no socket made (descriptor limit)",
+    "systems": [
+      "macos"
+    ],
+    "file": "plugins/imperium-cas/tools/cas/src/imperium_cas/lockdown.py",
+    "remove": "resource.RLIMIT_NOFILE, ",
+    "with": "",
+    "test": "test_lockdown.py::test_descriptor_limit_alone_refuses_every_socket[socket]"
+  },
+  {
+    "id": "P13",
     "protection": "no core files",
     "systems": [
       "linux",

@@ -144,11 +144,36 @@ test('merger rechecks the base before a 405 retry', async () => {
 
 test('classify: a completed failure is red without waiting for pending runs', () => {
   assert.deepEqual(classify([cr('a', 'failure'), cr('b', null, 'in_progress')]), { state: 'red', failed: ['a'] });
-  assert.deepEqual(classify([cr('a', 'failure'), cr('b', 'cancelled')]), { state: 'red', failed: ['a'] });
 });
 
-// Whole-run stub. `red` lists PRs that make a train red; `stop` makes every train report a cancelled check.
-function runHarness({ red = [], stop = false, failView = false, pending = false, prs = [1, 2, 3] } = {}) {
+test('classify: completed infrastructure wins over a failed gate, pending siblings and missing required checks', () => {
+  const gate = cr('CI gate', 'failure');
+  const pending = cr('slow', null, 'in_progress');
+  const required = ['CI gate', 'missing'];
+  for (const conclusion of ['cancelled', 'action_required', 'stale', 'timed_out', 'startup_failure']) {
+    const infra = cr('interrupted', conclusion);
+    const stopped = { state: 'stopped', failed: [], reason: 'infrastructure result: interrupted: ' + conclusion };
+    assert.deepEqual(classify([gate, pending, infra], required), stopped);
+    assert.deepEqual(classify([infra, pending, gate], required), stopped);
+    assert.deepEqual(classify([gate], required, [pending, infra]), stopped);
+    assert.deepEqual(classify([gate], required, [infra, pending]), stopped);
+    assert.deepEqual(classify([pending, infra], required), stopped);
+    assert.deepEqual(classify([], required, [infra, pending]), stopped);
+  }
+});
+
+test('classify: infrastructure must be completed, and a workflow failure alone cannot establish a culprit', () => {
+  const reported = cr('queued', 'cancelled', 'queued');
+  assert.deepEqual(classify([cr('CI gate', 'failure'), reported], [], [reported]), {
+    state: 'red', failed: ['CI gate'],
+  });
+  assert.deepEqual(classify([cr('CI gate', 'success')], ['CI gate'], [cr('workflow', 'failure')]), {
+    state: 'stopped', failed: [], reason: 'unrecognised result: workflow: failure',
+  });
+});
+
+// Whole-run stub. A PR in red fails the gate, stop cancels it, and interrupted adds a cancelled job.
+function runHarness({ red = [], stop = false, interrupted = false, failView = false, pending = false, prs = [1, 2, 3] } = {}) {
   const st = { base: 'B0', branch: null, fetched: null, contents: {}, shaPrs: {}, parents: {}, branches: new Set(), remote: new Set(), log: [] };
   const info = (n) => JSON.stringify({ number: n, state: 'OPEN', isDraft: false, baseRefName: 'main', headRefOid: `H${n}`, isCrossRepository: false, author: { login: 'o' } });
   const handle = (cmd, a) => {
@@ -192,11 +217,15 @@ function runHarness({ red = [], stop = false, failView = false, pending = false,
       if (a[0] === 'api' && a[1].includes('/check-runs')) {
         const prsIn = st.shaPrs[a[1].split('/commits/')[1].split('/')[0]] || [];
         const bad = stop ? 'cancelled' : prsIn.some((p) => red.includes(p)) ? 'failure' : 'success';
-        return JSON.stringify({ name: 'ci', status: 'completed', conclusion: bad });
+        const checks = [cr('ci', bad)];
+        if (interrupted && bad === 'failure') checks.push(cr('unit tests', 'cancelled'));
+        return checks.map((check) => JSON.stringify(check)).join('\n');
       }
       if (a[0] === 'run' && a[1] === 'cancel') return '';
       if (a[0] === 'api' && a[1].includes('/actions/runs')) {
-        return pending ? JSON.stringify({ id: 777, name: 'slow', status: 'in_progress', conclusion: null }) : '';
+        const sha = new URLSearchParams(a[1].split('?')[1]).get('head_sha');
+        const hasFailure = st.shaPrs[sha]?.some((pr) => red.includes(pr));
+        return pending && (!interrupted || hasFailure) ? JSON.stringify({ id: 777, ...cr('slow', null, 'in_progress') }) : '';
       }
       if (a[0] === 'api') return st.parents[a[1].split('/').pop()];
     }
@@ -228,6 +257,28 @@ test('run: a stopped train reports every PR as notRun and cleans up', async () =
   assert.equal(s.stopped.status, 'infrastructure');
   assert.deepEqual(s.merged, []);
   assert.deepEqual(s.notRun, [1, 2, 3]);
+  assert.equal(h.st.branches.size, 0);
+  assert.equal(h.st.remote.size, 0);
+});
+
+test('run: a failed gate with a cancelled job stops once without cancelling runs or merging PRs', async () => {
+  const h = runHarness({ red: [3], interrupted: true, pending: true });
+  const s = await h.go();
+  assert.equal(s.error, null);
+  assert.equal(s.trains.length, 1);
+  const [{ branch }] = s.trains;
+  assert.deepEqual(s.stopped, {
+    status: 'infrastructure',
+    train: branch,
+    reason: 'infrastructure result: unit tests: cancelled',
+    notMerged: [1, 2, 3],
+  });
+  assert.deepEqual(s.merged, []);
+  assert.deepEqual(s.culprits, []);
+  assert.deepEqual(s.notRun, [1, 2, 3]);
+  assert.ok(!h.st.log.some((line) => line.startsWith('gh run cancel ')));
+  assert.ok(!h.st.log.some((line) => line.startsWith('gh pr merge ')));
+  assert.ok(h.st.log.includes('git push origin --delete refs/heads/' + branch));
   assert.equal(h.st.branches.size, 0);
   assert.equal(h.st.remote.size, 0);
 });
