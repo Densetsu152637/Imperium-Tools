@@ -5,6 +5,7 @@ import { forestStatus } from './forest-cli.mjs';
 import { pathsOverlap } from './graph.mjs';
 import { canonicalRepo } from './repos.mjs';
 import { err, idCompare, ok } from './result.mjs';
+import { deliveryOf, isUnmet } from './usable.mjs';
 import { known } from './sync.mjs';
 
 /** For each forest with work left: the length of the longest chain of unfinished forests that waits behind it. */
@@ -48,7 +49,9 @@ export function readyForests(ctx, state, running, { repos = [] } = {}) {
   const wanted = repos.map((r) => canonicalRepo(plan, r));
 
   const startableNow = [...open].filter(([id, { forest, list }]) => {
-    if (busy.includes(id) || list.every((n) => pullsOf(n).length)) return false;
+    // A pending node that was judged and found short still has work to do, whatever its merged pull request says.
+    const isShort = (n) => n.status === 'pending' && (n.acceptance.some(isUnmet) || deliveryOf(plan, n.id).titleUncovered);
+    if (busy.includes(id) || list.every((n) => pullsOf(n).length && !isShort(n))) return false;
     if (wanted.length && !wanted.includes(canonicalRepo(plan, forest.repo))) return false;
     const together = new Set(list.map((n) => n.id));
     return list.every((n) => !obstacle(ctx, state, n, context.value, together));

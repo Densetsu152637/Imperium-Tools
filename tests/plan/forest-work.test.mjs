@@ -189,3 +189,20 @@ test('complete --forest is refused, and writes nothing, unless every open member
   assert.notEqual(rev(), before);
   for (const id of ['DB-1', 'DB-2', 'DB-3']) assert.deepEqual(JSON.parse(must(p.go('show', id, '--json'))).prs, []);
 });
+
+test('a merged pull request does not hide a pending member with an unmet check or an uncovered title', (t) => {
+  for (const verdict of [['--title-covered', 'yes', '--unmet', '1=index is missing'], ['--title-covered', 'no', '--met', '1', '--reason', 'no index']]) {
+    const p = syncPlan(t, [add('DB-1', '--accept', 'tables'), add('DB-2', '--accept', 'index')]);
+    must(p.go('forest', 'add', 'F1', 'DB-1', 'DB-2', '--if-revision', must(p.go('revision')).trim().split('\n')[0]));
+    p.github.repo('acme/api').open(1).merge(1);
+    must(p.go('sync'));
+    for (const id of ['DB-1', 'DB-2']) must(p.go('set', id, 'status', 'in review'));
+    must(p.go('complete', '--forest', 'F1', '--prs', 'acme/api#1'));
+    must(p.go('sync'));
+    must(p.go('accept', 'DB-1', '--title-covered', 'yes', '--met', '1', '--if-node', p.rev('DB-1')));
+    must(p.go('accept', 'DB-2', ...verdict, '--if-node', p.rev('DB-2')));
+    must(p.go('set', 'DB-2', 'status', 'pending', '--if-node', p.rev('DB-2')));
+    assert.match(must(p.go('ready')), /DB-2/);
+    assert.deepEqual(JSON.parse(must(p.go('ready', '--forests', '--json'))).map((r) => r.id), ['F1'], verdict.join(' '));
+  }
+});
