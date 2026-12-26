@@ -23,9 +23,11 @@ A change to the lock would let two copies write at once. It needs its own plan a
 
 ## Plan files
 
-- `plan.json` and `nodes/<id-slug>.json` use UTF-8 JSON, sorted keys, two-space indent, LF and a final newline. The `schema` in `plan.json` is 1 for new plans. The tool reads schemas 1 and 2.
+- `plan.json` and `nodes/<id-slug>.json` use UTF-8 JSON, sorted keys, two-space indent, LF and a final newline. The `schema` in `plan.json` is 1 for new plans. The tool reads schemas 1, 2 and 3.
 - Edits keep the plan at its current schema. Acceptance requirements and the artifact registry require schema 2. Update every copy that schedules or writes the plan before running `migrate --dry-run` and then `migrate --if-revision <revision>`.
 - Schema 2 acceptance items may add `requires`, an array of `{ "producer": "<node ID>" }` or `{ "artifact": "<name>", "version": "<exact version>" }`. An explicitly empty array classifies the item as independent. Omission keeps legacy review semantics. `plan.json` may add `artifacts`, an array of `{ "artifact": "<name>", "version": "<exact version>", "producer": "<node ID>" }` records with optional `retired: true`.
+- Schema 3 holds forests and is written only when the first forest is made. `plan.json` adds `forestBase` (1 or 2, the schema before, whose rules still apply) and `forests`, a list of `{ "id", "title", "repo", "pinned" }` with optional `reason`, `branch` and `pr`. A node of a forest has both `forest` and `tree`; only `pr` nodes may be members. Links, inputs, file conflicts, size and status are computed and never stored. `forest off --out <folder>` writes the plan without forests at `forestBase`.
+- `policy.json` may add `forest`: `maxNodes` (default 4), `hardMax` (6), `pairs` (40) and `appendOnly` (patterns of files where writers only append).
 - Older copies refuse to schedule or edit a newer plan. The lock, transaction, live history and claim-store formats are independent of the plan schema.
 
 ## Claim store

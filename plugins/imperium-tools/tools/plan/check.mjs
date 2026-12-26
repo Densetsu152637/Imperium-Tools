@@ -1,6 +1,7 @@
 // plan check: schema, unknown dependencies, cycles, duplicate IDs, alias completeness and size sanity.
 // Findings are { level: 'error' | 'warning', code, id?, message }; errors make the command exit 1.
 import { howToDeclare, looksExternal, splitRef } from './external-ref.mjs';
+import { forestFindings, hasForests } from './forest.mjs';
 import { buildSchedule } from './schedule.mjs';
 import { unknownRepos } from './repos.mjs';
 import { idCompare } from './result.mjs';
@@ -10,7 +11,7 @@ import { ID_RE } from './schema.mjs';
 export const MINOR_SET_MAX_ITEMS = 6;
 
 /** Check what readPlanDir returned: { plan, nodes: [node], problems }. */
-export function checkPlan({ plan, nodes, problems }) {
+export function checkPlan({ plan, nodes, problems }, config) {
   const out = problems.filter(({ code }) => code !== 'malformed-requirement').map((p) => ({ level: 'error', code: p.code, message: p.message }));
   const add = (level, code, message, id) => out.push({ level, code, message, ...(id ? { id } : {}) });
   const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -67,6 +68,7 @@ export function checkPlan({ plan, nodes, problems }) {
     const ids = nodes.filter((n) => n.repos.includes(name)).map((n) => n.id).sort(idCompare);
     add('warning', 'unknown-repo', `repository ${name} is not in the alias map (used by ${ids.slice(0, 3).join(', ')}${ids.length > 3 ? ` and ${ids.length - 3} more` : ''})`);
   }
+  if (hasForests(plan) && !out.some((x) => x.level === 'error' && x.code === 'schema')) out.push(...forestFindings(plan, byId, config));
   return out.sort((a, b) => (a.level === b.level ? idCompare(a.id ?? '', b.id ?? '') || (a.message < b.message ? -1 : a.message > b.message ? 1 : 0) : a.level === 'error' ? -1 : 1));
 }
 

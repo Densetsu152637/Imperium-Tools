@@ -9,6 +9,7 @@ import { err, ok, usageErr } from './result.mjs';
 export const TABLE = Object.freeze({
   show: 'any', status: 'any', list: 'any', ready: 'any', revision: 'any', oversplit: 'any', check: 'any', render: 'any', view: 'any', history: 'any', 'migrate --dry-run': 'any',
   sync: 'any', 'gate show': 'any', 'group show': 'any', 'artifact list': 'any', 'repo show': 'any', 'external list': 'any', 'external link': 'any', 'external refresh': 'any', repair: 'any', 'claim list': 'any', 'live list': 'any',
+  'forest show': 'any', 'forest list': 'any', 'forest off': 'any',
   update: 'claim', 'claim renew': 'claim', 'claim end': 'claim', 'claim release': 'claim',
   init: 'root', migrate: 'root', add: 'root', set: 'root', 'replace-check': 'root', dep: 'root', merge: 'root', split: 'root', 'move-to-issue': 'root', complete: 'root', accept: 'root', 'import-md': 'root',
   'gate add': 'root', 'gate open': 'root', 'gate close': 'root', 'gate set': 'root', 'group set': 'root', 'artifact register': 'root', 'artifact retire': 'root', 'repo alias': 'root', 'repo rm': 'root', 'external add': 'root', 'external remove': 'root',
@@ -17,7 +18,7 @@ export const TABLE = Object.freeze({
   'live adopt': 'root', 'live register-primary': 'root', publish: 'root', 'history --verify': 'root',
 });
 /** Commands with a second word, and flags that select a different right. */
-const WITH_ACTION = ['gate', 'group', 'artifact', 'repo', 'external', 'claim', 'live'];
+const WITH_ACTION = ['forest', 'gate', 'group', 'artifact', 'repo', 'external', 'claim', 'live'];
 const RIGHT_FLAGS = { migrate: ['dry-run'], sync: ['apply', 'accept-history'], repair: ['keep-current'], history: ['verify'] };
 
 /** { name, who }: the row of the table for a command line. `who` is undefined when there is none. */

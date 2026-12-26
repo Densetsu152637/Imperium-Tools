@@ -50,6 +50,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkPlan, formatFindings } from './plan/check.mjs';
+import { forestCommand } from './plan/forest-cli.mjs';
+import { forestConfig } from './plan/forest.mjs';
+import { readPolicy } from './plan/policy.mjs';
 import { artifactCommand, descriptionCommand, groupCommand, migrateCommand, newCheckRequirements, replaceCheckCommand } from './plan/corrections.mjs';
 import { claimCommand, handInFor, onClaims, refuseUpdate, UPDATE_FLAGS, updateCommand } from './plan/claim-commands.mjs';
 import { activeClaim, describe } from './plan/claims.mjs';
@@ -83,7 +86,7 @@ import { checkTarget } from './plan/view/target.mjs';
 import { adoptCommand, unpublished, verifyHistory } from './plan/verify.mjs';
 import { VERSION } from './plan/version.mjs';
 
-const USAGE = 'usage: plan.mjs init|migrate|add|set|replace-check|dep|merge|split|move-to-issue|sync|status|complete|accept|update|claim|live|publish|history|gate|group|artifact|repo|external|revision|show|list|ready|oversplit|check|repair|render|view|import-md --plan <dir or @name> [--json] [--if-node <revision>] [--if-graph <revision>] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
+const USAGE = 'usage: plan.mjs init|migrate|add|set|replace-check|dep|merge|split|move-to-issue|sync|status|complete|accept|update|claim|live|publish|history|forest|gate|group|artifact|repo|external|revision|show|list|ready|oversplit|check|repair|render|view|import-md --plan <dir or @name> [--json] [--if-node <revision>] [--if-graph <revision>] [--if-revision <revision>] (see plan/README.md beside plan.mjs)';
 const BOOL_FLAGS = new Set(['json', 'security', 'strict', 'help', 'holds', 'force', 'apply', 'overlaps', 'keep-current', 'branch-copy', 'all', 'no-push', 'allow-public', 'dry-run', 'verify', 'releases']);
 /**
  * Flags that take a value, each with what the value names. 'number' marks a flag that names a node's items by their
@@ -399,6 +402,7 @@ const COMMANDS = {
     if (!['alias', 'rm'].includes(action) || !names.length) return usageErr('usage: repo show | repo alias <repository> [<name>...] | repo rm <name>...');
     return editing(ctx, (s) => (action === 'alias' ? addRepoAliases(s, names[0], names.slice(1)) : removeRepoAliases(s, names)));
   },
+  forest: forestCommand,
   oversplit: (ctx) => reading(ctx, (state) => {
     const canMerge = (ids) => mergeNodes(cloneState(state), ids, chainRoot(state.nodes, ids), ctx.now).ok;
     const chains = oversplitChains(state.nodes, canMerge);
@@ -410,7 +414,9 @@ const COMMANDS = {
     return ok({ text, data: { proposals } });
   }),
   check: (ctx, _pos, f) => reading(ctx, (state) => {
-    const findings = [...checkPlan(state), ...externalFindings(ctx, state.plan, state.nodes)].sort((a, b) => (a.level === b.level ? 0 : a.level === 'error' ? -1 : 1));
+    const policy = state.plan.forests && readPolicy(ctx.dir, state.plan);
+    if (policy && !policy.ok) return policy;
+    const findings = [...checkPlan(state, policy ? forestConfig(policy.value) : undefined), ...externalFindings(ctx, state.plan, state.nodes)].sort((a, b) => (a.level === b.level ? 0 : a.level === 'error' ? -1 : 1));
     const errors = findings.filter((x) => x.level === 'error').length;
     const failed = errors > 0 || (f.strict === true && findings.length > 0);
     return ok({ text: formatFindings(findings, state.nodes.length), data: { ok: !failed, errors, warnings: findings.length - errors, findings }, code: failed ? 1 : 0 });
@@ -550,7 +556,7 @@ export function run(argv, opts = {}) {
     ctx.revalidatePlace = () => revalidatePlace(env, place);
   }
   const defaultRender = cmd === 'render' && !place.live ? path.join(place.dir, 'render') : undefined;
-  const written = ['render', 'view'].includes(cmd) && (one(flags, 'out') ?? defaultRender);
+  const written = (['render', 'view'].includes(cmd) || (cmd === 'forest' && pos[1] === 'off')) && (one(flags, 'out') ?? defaultRender);
   if (written && isInLive(env, path.resolve(cwd, written), { primaryOnly: role.value.isRoot })) {
     return notAllowed('the live plan folder holds only the plan; name another place with --out');
   }
