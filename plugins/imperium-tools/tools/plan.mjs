@@ -58,7 +58,8 @@ import { readHistory } from './plan/history.mjs';
 import { describeRef, externalCommand, externalFindings, externalRefs, resolveExternal, scheduleWithLinks } from './plan/external.mjs';
 import { parseStagedPlan } from './plan/importmd.mjs';
 import { isMain } from './plan/is-main.mjs';
-import { initLive, isInLive, readRegistry, registerPrimary } from './plan/live.mjs';
+import { initLive, isInLive, readRegistry, registerPrimary, revalidatePlace } from './plan/live.mjs';
+import { isPrimary } from './plan/live-primary.mjs';
 import { addNode, editDeps, editGate, logRevision, mergeNodes, moveToIssue, setFields, splitNode } from './plan/ops.mjs';
 import { renderPlan } from './plan/render.mjs';
 import { publishCommand } from './plan/publish.mjs';
@@ -401,7 +402,7 @@ const COMMANDS = {
   repair: repairCommand,
   render: (ctx, _pos, f) => readingLocked(ctx, ({ plan, nodes }) => {
     if (ctx.live && !f.out) return usageErr('render needs --out <folder> here, because the live plan holds only the plan itself');
-    const out = path.resolve(one(f, 'out') ?? path.join(ctx.dir, 'render'));
+    const out = path.resolve(ctx.cwd, one(f, 'out') ?? path.join(ctx.dir, 'render'));
     const outside = resolveExternal(ctx, plan, nodes.values());
     const files = renderPlan(plan, [...nodes.values()], [...outside.info.values()]);
     const saved = commitChanges(Object.entries(files).map(([name, content]) => ({ file: path.join(out, name), content })), ctx.io);
@@ -409,7 +410,7 @@ const COMMANDS = {
   }),
   view(ctx, _pos, f) {
     if (!one(f, 'out')) return usageErr('view needs --out <file.html>');
-    const target = checkTarget(path.resolve(one(f, 'out')), { force: f.force === true });
+    const target = checkTarget(path.resolve(ctx.cwd, one(f, 'out')), { force: f.force === true });
     if (!target.ok) return target;
     return readingLocked(ctx, (state) => {
       const outside = resolveExternal(ctx, state.plan, state.nodes.values());
@@ -527,11 +528,13 @@ export function run(argv, opts = {}) {
     clock: opts.clock, onStep: opts.onStep, originOf: opts.originOf, dir: place.dir, now, io: opts.io, lockWaitMs: opts.lockWaitMs ?? (setting(env, 'LOCK_WAIT_MS') ? Number(setting(env, 'LOCK_WAIT_MS')) : undefined),
   };
   if (place.live) ctx.onSaved = (change) => recordEdit(ctx, right.name, change);
-  if (place.noWrites) {
-    repairs.push(place.noWrites.error);
-    ctx.keepTransaction = true;
+  if (place.noWrites) repairs.push(place.noWrites.error);
+  if (place.noWrites || isPrimary(place.copyOf)) ctx.keepTransaction = true;
+  if (!place.noWrites && (place.live || (place.copyOf && !isPrimary(place.copyOf)))) {
+    ctx.revalidatePlace = () => revalidatePlace(env, place);
   }
-  const written = ['render', 'view'].includes(cmd) && one(flags, 'out');
+  const defaultRender = cmd === 'render' && !place.live ? path.join(place.dir, 'render') : undefined;
+  const written = ['render', 'view'].includes(cmd) && (one(flags, 'out') ?? defaultRender);
   if (written && isInLive(env, path.resolve(cwd, written), { primaryOnly: role.value.isRoot })) {
     return notAllowed('the live plan folder holds only the plan; name another place with --out');
   }

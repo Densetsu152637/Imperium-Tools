@@ -1,5 +1,6 @@
 import '../quiet-git.mjs';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -32,7 +33,7 @@ test('the alias and an existing worker claim follow byte-identical primary regis
   const tokenFile = path.join(git(worker, 'rev-parse', '--absolute-git-dir'), 'plan-claim.json');
   const token = fs.readFileSync(tokenFile);
   const oldPlan = filesIn(w.plan);
-  const oldMarker = fs.readFileSync(marker(w.liveDir));
+  const oldMarker = JSON.parse(fs.readFileSync(marker(w.liveDir), 'utf8'));
   const [key] = Object.keys(JSON.parse(fs.readFileSync(registry(w), 'utf8')).plans);
   const oldHead = git(w.liveDir, 'rev-parse', 'HEAD');
 
@@ -53,7 +54,12 @@ test('the alias and an existing worker claim follow byte-identical primary regis
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(registry(w), 'utf8')).plans), [key]);
   assert.deepEqual(gitState(w.repo), gitBefore);
   assert.deepEqual(filesIn(w.source), oldPlan);
-  assert.deepEqual(fs.readFileSync(marker(w.liveDir)), oldMarker);
+  const retiredMarker = JSON.parse(fs.readFileSync(marker(w.liveDir), 'utf8'));
+  assert.equal(retiredMarker.format, 3);
+  assert.equal(retiredMarker.planKey, oldMarker.key);
+  assert.equal(retiredMarker.plan, oldMarker.plan);
+  assert.equal(retiredMarker.primaryPlan, registered.plan);
+  assert.equal(Object.hasOwn(retiredMarker, 'key'), false);
 
   const currentMarker = JSON.parse(fs.readFileSync(marker(w.repo), 'utf8'));
   assert.equal(currentMarker.format, 2);
@@ -172,4 +178,114 @@ test('publish refuses every variant before touching an attached checkout or cont
   const primary = [gitState(w.repo), filesIn(w.source)];
   for (const args of modes) assert.equal(w.root('publish', ...args).error.code, 'publish-primary');
   assert.deepEqual([gitState(w.repo), filesIn(w.source)], primary);
+});
+
+test('a prior registry cannot reauthorize either retired marker format after cutover', (t) => {
+  const w = world(t);
+  const worker = w.claim('A');
+  const stale = fs.readFileSync(registry(w));
+  const originalMarker = fs.readFileSync(marker(w.liveDir));
+  stage(w);
+  good(w.in(w.repo, ...registration(w)));
+  const latest = fs.readFileSync(registry(w));
+  good(w.in(worker, 'update', '--note', 'only on canonical'));
+  const graphs = () => [filesIn(w.plan), filesIn(w.source)];
+  const before = graphs();
+
+  fs.writeFileSync(registry(w), stale);
+  // Check the retained marker and a separately restored old marker. The common primary marker also blocks old state.
+  for (const restoreOldMarker of [false, true]) {
+    if (restoreOldMarker) fs.writeFileSync(marker(w.liveDir), originalMarker);
+    assert.equal(w.in(worker, 'update', '--note', 'stale worker write').error.code, 'live-retired');
+    assert.equal(w.root('set', 'B', '--note', 'stale coordinator write').error.code, 'live-retired');
+    assert.equal(w.root('publish', '--no-push').error.code, 'live-retired');
+    assert.deepEqual(graphs(), before);
+  }
+  fs.writeFileSync(registry(w), latest);
+  assert.match(w.node('A').notes, /only on canonical/);
+});
+
+for (const point of ['primary marker', 'registry']) {
+  test(`registration resumes after failing to install the ${point}`, (t) => {
+    const w = world(t);
+    const state = fs.readFileSync(registry(w));
+    stage(w);
+    const graph = filesIn(w.plan);
+    const method = point === 'primary marker' ? 'linkSync' : 'renameSync';
+    const target = point === 'primary marker' ? marker(w.repo) : registry(w);
+    const original = fs[method];
+    const mock = t.mock.method(fs, method, (from, to) => {
+      if (to === target) throw new Error('interrupted switch fixture');
+      return original(from, to);
+    });
+    try {
+      assert.match(w.in(w.repo, ...registration(w)).error.error, /interrupted switch fixture/);
+    } finally {
+      mock.mock.restore();
+    }
+    assert.deepEqual(fs.readFileSync(registry(w)), state);
+    const retired = JSON.parse(fs.readFileSync(marker(w.liveDir), 'utf8'));
+    assert.equal(retired.format, 3);
+    assert.equal(Object.hasOwn(retired, 'key'), false);
+    assert.equal(w.root('set', 'B', '--note', 'refused during cutover').error.code, 'live-retired');
+    assert.deepEqual(filesIn(w.plan), graph);
+    assert.deepEqual(filesIn(w.source), graph);
+
+    const resumed = good(w.in(w.repo, ...registration(w)));
+    assert.deepEqual(good(w.in(w.repo, ...registration(w))), resumed);
+    assert.deepEqual(filesIn(w.plan), graph);
+    assert.deepEqual(filesIn(w.source), graph);
+  });
+}
+
+test('a worker that resolved the detached plan before cutover fails after obtaining its old plan lock', (t) => {
+  const w = world(t);
+  const worker = w.claim('A');
+  stage(w);
+  const graph = filesIn(w.plan);
+  const lock = path.join(w.plan, '.plan.lock');
+  const write = fs.writeFileSync;
+  let moved = false;
+  const mock = t.mock.method(fs, 'writeFileSync', (file, ...args) => {
+    if (file === lock && !moved) {
+      moved = true;
+      good(w.in(w.repo, ...registration(w)));
+    }
+    return write(file, ...args);
+  });
+  try {
+    assert.equal(w.in(worker, 'update', '--note', 'resolved before cutover').error.code, 'live-changed');
+  } finally {
+    mock.mock.restore();
+  }
+  assert.equal(moved, true);
+  assert.deepEqual(filesIn(w.plan), graph);
+  assert.deepEqual(filesIn(w.source), graph);
+  good(w.in(worker, 'update', '--note', 'resolved after cutover'));
+  assert.match(w.node('A').notes, /resolved after cutover/);
+});
+
+test('implicit render and automatic transaction recovery leave primary copies untouched', (t) => {
+  const w = world(t);
+  stage(w);
+  good(w.in(w.repo, ...registration(w)));
+  const linked = path.join(w.path, 'plan-branch');
+  git(w.repo, 'worktree', 'add', '-q', '-b', 'plan-branch', linked);
+  const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+  for (const dir of [w.plan, path.join(linked, 'docs', 'roadmap')]) {
+    const node = 'nodes/a.json';
+    const temp = `${node}.12345.0.tmp`;
+    const before = fs.readFileSync(path.join(dir, node));
+    const after = Buffer.from(`${before.toString().trim()}\n\n`);
+    fs.writeFileSync(path.join(dir, temp), after);
+    fs.writeFileSync(path.join(dir, '.plan.txn.json'), JSON.stringify({
+      format: 1, files: [{ path: node, temp, before: digest(before), after: digest(after) }],
+    }));
+    const untouched = filesIn(dir);
+    for (const role of [[], ['--as', 'root']]) {
+      assert.equal(w.in(w.code, 'render', '--plan', dir, ...role).error.code, 'not-allowed');
+      good(w.in(w.code, 'list', '--plan', dir, ...role));
+      assert.deepEqual(filesIn(dir), untouched);
+    }
+  }
 });

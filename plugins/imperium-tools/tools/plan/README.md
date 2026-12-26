@@ -58,7 +58,8 @@ Every command takes `--plan <dir>`. An edit either changes the plan or changes n
 | `oversplit` | Chains of pending, non-security `pr` nodes in one group with overlapping paths, joined by direct dependencies, each with at most 2 acceptance items. Prints the `merge` command for each and changes nothing. A chain whose merge would be refused is left out. |
 | `check [--strict]` | Schema, unknown dependencies (an alias or a moved node is named), self edges, cycles (reported as a path), duplicate IDs, alias completeness (every ID a merge retired still resolves), unknown groups and gate targets, and size sanity (warnings: a `pr` node without a size, a large minor set, a done node with unchecked items). Warnings fail only with `--strict`. |
 | `live init`, `live list`, `history` | [One live plan](#one-live-plan-for-many-worktrees) and who changed what in it. |
-| `publish`, `history --verify`, `live adopt --from <folder> --dry-run` | [Bring the live plan back into a branch](#publishing-the-live-plan), find edits that went past the tool, compare another copy. |
+| `live register-primary --plan <folder> --name <existing name> --as root` | [Move a registered live plan into the primary checkout](primary.md). |
+| `publish`, `history --verify`, `live adopt --from <folder> --dry-run` | [Publish a detached live plan](#publishing-the-live-plan), audit a live plan, or compare another copy. |
 | `claim ...`, `update` | [Claims](#claims) and what an agent reports about its own node. |
 | `repair [--keep-current --note <why>]` | Show what an interrupted change left, or keep the files as they are and forget that change. See [interrupted changes](#interrupted-changes). |
 | `render [--out <dir>]` | Write `plan.md` (overview counts, a node table per group, the Mermaid graph, node bodies), `plan.mmd` and `plan.dot` to `<plan>/render` by default. Deterministic: no clock, sorted IDs, marked "generated, do not edit". |
@@ -247,20 +248,20 @@ It stops with exit code 8 and changes nothing if one of the files was edited aft
 
 ## One live plan for many worktrees
 
-Every Git worktree has its own copy of a plan that is kept in Git, so agents in different worktrees do not see each other's edits. `live init` makes one copy that all of them use:
+Every Git worktree has its own copy of a plan kept in Git. `live init` registers a detached copy that all workers can use. A coordinator can move an existing registration to the primary checkout on `main`. [Primary checkout registration](primary.md).
 
 ```text
 plan.mjs live init --plan docs/roadmap --name roadmap --dir ../plan-live --base main
 plan.mjs list --plan @roadmap
 ```
 
-- The live copy is a new linked Git worktree that holds only the plan folder. It has a detached HEAD and is locked, so that cleaning up worktrees leaves it alone. Never commit, check out or reset in that folder.
-- Because the live copy holds only a part of the files, Git turns on the setting `extensions.worktreeConfig` for the whole repository; `live init` says so. To give up a live plan, first take over what it holds. Then run `git worktree unlock <folder>` and `git worktree remove <folder>`, and remove its entry from `live.json`. If no other worktree has settings of its own (`config.worktree` in its private Git folder), `git config --unset extensions.worktreeConfig` undoes the setting.
+- `live init` creates a locked, linked worktree with a detached HEAD and only the plan folder. Leave commits, checkout and reset to the detached publication workflow.
+- Git enables `extensions.worktreeConfig` for a repository when `live init` makes its sparse live copy. To retire an independent detached registration, first preserve its contents, then unlock and remove that linked worktree and remove its entry from `live.json`. If no other worktree uses `config.worktree`, `git config --unset extensions.worktreeConfig` undoes the setting. For a plan registered in the primary checkout, keep the original detached worktree and its retired marker as directed in the primary guide.
 - `--plan @roadmap` works from every folder. `live list` shows the names. The registry is in `~/.imperium-tools/plan-state/` (`IMPERIUM_PLAN_STATE_DIR` moves it); sandboxed hosts must allow writing there and in the live folder.
 - An edit of another branch's copy of the plan is refused (exit code 6). Reading it works, with a remark. The same holds when it cannot be known what a copy is: Git gives no answer, or `live.json` is lost or in another state folder. The live folder itself then refuses edits too. A plain file copy of the live folder counts as the live plan, because it holds the history; to try something out, use a checkout of the plan.
 - **Older copies of this tool,** release 0.1.0 included, know nothing of live plans. They edit the live folder and branch copies without roles, claims or history. Do not use them on a plan that has a live copy.
 - `history [<ID>] [--actor <who>] [--since <time>]` shows who changed which fields, never the text. It is kept in the live folder and not in Git.
-- `publish` brings the live plan back into a branch; see [publishing](#publishing-the-live-plan). `history` says how many plan files are not in a published batch yet.
+- `publish` is available for detached live plans. On those plans, `history` counts files outside the published batch. On primary plans, it counts files that differ from the checkout’s HEAD. [Publishing the live plan](#publishing-the-live-plan).
 
 ### Claims
 
@@ -307,7 +308,7 @@ A claim belongs to a folder, not to one agent. If you end a claim and give a nod
 
 ### Publishing the live plan
 
-`publish` is for the coordinating session. It makes one commit of everything that changed, on top of the branch named with `--base` at `live init`, pushes it to `plan/<name>-batch` and opens one pull request, or updates the one that is open. Agents can go on editing meanwhile; an edit that comes too late for this batch is in the next one.
+`publish` is for the coordinating session of a detached live plan. It makes one commit of everything that changed, on top of the branch named with `--base` at `live init`, pushes it to `plan/<name>-batch` and opens one pull request, or updates the one that is open. Agents can go on editing meanwhile; an edit that comes too late for this batch is in the next one.
 
 ```text
 plan.mjs publish --plan @roadmap --as root

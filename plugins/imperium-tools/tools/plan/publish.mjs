@@ -5,8 +5,9 @@
 // is held without a gap from the comparison until HEAD has moved, and never while the network is used. If anything stops the
 // run, the live plan stays usable and the next run goes on from there.
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
-import { git, gitWith } from './git.mjs';
+import { git, gitWith, repositoryAround } from './git.mjs';
 import { runGh } from './github.mjs';
 import { appendHistory, readHistory } from './history.mjs';
 import { isPrimary } from './live-primary.mjs';
@@ -35,11 +36,22 @@ export const holdPublishLock = (ctx, fn) => holdLock(path.join(stateDir(ctx.env)
 
 const branchOf = (live) => `plan/${live.name}-batch`;
 
-function requireDetached(live) {
+function hasDirectHead(worktree) {
+  const at = repositoryAround(worktree);
+  if (!at) return false;
+  const head = path.join(at.gitDir, 'HEAD');
+  // A regular file with an object ID is a detached HEAD. Git handles other storage and legacy symlink symrefs.
+  const direct = attempt(() => fs.lstatSync(head).isFile() && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(fs.readFileSync(head, 'utf8').trim()));
+  if (direct.ok && direct.value) return true;
+  const symbolic = git(worktree, 'symbolic-ref', '--quiet', 'HEAD');
+  return !symbolic.ok && symbolic.status === 1;
+}
+
+function requireDetached(live, { pushed = false } = {}) {
   if (isPrimary(live)) return { ...err('publish is unavailable for a live plan in the primary checkout'), data: { code: 'publish-primary' } };
-  const head = git(live.worktree, 'symbolic-ref', '--quiet', 'HEAD');
-  if (!head.ok && head.status === 1) return ok(null);
-  return { ...err('publish needs a detached HEAD in the registered live worktree. Nothing was published'), data: { code: 'publish-attached' } };
+  if (hasDirectHead(live.worktree)) return ok(null);
+  const outcome = pushed ? 'The batch is on the remote. The pull request was left as it was' : 'Nothing was published';
+  return { ...err(`publish needs a detached HEAD in the registered live worktree. ${outcome}`), data: { code: 'publish-attached' } };
 }
 
 /** May the plan go into this repository? Only a private one is fine without being asked for; an internal one is not. */
@@ -333,6 +345,8 @@ function runPublish(ctx, f) {
   return holdPublishLock(ctx, () => {
     const step = ctx.onStep ?? (() => {});
     step('publish locked');
+    const current = ctx.revalidatePlace?.();
+    if (current && !current.ok) return current;
     const detached = requireDetached(ctx.live);
     if (!detached.ok) return detached;
     if (dropDamagedBatches(ctx.live)) ctx.onRepair('the record of a batch was damaged and is gone now, so publish may ask about changes that were our own');
@@ -353,6 +367,8 @@ function runPublish(ctx, f) {
 
     const { gh, repo, branch, tip } = remote.value;
     const later = 'The live plan is unharmed and the commit is kept; run publish again';
+    const beforePush = requireDetached(ctx.live);
+    if (!beforePush.ok) return { ...beforePush, data: { ...data, ...beforePush.data } };
     if (tip !== commit) {
       const pushed = pushBatch(ctx, f, remote.value, commit);
       if (!pushed.ok) return { ...err(`the batch could not be pushed to ${branch}: ${pushed.error}. ${later}`), data: { ...data, code: 'push-failed' } };
@@ -360,6 +376,8 @@ function runPublish(ctx, f) {
     data.pushed = true;
     step('pushed');
     const open = openPull(gh, repo, branch);
+    const beforePull = requireDetached(ctx.live, { pushed: data.pushed });
+    if (!beforePull.ok) return { ...beforePull, data: { ...data, ...beforePull.data } };
     const { title, body } = pullText(summary);
     const text = !open.ok ? open : open.value
       ? gh('pr', 'edit', String(open.value.number), '--repo', repo, '--title', title, '--body', body)

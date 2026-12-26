@@ -168,3 +168,20 @@ test('publish and adopt run from a hook of another repository leave that reposit
   for (const args of [['live', 'adopt', '--from', w.source, '--dry-run'], ['history', '--verify'], ['publish', '--discard', 'A', '--note', 'x']]) good(w.run(w.code, [...args, ...root], other.env));
   assert.deepEqual(other.look(), before);
 });
+
+for (const step of ['plan released', 'pushed']) {
+  test(`attaching HEAD at '${step}' stops the remaining remote publication`, (t) => {
+    const w = makePublishWorld(t, ABC);
+    note(w, 'A', 'held back');
+    const before = git(w.remote, 'for-each-ref');
+    const result = w.publish([], { onStep: (name) => {
+      if (name === step) git(w.liveDir, 'checkout', '-qb', 'attached-during-publish');
+    } });
+    assert.equal(result.data?.code, 'publish-attached');
+    assert.equal(result.data.pushed, step === 'pushed');
+    if (step === 'plan released') assert.equal(git(w.remote, 'for-each-ref'), before);
+    else assert.equal(tip(w), result.data.commit);
+    assert.deepEqual(w.gh().pulls, []);
+    assert.equal(w.gh().calls.some((args) => args[0] === 'pr' && ['edit', 'create'].includes(args[1])), false);
+  });
+}

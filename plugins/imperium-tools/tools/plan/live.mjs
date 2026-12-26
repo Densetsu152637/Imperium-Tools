@@ -22,6 +22,8 @@ const FORMAT = 1;
 const NAME_RE = /^(?!.*\.\.)(?!.*\.lock$)[A-Za-z0-9](?:[A-Za-z0-9._-]{0,38}[A-Za-z0-9_-])?$/;
 const CLAIM_FILE = 'plan-claim.json';
 const MARKER_FILE = 'plan-live.json';
+const RETIRED_MARKER_FORMAT = 3;
+const ENTRY_FIELDS = ['name', 'worktree', 'plan', 'base', 'mode', 'branch', 'auditBase'];
 const registryFile = (env) => path.join(stateDir(env), 'live.json');
 const isText = (v) => typeof v === 'string' && v !== '';
 
@@ -45,8 +47,9 @@ const readMarker = (gitDir) => {
   if (!fs.existsSync(file)) return null;
   const read = attempt(() => JSON.parse(fs.readFileSync(file, 'utf8')));
   const fields = read.ok && read.value && typeof read.value === 'object' ? read.value : {};
-  // Legacy readers see the marker, but cannot authorize writes at an attached HEAD.
-  return { ...fields, file, ...(fields.format === PRIMARY_MARKER_FORMAT ? { key: fields.planKey } : {}) };
+  // Legacy readers see the marker but require the absent key to authorize writes.
+  const usesPlanKey = [PRIMARY_MARKER_FORMAT, RETIRED_MARKER_FORMAT].includes(fields.format);
+  return { ...fields, file, ...(usesPlanKey ? { key: fields.planKey } : {}) };
 };
 
 /**
@@ -66,6 +69,10 @@ function present(plan) {
   }
   const at = repositoryAround(plan.plan);
   const marker = at && readMarker(at.gitDir);
+  const primary = at && readMarker(at.commonDir);
+  if (marker?.format === RETIRED_MARKER_FORMAT || (primary?.format === PRIMARY_MARKER_FORMAT && primary.key === plan.key)) {
+    return ok({ plan, noWrites: refusal('the registry points to a retired live plan. Restore the current primary registration or finish the interrupted cutover', 'live-retired') });
+  }
   if (marker?.format === FORMAT && marker.key === plan.key) return ok({ plan, noWrites: null });
   const file = at ? path.join(at.gitDir, MARKER_FILE) : `${MARKER_FILE} in the private Git folder of ${plan.worktree}`;
   const { key, name, worktree, base } = plan;
@@ -81,6 +88,31 @@ export function checkKey(live) {
   const key = planKey(live.plan);
   if (!key.ok) return key;
   return key.value === live.key ? ok(null) : err(`the live plan "${live.name}" is registered under another key than its repository gives now, probably because the address of origin changed. Nothing was done; set the address back, or have the coordinating session correct live.json`);
+}
+
+/** Recheck an already resolved location under the plan lock, before recovery or edits. */
+export function revalidatePlace(env, place) {
+  if (!place.live) {
+    const current = locatePlan(env, place.dir);
+    if (!current.ok) return current;
+    const { live, copyOf, noWrites } = current.value;
+    if (noWrites) return noWrites;
+    if (isPrimary(copyOf)) return refuseCopy(copyOf);
+    return live ? refusal('the plan registration changed while waiting for the plan lock; retry the command', 'live-changed') : ok(null);
+  }
+  const plans = readRegistry(env);
+  if (!plans.ok) return plans;
+  const entry = plans.value[place.live.key];
+  if (!entry || !ENTRY_FIELDS.every((field) => entry[field] === place.live[field])) {
+    return refusal('the plan registration changed while waiting for the plan lock; retry the command', 'live-changed');
+  }
+  const current = present(place.live);
+  if (!current.ok) return current;
+  return current.value.noWrites ?? (isPrimary(place.live) ? checkKey(place.live) : ok(null));
+}
+
+function refusal(message, code) {
+  return { ...err(`${message}. Nothing was changed`), exit: COPY_EXIT, data: { code } };
 }
 
 function existingParent(dir) {
@@ -106,10 +138,14 @@ function markedLive(dir, nested = false) {
   const primary = readMarker(at.commonDir);
   const primaryCopy = primary?.format === PRIMARY_MARKER_FORMAT && matches(primary);
   const own = at.gitDir === at.commonDir ? primary : readMarker(at.gitDir);
-  if (own && (own.format !== PRIMARY_MARKER_FORMAT || matches(own))) return { ...own, isOwn: true, primaryCopy };
+  if (own && (own.format !== PRIMARY_MARKER_FORMAT || matches(own))) {
+    return { ...own, isOwn: true, primaryCopy: primaryCopy || own.format === RETIRED_MARKER_FORMAT };
+  }
   if (primaryCopy) return { ...primary, primaryCopy };
   const others = attempt(() => fs.readdirSync(path.join(at.commonDir, 'worktrees'))).value ?? [];
-  return others.map((name) => readMarker(path.join(at.commonDir, 'worktrees', name))).find((m) => m && matches(m)) ?? byHistory;
+  const linked = others.map((name) => readMarker(path.join(at.commonDir, 'worktrees', name))).filter((m) => m && matches(m));
+  const retired = linked.find((m) => m.format === RETIRED_MARKER_FORMAT);
+  return retired ? { ...retired, primaryCopy: true } : linked[0] ?? byHistory;
 }
 const hasHistory = (dir) => fs.existsSync(path.join(dir, HISTORY_FILE));
 const refuseUnregistered = (marker) => ({
@@ -143,7 +179,7 @@ export function locatePlan(env, given) {
   const key = entries.length && fs.existsSync(dir) ? planKey(dir) : ok(null);
   // The marker of a live copy in the same repository tells a branch copy even when Git gives no answer.
   const known = key.ok ? key.value : marker?.isOwn ? null : marker?.key;
-  const copyOf = entries.find((p) => p.key === known && (!marker?.isOwn || isPrimary(p))) ?? null;
+  const copyOf = entries.find((p) => p.key === known && (!(marker?.isOwn || marker?.primaryCopy) || isPrimary(p))) ?? null;
   const lost = copyOf ? null : marker;
   const noWrites = lost ? refuseUnregistered(lost) : copyOf || key.ok ? null : { ...err(`it cannot be told whether this is a branch's own copy of a live plan, so nothing was changed. ${key.error}`), exit: COPY_EXIT, data: { code: 'plan-unknown' } };
   return ok({ dir, live: null, copyOf, noWrites });
@@ -298,23 +334,47 @@ function writeRegistry(env, temp, plans) {
   }
 }
 
-function savePrimary(ctx, entry, at, plans) {
+function writeMarker(gitDir, content, replace) {
+  const file = path.join(gitDir, MARKER_FILE);
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(content)}\n`, { mode: 0o600 });
+  try {
+    if (replace) fs.renameSync(temp, file);
+    else fs.linkSync(temp, file);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+function cutoverMarkers(entry, source, at, old) {
+  const primary = readMarker(at.gitDir);
+  if (primary && !matchesPrimaryMarker(entry, primary, at)) return err('the primary checkout already holds a different or unreadable live plan marker');
+  const marker = readMarker(old.gitDir);
+  const { key, ...fields } = source;
+  if (marker?.key !== key || marker.inside !== at.inside || !ENTRY_FIELDS.every((name) => marker[name] === fields[name])) {
+    return err('the registered detached source needs its original or matching retired live plan marker');
+  }
+  if (marker.format === FORMAT) return ok({ primary, retired: false });
+  if (marker.format === RETIRED_MARKER_FORMAT && marker.primaryPlan === at.plan && marker.primaryAuditBase === entry.auditBase) {
+    return ok({ primary, retired: true });
+  }
+  return err('the retired marker names a different primary location or audit baseline');
+}
+
+function savePrimary(ctx, entry, source, at, old, plans) {
+  const markers = cutoverMarkers(entry, source, at, old);
+  if (!markers.ok) return markers;
+  const ignored = excludeHistory(at.commonDir);
+  if (!ignored.ok) return ignored;
   const { key, ...plan } = entry;
-  const marker = readMarker(at.gitDir);
-  if (marker && !matchesPrimaryMarker(entry, marker, at)) return err('the primary checkout already holds a different or unreadable live plan marker');
+  const original = Object.fromEntries(['name', 'worktree', 'plan', 'base'].map((name) => [name, source[name]]));
   return attempt(() => {
-    if (!marker) {
-      const file = path.join(at.gitDir, MARKER_FILE);
-      const temp = `${file}.${process.pid}.tmp`;
-      const content = { format: PRIMARY_MARKER_FORMAT, planKey: key, inside: at.inside, ...plan };
-      fs.writeFileSync(temp, `${JSON.stringify(content)}\n`, { mode: 0o600 });
-      try {
-        // Install a complete marker without replacing another registration. Until the registry switches it refuses writes.
-        fs.linkSync(temp, file);
-      } finally {
-        fs.rmSync(temp, { force: true });
-      }
-    }
+    // Each interruption leaves at most one writable copy. Legacy clients cannot use a retired marker.
+    if (!markers.value.retired) writeMarker(old.gitDir, {
+      format: RETIRED_MARKER_FORMAT, planKey: key, inside: at.inside, ...original,
+      primaryPlan: at.plan, primaryAuditBase: entry.auditBase,
+    }, true);
+    if (!markers.value.primary) writeMarker(at.gitDir, { format: PRIMARY_MARKER_FORMAT, planKey: key, inside: at.inside, ...plan }, false);
     writeRegistry(ctx.env, `${registryFile(ctx.env)}.${process.pid}.tmp`, { ...plans, [key]: plan });
     return plan;
   });
@@ -332,12 +392,10 @@ function switchToPrimary(ctx, at, source, plans) {
   if (!baseline.ok) return baseline;
   const same = compareCutover(source.plan, at.plan);
   if (!same.ok) return same;
-  const ignored = excludeHistory(at.commonDir);
-  if (!ignored.ok) return ignored;
   return savePrimary(ctx, {
     key: source.key, name: source.name, worktree: at.top, plan: at.plan,
     base: PRIMARY_BASE, mode: PRIMARY_MODE, branch: PRIMARY_BRANCH, auditBase: baseline.value,
-  }, at, plans);
+  }, source, at, old.value, plans);
 }
 
 function registerAtPrimary(ctx, at, key, name) {
@@ -345,12 +403,10 @@ function registerAtPrimary(ctx, at, key, name) {
   if (!plans.ok) return plans;
   const source = { ...plans.value[key], key };
   if (source.name !== name) return err(`no live plan @${name} with the same origin and plan path is registered`);
-  const there = present(source);
-  if (!there.ok) return there;
-  if (there.value.noWrites) return there.value.noWrites;
   if (isPrimary(source)) {
     if (source.plan !== at.plan) return err(`@${name} is already registered at another primary checkout`);
-    return ok(plans.value[key]);
+    const there = revalidatePlace(ctx.env, { live: source });
+    return there.ok ? ok(plans.value[key]) : there;
   }
   const sameKey = checkKey(source);
   if (!sameKey.ok) return sameKey;
