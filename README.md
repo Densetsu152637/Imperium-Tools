@@ -150,4 +150,4 @@ Changes go through pull requests into a release branch (`release/<version>`), wh
 
 ## Licence
 
-[MIT + No AI](LICENSE)
+[AGPL + No AI](LICENSE)
