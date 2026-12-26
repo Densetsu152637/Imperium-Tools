@@ -86,7 +86,7 @@ def _array(query, counter: int, raw: bool) -> dict[str, float | int]:
     return result
 
 
-def gpu_key(kind: str, instance: str, active: set[int]) -> str | None:
+def gpu_key(kind: str, instance: str, active: set[int] | None) -> str | None:
     """Parse only authenticated numeric targets, local adapter IDs and engine classes."""
     match = _GPU.fullmatch(instance.lower())
     if not match:
@@ -95,9 +95,9 @@ def gpu_key(kind: str, instance: str, active: set[int]) -> str | None:
     adapter = f"gpu.{int(high, 16)}.{int(low, 16)}.{int(physical)}"
     if kind == "adapter":
         return f"{adapter}/vram" if pid is None and index is None else None
-    if pid is None or int(pid) not in active:
+    if pid is None or (active is not None and int(pid) not in active):
         return None
-    scope = f"pid.{int(pid)}.{adapter}"
+    scope = f"pid.{int(pid)}.{adapter}" if active is not None else adapter
     if kind == "process" and index is None:
         return f"{scope}/vram"
     if kind != "engine" or not engine:
@@ -126,11 +126,30 @@ def _extract(kind: str, instance: str, number: float, active: set[int]) -> tuple
     return None
 
 
+def _engines(counts: dict[str, float]) -> dict[str, float]:
+    # PDH partitions one engine's running time among its processes. Reduce only
+    # within that engine, then use the busiest engine (never add engines).
+    totals = {}
+    for instance, value in counts.items():
+        key = gpu_key("engine", instance, None)
+        if key:
+            totals[key] = totals.get(key, 0.0) + value
+    values, invalid = {}, set()
+    for key, value in totals.items():
+        adapter = key.partition(".engine.")[0] + "/gpu"
+        if value > 100.5:
+            invalid.add(adapter)
+            continue
+        values[key] = min(100.0, value)
+        values[adapter] = max(values.get(adapter, 0.0), values[key])
+    return {key: value for key, value in values.items() if key not in invalid}
+
+
 def selected_values(
     counts: dict[str, dict[str, float]], active: set[int], adjacent: bool
 ) -> dict[str, float]:
     """Discard unknown, aggregate, duplicate and stale device/PID readings."""
-    values = {}
+    values = _engines(counts.get("engine", {})) if adjacent else {}
     duplicates = set()
     for kind in ("clock", "package", "adapter", "process", "engine"):
         if not adjacent and kind in ("package", "engine", "clock"):
@@ -217,7 +236,7 @@ class PdhReader:
         self.active = active
         self.handles = {}
         for key, path in _COUNTERS.items():
-            if key in ("engine", "process") and not active():
+            if key == "process" and not active():
                 continue
             handle = _PTR()
             if add(self.query, path, 0, c.byref(handle)) == 0:

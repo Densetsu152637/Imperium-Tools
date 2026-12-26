@@ -39,11 +39,17 @@ class NativeSensorTests(unittest.TestCase):
         }
         self.assertEqual(selected_values(counters, {11}, True), {
             "gpu.0.171.0/vram": 7,
+            "gpu.0.171.0/gpu": 80,
+            "gpu.0.171.0.engine.4.videodecode/engine": 80,
+            "gpu.0.171.0.engine.5.videoencode/engine": 60,
             "pid.11.gpu.0.171.0/vram": 1,
             "pid.11.gpu.0.171.0.engine.4.videodecode/engine": 30,
             "pid.11.gpu.0.171.0.engine.5.videoencode/engine": 60,
         })
-        self.assertEqual(selected_values(counters, set(), True), {"gpu.0.171.0/vram": 7})
+        machine = selected_values(counters, set(), True)
+        self.assertEqual(machine["gpu.0.171.0/gpu"], 80)
+        self.assertFalse(any(key.startswith("pid.") for key in machine))
+        self.assertNotIn("gpu.0.171.0/gpu", selected_values(counters, set(), False))
 
     def test_independent_disk_rates_idle_rounding_reset_and_hotplug(self):
         old = {0: DiskPoint("0 X:", 100, 50, None), 1: DiskPoint("1", 50, 40, None)}
