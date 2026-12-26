@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { main, parse } from '../../plugins/imperium-tools/tools/publish-check.mjs';
 import { runCheck } from '../../plugins/imperium-tools/tools/publish-check/check.mjs';
 
@@ -260,6 +261,9 @@ describe('publish-check with an explicit first-push base', () => {
   }
 
   const options = () => ({ repo: checkout, branch, reviewedHead: head, claimedPaths: paths, base: integration });
+  const cli = fileURLToPath(new URL('../../plugins/imperium-tools/tools/publish-check.mjs', import.meta.url));
+  const cliArgs = () => ['--repo', checkout, '--branch', branch, '--reviewed-head', head, '--base', integration,
+    ...paths.flatMap((name) => ['--claimed-path', name])];
 
   before(() => {
     upstream = path.join(root, 'upstream');
@@ -319,6 +323,28 @@ describe('publish-check with an explicit first-push base', () => {
     assert.deepEqual(partial.value.pathsInCommitNotClaimed, ['release-only.txt']);
     const exact = runCheck({ ...options(), reviewedHead, claimedPaths: [...claimedPaths, 'release-only.txt'] });
     assert.equal(exact.value.ready, true);
+  });
+
+  test('path claims preserve literal POSIX backslashes and support native Windows separators', (t) => {
+    t.after(() => git(checkout, 'reset', '--hard', head));
+    const nested = 'topic/nested.txt';
+    const backslash = 'topic\\nested.txt';
+    const withNested = commitFile(checkout, nested);
+    const opts = { ...options(), reviewedHead: withNested, claimedPaths: [...paths, backslash] };
+    const single = runCheck(opts);
+    assert.equal(single.ok, true, single.error);
+    if (process.platform === 'win32') {
+      assert.equal(single.value.ready, true);
+      return;
+    }
+    assert.equal(single.value.ready, false);
+    assert.deepEqual(single.value.pathsClaimedNotInCommit, [backslash]);
+    assert.deepEqual(single.value.pathsInCommitNotClaimed, [nested]);
+
+    const withBoth = commitFile(checkout, backslash);
+    const full = runCheck({ ...options(), reviewedHead: withBoth, claimedPaths: [...paths, backslash, nested] });
+    assert.equal(full.ok, true, full.error);
+    assert.equal(full.value.ready, true);
   });
 
   test('the existing destination topic requires the ordinary update check', (t) => {
@@ -390,6 +416,50 @@ describe('publish-check with an explicit first-push base', () => {
     assert.match(runCheck({ ...options(), reviewedHead: topicMerge }).error, /must have one common merge base/);
   });
 
+  test('grafts cannot supply a different merge base', (t) => {
+    const main = git(checkout, 'rev-parse', 'refs/remotes/origin/main');
+    const graft = git(checkout, 'rev-parse', '--path-format=absolute', '--git-path', 'info/grafts');
+    write(graft, `${head} ${main}\n`);
+    t.after(() => fs.rmSync(graft));
+    assert.equal(git(checkout, 'merge-base', releaseCommit, head), main);
+    const result = runCheck(options());
+    assert.equal(result.ok, false);
+    assert.match(result.error, /requires a repository without info\/grafts/);
+  });
+
+  test('a shallow boundary is refused even when the local merge base is available', (t) => {
+    const main = git(checkout, 'rev-parse', 'refs/remotes/origin/main');
+    const shallow = git(checkout, 'rev-parse', '--path-format=absolute', '--git-path', 'shallow');
+    write(shallow, `${main}\n`);
+    t.after(() => fs.rmSync(shallow));
+    assert.equal(git(checkout, 'merge-base', releaseCommit, head), releaseCommit);
+    const result = runCheck(options());
+    assert.equal(result.ok, false);
+    assert.match(result.error, /requires a complete, non-shallow repository/);
+  });
+
+  test('replacement refs are ignored when validating the original commit ancestry', (t) => {
+    const main = git(checkout, 'rev-parse', 'refs/remotes/origin/main');
+    git(checkout, 'replace', '--graft', head, main);
+    t.after(() => git(checkout, 'replace', '-d', head));
+    assert.equal(git(checkout, 'merge-base', releaseCommit, head), main);
+    const result = runCheck(options());
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.value.ready, true);
+    assert.equal(result.value.comparisonCommit, releaseCommit);
+  });
+
+  test('a missing commit behind the available merge base prevents readiness', (t) => {
+    const main = git(checkout, 'rev-parse', 'refs/remotes/origin/main');
+    const file = git(checkout, 'rev-parse', '--path-format=absolute', '--git-path', `objects/${main.slice(0, 2)}/${main.slice(2)}`);
+    const hidden = `${file}.hidden`;
+    fs.renameSync(file, hidden);
+    t.after(() => fs.renameSync(hidden, file));
+    const result = runCheck(options());
+    assert.equal(result.ok, false);
+    assert.match(result.error, /cannot verify complete commit history/);
+  });
+
   test('a named remote uses its own configured namespace and cannot borrow another remote base', (t) => {
     const alternate = 'team';
     const alternateRef = 'refs/remotes/team/release/train';
@@ -429,8 +499,30 @@ describe('publish-check with an explicit first-push base', () => {
       git(checkout, 'config', '--replace-all', 'remote.other.fetch', '+refs/heads/*:refs/remotes/other/*');
       git(checkout, 'remote', 'remove', 'other');
     });
-    git(checkout, 'config', '--add', 'remote.other.fetch', `+refs/heads/main:${integrationRef}`);
-    assert.match(runCheck(options()).error, /another fetch mapping can write/);
+    for (const destination of [integrationRef, integrationRef.slice('refs/'.length), topicRef.slice('refs/'.length)]) {
+      git(checkout, 'config', '--replace-all', 'remote.other.fetch', `+refs/heads/main:${destination}`);
+      const result = runCheck(options());
+      assert.equal(result.ok, false);
+      assert.match(result.error, /another fetch mapping can write/, destination);
+    }
+  });
+
+  test('a literal fetch refspec cannot write the base through a symbolic destination', (t) => {
+    const alias = 'refs/remotes/other/alias';
+    const chain = 'refs/remotes/other/chain';
+    git(checkout, 'remote', 'add', 'other', upstream);
+    git(checkout, 'symbolic-ref', alias, integrationRef);
+    git(checkout, 'symbolic-ref', chain, alias);
+    t.after(() => {
+      git(checkout, 'symbolic-ref', '-d', chain);
+      git(checkout, 'symbolic-ref', '-d', alias);
+      git(checkout, 'remote', 'remove', 'other');
+    });
+    assert.equal(runCheck(options()).value.ready, true);
+    git(checkout, 'config', '--add', 'remote.other.fetch', `+refs/heads/main:${chain.slice('refs/'.length)}`);
+    const result = runCheck(options());
+    assert.equal(result.ok, false);
+    assert.match(result.error, /another fetch mapping can write/);
   });
 
   test('all configured fetch and push addresses must match after Git rewrites', (t) => {
@@ -494,20 +586,110 @@ describe('publish-check with an explicit first-push base', () => {
     assert.equal(runCheck(checked).value.ready, false);
   });
 
-  test('CLI checks truthful caller-supplied attribution with the explicit base', () => {
+  test('checking status neither starts FSMonitor nor invokes configured monitor and diff helpers', (t) => {
+    const config = 'core.fsmonitor';
+    const helper = path.join(root, 'write-helper-marker.cjs');
+    const marker = path.join(root, 'helper-ran');
+    const trace = path.join(root, 'publish-trace.jsonl');
+    const quote = (file) => `"${file.replaceAll('\\', '/')}"`;
+    const externalCommand = `${quote(process.execPath)} ${quote(helper)}`;
+    write(helper, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');`);
+    git(checkout, 'config', 'diff.external', externalCommand);
+    t.after(() => {
+      git(checkout, 'config', '--unset', config);
+      git(checkout, 'config', '--unset', 'diff.external');
+    });
+
+    git(checkout, 'config', config, 'true');
+    const output = execFileSync(process.execPath, [cli, ...cliArgs()], {
+      cwd: checkout, env: { ...ENV, GIT_TRACE2_EVENT: trace }, encoding: 'utf8',
+    });
+    assert.equal(JSON.parse(output).ready, true);
+    const events = fs.readFileSync(trace, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    const daemonStarts = events.filter((event) => event.event === 'child_start'
+      && event.argv?.some((arg) => arg.includes('fsmonitor--daemon')));
+    if (daemonStarts.length) git(checkout, 'fsmonitor--daemon', 'stop');
+    assert.deepEqual(daemonStarts, []);
+
+    git(checkout, 'config', config, externalCommand);
+    const checked = runCheck(options());
+    assert.equal(checked.ok, true, checked.error);
+    assert.equal(checked.value.ready, true);
+    assert.equal(runCheck({ ...options(), base: undefined }).ok, true);
+    assert.equal(fs.existsSync(marker), false);
+  });
+
+  test('status rejects active external clean filters while allowing unused definitions', (t) => {
+    const key = 'filter.publish-probe.clean';
+    const marker = path.join(root, 'clean-helper-ran');
+    const helper = path.join(root, 'clean-helper.cjs');
+    const attr = path.join(checkout, '.gitattributes');
+    const quote = (file) => `"${file.replaceAll('\\', '/')}"`;
+    write(helper, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');`);
+    git(checkout, 'config', key, `${quote(process.execPath)} ${quote(helper)}`);
+    t.after(() => {
+      fs.rmSync(attr, { force: true });
+      git(checkout, 'config', '--unset', key);
+    });
+
+    const unused = runCheck(options());
+    assert.equal(unused.ok, true, unused.error);
+    assert.equal(unused.value.ready, true);
+    write(attr, 'topic-first.txt filter=publish-probe\n');
+    const used = runCheck(options());
+    assert.equal(used.ok, false);
+    assert.match(used.error, /external Git clean filter/);
+    assert.equal(fs.existsSync(marker), false);
+  });
+
+  test('status checks populated submodules for process filters and disables their monitor', () => {
+    const nestedOrigin = path.join(root, 'status-submodule-remote');
+    const nestedCheckout = path.join(root, 'status-submodule-checkout');
+    git(root, 'init', '-q', nestedOrigin);
+    commitFile(nestedOrigin, 'nested.txt');
+    write(path.join(nestedOrigin, '.gitattributes'), 'nested.txt filter=publish-submodule-probe\n');
+    git(nestedOrigin, 'add', '--', '.gitattributes');
+    git(nestedOrigin, 'commit', '-qm', 'Set nested attributes');
+    git(root, 'clone', '-q', '--branch', branch, checkout, nestedCheckout);
+    git(nestedCheckout, '-c', 'protocol.file.allow=always', 'submodule', 'add', '--', nestedOrigin, 'nested');
+    git(nestedCheckout, 'commit', '-qm', 'Add nested repository');
+    const review = git(nestedCheckout, 'rev-parse', 'HEAD');
+    const nested = path.join(nestedCheckout, 'nested');
+    const args = { repo: nestedCheckout, branch, reviewedHead: review, claimedPaths: ['.gitmodules', 'nested'] };
+    const marker = path.join(root, 'nested-helper-ran');
+    const helper = path.join(root, 'nested-helper.cjs');
+    const quote = (file) => `"${file.replaceAll('\\', '/')}"`;
+    const command = `${quote(process.execPath)} ${quote(helper)}`;
+    write(helper, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');`);
+    git(nested, 'config', 'core.fsmonitor', command);
+    const monitor = runCheck(args);
+    assert.equal(monitor.ok, true, monitor.error);
+    assert.equal(monitor.value.ready, true);
+    assert.equal(fs.existsSync(marker), false);
+
+    git(nested, 'config', 'filter.publish-submodule-probe.process', command);
+    const filter = runCheck(args);
+    assert.equal(filter.ok, false);
+    assert.match(filter.error, /external Git clean filter/);
+    assert.equal(fs.existsSync(marker), false);
+  });
+
+  test('CLI checks the README attribution pattern with the shown truthful body', () => {
     const body = path.join(root, 'codex-body.md');
     const out = [];
     const errors = [];
     const sink = { log: (line) => out.push(line), error: (line) => errors.push(line) };
-    const args = ['--repo', checkout, '--branch', branch, '--reviewed-head', head, '--base', integration,
-      ...paths.flatMap((name) => ['--claimed-path', name]), '--pr-body', body];
+    const args = [...cliArgs(), '--pr-body', body];
     assert.equal(parse(args).value.base, integration);
 
+    const readme = fs.readFileSync(new URL('../../plugins/imperium-tools/tools/publish-check/README.md', import.meta.url), 'utf8');
+    const documentedPattern = readme.match(/--attribution '([^']+)'/)?.[1];
+    assert.ok(documentedPattern);
     write(body, 'Description.\n\nValidation passed.\n\nGenerated with OpenAI Codex.\n');
-    assert.equal(main([...args, '--attribution', 'Generated with OpenAI Codex\\.'], sink), 0, errors.join('\n'));
-    assert.equal(JSON.parse(out[0]).prBodyFields.find(({ field }) => field === 'attribution').ok, true);
+    const output = execFileSync(process.execPath, [cli, ...args, '--attribution', documentedPattern], { encoding: 'utf8' });
+    assert.equal(JSON.parse(output).prBodyFields.find(({ field }) => field === 'attribution').ok, true);
     assert.equal(main([...args, '--attribution', ATTRIBUTION], sink), 1);
-    assert.equal(JSON.parse(out[1]).prBodyFields.find(({ field }) => field === 'attribution').ok, false);
+    assert.equal(JSON.parse(out[0]).prBodyFields.find(({ field }) => field === 'attribution').ok, false);
     assert.equal(main([...args, '--base=missing'], sink), 2);
     assert.match(errors[0], /explicit base .* is missing/);
   });

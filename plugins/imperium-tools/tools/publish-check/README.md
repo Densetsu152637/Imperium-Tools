@@ -10,13 +10,13 @@ By default the check compares changed paths with `<remote>/<branch>`, then `<rem
 
 Pass the planned pull request target as a literal branch suffix, for example `--remote origin --base release/0.19.0`. The remote defaults to `origin`. It must be configured with a standard Git address that matches across all effective fetch and push URLs, including rewrites. Its fetch mappings must place the target and topic in the expected tracking namespace. Use Git with `git show-ref --exists` support for this check.
 
-Verify the intended remote and PR target. If the tracking refs may be stale, refresh them through your authorized Git workflow and rerun the check. A missing local topic ref only reflects the last known state. The checker uses the exact local tracking ref `refs/remotes/<remote>/<base>` and its unique merge base with the checked-out head. The report includes `comparisonRef` and `comparisonCommit`. If the topic already has a tracking ref on this remote, omit `--base` and rerun the update check. An explicit base that cannot be verified produces an error.
+Verify the intended remote and PR target. If the tracking refs may be stale, refresh them through your authorized Git workflow and rerun the check. A missing local topic ref only reflects the last known state. The checker uses the exact local tracking ref `refs/remotes/<remote>/<base>` and its unique merge base with the checked-out head. The report includes `comparisonRef` and `comparisonCommit`. If the topic already has a tracking ref on this remote, omit `--base` and rerun the update check. An explicit base that cannot be verified produces an error. The checkout needs complete commit history without shallow boundaries or grafts. Claim paths relative to the repository root, preserving literal filename characters. On Windows, either path separator is accepted.
 
-Keep the named remote and target aligned with the eventual push and PR. The check reads local Git state and requires separate authority to publish.
+Keep the named remote and target aligned with the eventual push and PR. The check reads local Git state and requires separate authority to publish. If a tracked file uses an external Git clean filter, the check stops before inspecting worktree status.
 
 ## PR body and result files
 
-With `--pr-body <file>` the check looks for a body and validation details. To also check truthful attribution, pass the pattern that matches the tool you used. For a body containing “Generated with OpenAI Codex.”, use `--attribution 'Generated with OpenAI Codex\\.'` with the body file.
+With `--pr-body <file>` the check looks for a body and validation details. To also check truthful attribution, pass the pattern that matches the tool you used. For a body containing “Generated with OpenAI Codex.”, use `--attribution 'Generated with OpenAI Codex[.]'` with the body file.
 
 A project with its own report format can pass `checkResult(file, pointer, env)` to `main` or `runCheck`. The checker returns `{ match, problem }`. This requires `--result <file>`, accepts `--pointer <line>`, and adds `pointerMatchesFile` to the report. Both result options require a result checker.
 

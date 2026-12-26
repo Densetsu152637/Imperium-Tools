@@ -59,12 +59,19 @@ function mapRef(ref, from, to) {
   return to.replace('*', () => ref.slice(prefix.length, ref.length - suffix.length));
 }
 
+// Git qualifies abbreviated literal destinations when fetching into a local ref.
+// Wildcard destinations are used as written, including any leading refs/ namespace.
+function fetchDestination(destination) {
+  if (!destination || destination.startsWith('refs/') || destination.includes('*')) return destination;
+  return /^(?:heads|tags|remotes)\//.test(destination) ? `refs/${destination}` : `refs/heads/${destination}`;
+}
+
 function fetchMappings(settings) {
   return settings.flatMap(({ key, value }) => {
     const name = /^remote[.](.+)[.]fetch$/.exec(key)?.[1];
     if (!name) return [];
     const [source, destination] = value.replace(/^\+/, '').split(':');
-    return [{ name, source, destination }];
+    return [{ name, source, destination: fetchDestination(destination) }];
   });
 }
 
@@ -73,7 +80,13 @@ function excluded(mappings, name, source) {
     && mapRef(source, ref.source.slice(1), '') !== null);
 }
 
-function verifyTracking(mappings, remote, branch, trackingRef) {
+function symbolicDestinations(git) {
+  const refs = git(['for-each-ref', '--format=%(refname)%00%(symref)']);
+  if (!refs.ok) return err('cannot verify symbolic fetch destinations for --base');
+  return ok(new Map(refs.value.split('\n').map((row) => row.split('\0')).filter(([, target]) => target)));
+}
+
+function verifyTracking(mappings, aliases, remote, branch, trackingRef) {
   const source = `refs/heads/${branch}`;
   const destinations = mappings.filter((ref) => ref.name === remote && ref.destination)
     .map((ref) => mapRef(source, ref.source, ref.destination)).filter((ref) => ref !== null);
@@ -83,7 +96,12 @@ function verifyTracking(mappings, remote, branch, trackingRef) {
   }
   for (const mapping of mappings) {
     if (!mapping.destination) continue;
-    const origin = mapRef(trackingRef, mapping.destination, mapping.source);
+    // Git skips symbolic destinations in wildcard expansion. A literal fetch destination
+    // can follow a symbolic ref and write its resolved target.
+    const destination = mapping.destination.includes('*')
+      ? mapping.destination
+      : aliases.get(mapping.destination) ?? mapping.destination;
+    const origin = mapRef(trackingRef, destination, mapping.source);
     if (origin !== null && !excluded(mappings, mapping.name, origin) && (mapping.name !== remote || origin !== source)) {
       return err(`another fetch mapping can write ${trackingRef}`);
     }
@@ -131,13 +149,19 @@ export function explicitBase(git, { remote, branch, base, head }) {
 
   const ref = `refs/remotes/${remote}/${base}`;
   const mappings = fetchMappings(settings.value);
+  const aliases = symbolicDestinations(git);
+  if (!aliases.ok) return aliases;
   for (const [name, trackingRef] of [[base, ref], [branch, topicRef]]) {
-    const tracking = verifyTracking(mappings, remote, name, trackingRef);
+    const tracking = verifyTracking(mappings, aliases.value, remote, name, trackingRef);
     if (!tracking.ok) return tracking;
   }
 
   const tip = directCommit(git, ref);
   if (!tip.ok) return tip;
+  // Walk the commit history before using a merge-base result. Git can stop the merge-base
+  // search early after finding the candidate, even when earlier commits are unavailable.
+  const history = git(['rev-list', '--quiet', tip.value, head]);
+  if (!history.ok) return err(`cannot verify complete commit history for ${ref} and the checked-out head`);
   const ancestry = git(['merge-base', '--all', tip.value, head]);
   if (!ancestry.ok || !OBJECT_ID.test(ancestry.value)) {
     return err(`explicit base ${ref} and the checked-out head must have one common merge base`);

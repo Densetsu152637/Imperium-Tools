@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { programPath, withoutGitLocation } from '../lib/helpers.mjs';
 import { explicitBase } from './base.mjs';
+import { verifyStatusFilters } from './status.mjs';
 
 /** Longest path list returned in one field. */
 export const LIST_MAX = 50;
@@ -14,25 +15,29 @@ export const BODY_MAX_BYTES = 65536;
 
 const ok = (value) => ({ ok: true, value });
 const err = (error) => ({ ok: false, error });
+const NO_DIFF_HELPERS = ['--no-ext-diff', '--no-textconv'];
 // Read per call, without the variables that would send Git to another repository than `repo`.
 /** A path with forward slashes. */
 const slashed = (p) => String(p).split('\\').join('/');
-const gitEnv = () => ({ ...withoutGitLocation(), GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' });
+const gitEnv = () => ({ ...withoutGitLocation(), GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C' });
 
-function git(repo, args, { env = gitEnv(), raw = false, strictUtf8 = false } = {}) {
+function git(repo, args, { env = gitEnv(), raw = false, strictUtf8 = false, input } = {}) {
   try {
-    const bytes = execFileSync(programPath('git'), ['-c', 'core.quotepath=off', ...args], {
-      cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
+    const flags = ['-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false'];
+    const bytes = execFileSync(programPath('git'), [...flags, ...args], {
+      cwd: repo, env, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
     });
     if (strictUtf8 && !isUtf8(bytes)) return err('git returned non-UTF-8 output');
     const output = bytes.toString('utf8');
     return ok(raw ? output : output.trim());
   } catch (e) {
-    return { ...err(String(e.stderr || e.message).trim().split('\n')[0]), status: e.status };
+    const details = String(e.stderr ?? '').trim() || e.message;
+    return { ...err(details.split('\n')[0]), status: e.status };
   }
 }
 
 const norm = (p) => slashed(p).replace(/^\.\//, '');
+const explicitClaim = process.platform === 'win32' ? norm : (p) => String(p).replace(/^\.\//, '');
 const bounded = (list) => [...new Set(list)].sort().slice(0, LIST_MAX);
 
 // The report renders two unquoted push arguments. Keep both names literal and reject refspecs and options.
@@ -49,12 +54,30 @@ function checkedOutHead(readGit, remote, branch) {
 }
 
 /** The integration ref the branch is compared against: `<remote>/<branch>` when it exists, else `<remote>/HEAD`, else `<remote>/main`. */
-function baseRef(repo, remote, branch) {
+function baseRef(readGit, remote, branch) {
   for (const name of [branch, 'HEAD', 'main']) {
     const ref = `refs/remotes/${remote}/${name}`;
-    if (git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).ok) return ref;
+    if (readGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).ok) return ref;
   }
   return null;
+}
+
+function verifyHistory(readGit, env) {
+  if (Object.keys(env).some((key) => /^GIT_(?:GRAFT|SHALLOW)_FILE$/i.test(key))) {
+    return err('--base requires commit history without alternate graft or shallow files');
+  }
+  const shallow = readGit(['rev-parse', '--is-shallow-repository']);
+  if (!shallow.ok || shallow.value !== 'false') return err('--base requires a complete, non-shallow repository');
+  const grafts = readGit(['rev-parse', '--path-format=absolute', '--git-path', 'info/grafts'], { raw: true });
+  if (!grafts.ok) return err('cannot locate the repository grafts file for --base');
+  const file = grafts.value.replace(/\r?\n$/, '');
+  if (!path.isAbsolute(file)) return err('cannot verify the repository grafts file for --base');
+  try {
+    if (fs.lstatSync(file, { throwIfNoEntry: false })) return err('--base requires a repository without info/grafts');
+  } catch {
+    return err('cannot inspect the repository grafts file for --base');
+  }
+  return ok(null);
 }
 
 /** The required PR body fields and how each is recognised. */
@@ -93,29 +116,39 @@ export function runCheck(o) {
   }
   if (!fs.existsSync(repo)) return err(`repo ${slashed(repo)} does not exist`);
   const explicit = o.base !== undefined;
-  const env = explicit ? { ...gitEnv(), GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1' } : gitEnv();
-  const readGit = (args, options) => git(repo, args, { ...options, env, strictUtf8: explicit });
+  const env = explicit ? { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: '1' } : gitEnv();
+  const historyFlags = explicit ? ['-c', 'core.commitGraph=false'] : [];
+  const readGitAt = (folder, args, options) => git(folder, [...historyFlags, ...args], { ...options, env, strictUtf8: explicit });
+  const readGit = (args, options) => readGitAt(repo, args, options);
   const head = checkedOutHead(readGit, remote, branch);
   if (!head.ok) return head;
+  if (explicit) {
+    const history = verifyHistory(readGit, env);
+    if (!history.ok) return history;
+  }
   const reviewed = readGit(['rev-parse', '--verify', '--end-of-options', `${reviewedHead}^{commit}`]);
   if (!reviewed.ok) return err(`reviewedHead ${reviewedHead}: ${reviewed.error}`);
+  const statusFilters = verifyStatusFilters(readGitAt, repo);
+  if (!statusFilters.ok) return statusFilters;
   const status = readGit(['status', '--porcelain', '--untracked-files=all', ...(explicit ? ['--ignore-submodules=none'] : [])]);
   if (!status.ok) return err(`git status: ${status.error}`);
   const comparison = explicit ? explicitBase(readGit, { remote, branch, base: o.base, head: head.value }) : ok(null);
   if (!comparison.ok) return comparison;
-  const base = comparison.value?.ref ?? baseRef(repo, remote, branch);
+  const base = comparison.value?.ref ?? baseRef(readGit, remote, branch);
   const ahead = readGit(['rev-list', '--count', `${reviewed.value}..${head.value}`]);
   if (!ahead.ok) return err(`git rev-list: ${ahead.error}`);
   // The commits to be published are those the remote does not have; with no base ref, only the head commit.
   const changed = comparison.value
-    ? readGit(['diff', '--name-only', '-z', '--no-renames', '--no-relative', '--no-ext-diff', '--no-textconv',
+    ? readGit(['diff', '--name-only', '-z', '--no-renames', '--no-relative', ...NO_DIFF_HELPERS,
       '--ignore-submodules=none', comparison.value.commit, head.value, '--'], { raw: true })
-    : readGit(base ? ['diff', '--name-only', `${base}...${head.value}`] : ['show', '--name-only', '--format=', head.value]);
+    : readGit(base
+      ? ['diff', '--name-only', ...NO_DIFF_HELPERS, `${base}...${head.value}`]
+      : ['show', '--name-only', ...NO_DIFF_HELPERS, '--format=', head.value]);
   if (!changed.ok) return err(`git diff: ${changed.error}`);
   const inCommit = comparison.value
     ? changed.value.split('\0').filter(Boolean)
     : changed.value.split('\n').filter(Boolean).map(norm);
-  const claimed = claimedPaths.map(norm);
+  const claimed = claimedPaths.map(explicit ? explicitClaim : norm);
   const pointer = checkResult ? checkResult(claimedResult, o.pointer, o.env ?? process.env) : { match: true, problem: null };
   const pr = checkPr(o.prBody, o.attribution);
   if (!pr.ok) return err(pr.error);
