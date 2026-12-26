@@ -112,6 +112,9 @@ jobs:
           enable-cache: false
       - name: Install from the lock
         run: uv sync --locked --no-build
+      - name: Check hardware trace capture and offline reports
+        timeout-minutes: 3
+        run: uv run --no-sync python -B -m unittest discover -s ../../../../tests/hw_trace
       - name: Lint
         run: uv run --no-sync ruff check . ../../../../tests/cas
       - name: Check the format
