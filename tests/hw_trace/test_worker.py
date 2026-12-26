@@ -3,7 +3,7 @@
 import io
 import sys
 import unittest
-from contextlib import ExitStack, redirect_stderr
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins/imperium-tools/tools"))
 
 from hw_trace import transport
+from hw_trace.__main__ import main
 from hw_trace.capture import IncompleteCapture, Recorder
 from hw_trace.core import Plan, Reading
 from hw_trace.providers import Session, Source, observation
@@ -134,6 +135,26 @@ class ShutdownTests(unittest.TestCase):
               redirect_stderr(messages), create(path) as stream, self.assertRaises(expected) as raised):
             Recorder(stream, header).run(Plan(5000, (8,)), None)
         return load(path), messages.getvalue(), children[0], raised.exception
+
+    def test_a_source_without_a_single_row_makes_the_recording_partial(self):
+        self.enterContext(patch.object(transport, "_GRACE", 30))
+        rows = [_FIRST, replace(_FIRST, slot=10, elapsed=5)]
+        for mode, code, status in (("7", 4, "missed"), ("8", 0, "complete")):
+            with self.subTest(mode=mode), TemporaryDirectory() as directory:
+                path = Path(directory) / "run.jsonl"
+                messages = io.StringIO()
+
+                def record(plan, output, os_only):
+                    with create(output) as stream:
+                        return Recorder(stream, replace(_HEADER, targets={"8": mode})).run(plan, None)
+
+                with (patch("hw_trace.__main__.capture", record), patch("hw_trace.capture.samples", return_value=rows),
+                      redirect_stderr(messages), redirect_stdout(io.StringIO())):
+                    result = main(["capture", "--duration", "5", "--pid", "8", "--out", str(path)])
+                trace = load(path)
+                self.assertEqual((result, trace.status), (code, status))
+                self.assertEqual("pdh" in {row.source for row in trace.samples}, status == "complete")
+                self.assertEqual(status in messages.getvalue(), code == 4)
 
     def test_the_worker_gets_the_system_drive_and_no_other_private_settings(self):
         with patch.dict("os.environ", {"SystemDrive": "C:", "PRIVATE_TOKEN": "x"}), patch("subprocess.Popen") as popen:

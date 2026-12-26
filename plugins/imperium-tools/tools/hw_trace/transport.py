@@ -138,7 +138,7 @@ class ProviderWorker:
     def close(self) -> None:
         """Signal cancellation, then terminate and reap just this worker on its deadline.
 
-        Once the worker has said that every row is sent, a slow exit does not make the recording
+        Once the worker has said that its sources have stopped, a slow exit does not make the recording
         partial: a busy machine can need many seconds for it. A worker that outlives the deadline
         is reported.
         """

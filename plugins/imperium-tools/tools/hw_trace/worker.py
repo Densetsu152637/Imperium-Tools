@@ -57,7 +57,8 @@ def _run() -> None:
         futures = [pool.submit(sample_source, source, session) for source in sources]
         for future in futures:
             future.result()
-        # Releasing the drivers and ending the process can take long. The recording need not wait for it.
+        # Every source has stopped and released its driver. Only the exit of this process is left, which can
+        # take long on a busy machine, so a slow exit does not make the recording partial.
         send_line(DONE)
 
 

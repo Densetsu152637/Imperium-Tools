@@ -33,7 +33,7 @@ The visible mean, peak, coverage, units, selection and difference from the refer
 | ---- | --------- | ---------------------------- |
 | 1 | Duplicate PID, denied output, existing file | Clear terminal failure. Correct IDs or choose a new writable path |
 | 1 | Ctrl+C after several readings | The command exits with cancellation. Open the partial trace and see a non-complete status |
-| 1 | The recorder's helper process does not end | The terminal names its PID and the recording is kept. It is partial, with exit code 4, only if readings are missing. End that Python process if it stays |
+| 1 | The recorder's helper process does not end | The terminal names its PID and the recording is kept. It is partial, with exit code 4, if the helper had not reported that it was done. End that Python process if it stays |
 | 1–2 | Worker timeout or missed endpoint | Exit code 4. Open the partial file and check the capture status for Partial · timeout or Partial · missed. Retry with a new path |
 | 2 | Bad trace, invalid range, wrong metric or unit | An error appears in the terminal. Correct the arguments or select a valid trace |
 | 2–3 | Denied or exited process | No invented zero. Only complete samples enter SUM. Partial amounts include the contributor count |

@@ -72,6 +72,9 @@ class Recorder:
         last = self.budget.seen.get("host")
         if last is None or last.slot != plan.last_slot or last.issues.get("host") == "stale":
             return "missed"
+        # A worker that started too late says it is done without one reading. An unavailable source still sends a row.
+        if not self.budget.header.periods.keys() <= self.budget.seen.keys():
+            return "missed"
         return "complete"
 
     def run(self, plan: Plan, reader: Reader) -> int:
