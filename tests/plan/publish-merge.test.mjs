@@ -43,6 +43,36 @@ test('a file goes out, or stays, or is asked about; only an answer brings a cont
   assert.deepEqual([[null, null], [null, { id: 1, t: 2 }], [{ id: 1, t: 2 }, null], [{ id: 1, t: [1], n: 1 }, { id: 1, t: [1, 2] }]].map(([a, b]) => changedFields(a, b).join('+')), ['', 'id+t', 'id', 't+n']);
 });
 
+test('publish checks the target tip when the first-parent walk leaves out its final change', () => {
+  const old = new Map([['unseen', 'old'], ['removed', 'old'], ['arrived', 'old'], ['reverted', 'old']]);
+  const live = new Map([['unseen', 'live'], ['removed', 'live'], ['arrived', 'live'], ['reverted', 'live']]);
+  const base = new Map([['unseen', 'main'], ['arrived', 'second'], ['reverted', 'old']]);
+  const way = new Map([['removed', ['first']], ['arrived', ['first']], ['reverted', ['first']]]);
+  const pushed = new Map([['removed', ['first']], ['arrived', ['first', 'second']], ['reverted', ['first']]]);
+  assert.deepEqual(decide({ old, live, base, way, pushed }).asked, ['removed', 'reverted', 'unseen']);
+});
+
+test('a direct merge with the topic as first parent asks before restoring an already published change', (t) => {
+  const w = makePublishWorld(t, ABC);
+  const start = git(w.remote, 'rev-parse', 'main');
+  const tree = git(w.remote, 'rev-parse', 'main^{tree}');
+  note(w, 'A', 'published');
+  w.good();
+  w.squash();
+  const published = git(w.remote, 'rev-parse', 'main');
+  assert.equal(w.good().commit, null);
+  assert.equal(git(w.liveDir, 'rev-parse', 'HEAD'), published);
+
+  const topic = git(w.remote, 'commit-tree', tree, '-p', start, '-m', 'topic');
+  const merged = git(w.remote, 'commit-tree', tree, '-p', topic, '-p', published, '-m', 'merge that drops A notes');
+  git(w.remote, 'update-ref', 'refs/heads/main', merged, published);
+
+  const question = w.asks('A');
+  assert.deepEqual(question.data.nodes[0].fields, [{ field: 'notes', main: '', live: 'published' }]);
+  assert.deepEqual(w.good(answerTo(question, 'live')).nodes.changed, ['A']);
+  assert.deepEqual(w.at(w.repo, tip(w)), w.onDisk());
+});
+
 test('S3.5 after a squash merge nothing is unpublished and nothing is asked, also with a newer batch', (t) => {
   for (const keepBranch of [false, true]) {
     const w = makePublishWorld(t, ABC);
