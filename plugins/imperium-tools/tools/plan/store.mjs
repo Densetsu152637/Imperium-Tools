@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { attempt, err, ok } from './result.mjs';
 import { nodeRevision } from './revision.mjs';
+import { primaryAtLock } from './primary-git.mjs';
 import { malformedRequirements, REQUIREMENTS_SCHEMA_VERSION } from './requirements.mjs';
 import { ID_RE, normalizeNode, renameNodeRepos, renamePlanRepos, validateNode, validatePlanDoc } from './schema.mjs';
 import { commitChanges, hasTransaction, pidGone, repairTransaction, sleep, whenFree } from './transaction.mjs';
@@ -132,13 +133,22 @@ function reclaimStaleLock(lock) {
  */
 export function withLock(dir, fn, opts = {}) {
   if (!fs.existsSync(dir)) return err(`no plan directory ${dir}`);
-  return holdLock(planPaths(dir).lock, () => {
+  return holdLock(planPaths(dir).lock, (token) => {
+    const primary = opts.live?.mode === 'primary';
     if (!opts.keepTransaction && hasTransaction(dir)) {
+      if (primary) return err('an interrupted roadmap transaction is pending; inspect it before editing the primary roadmap');
       const repaired = repairTransaction(dir);
       if (!repaired.ok) return repaired;
       opts.onRepair?.(repaired.value);
     }
-    return fn();
+    if (!primary) return fn();
+    // The CLI context belongs to one command. Pin its Git parent only once this writer owns the graph lock.
+    opts.primaryCommit = primaryAtLock(dir, opts.live, token);
+    try {
+      return fn();
+    } finally {
+      delete opts.primaryCommit;
+    }
   }, opts);
 }
 
@@ -181,7 +191,7 @@ export function holdLock(lock, fn, opts = {}) {
   };
   process.once('exit', release);
   try {
-    const r = fn();
+    const r = fn(token);
     return r && typeof r === 'object' && 'ok' in r ? r : ok(r);
   } catch (e) {
     return err(e instanceof Error ? e.message : String(e));
@@ -300,7 +310,7 @@ function preservesMalformedChecks(before, after) {
  * The states may hold only some nodes. A claim may retain malformed declarations only in unchanged records. A check
  * repair may retain unchanged malformed sibling items. Any new or modified declaration must be valid.
  */
-export function saveState(dir, before, after, io, mode) {
+export function saveState(dir, before, after, io, mode, write = (changes) => commitChanges(changes, io, dir)) {
   const allowMalformed = ['claim', 'repair-acceptance'].includes(mode) && stringify(before.plan.gates) === stringify(after.plan.gates);
   const planMsgs = validatePlanDoc(after.plan, { allowMalformed });
   if (planMsgs.length) return err(`plan.json would be invalid: ${planMsgs[0]}`);
@@ -328,6 +338,6 @@ export function saveState(dir, before, after, io, mode) {
   for (const id of before.nodes.keys()) if (!after.nodes.has(id)) changes.push({ file: nodeFile(dir, id), content: null });
   const planText = stringify(after.plan);
   if (stringify(before.plan) !== planText) changes.push({ file: planPaths(dir).plan, content: planText });
-  const saved = commitChanges(changes, io, dir);
+  const saved = write(changes);
   return saved.ok ? ok({ written }) : saved;
 }
