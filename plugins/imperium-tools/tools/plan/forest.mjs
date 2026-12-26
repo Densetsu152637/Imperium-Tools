@@ -8,8 +8,8 @@ import { baseSchema, FOREST_SCHEMA_VERSION } from './requirements.mjs';
 import { buildSchedule } from './schedule.mjs';
 import { stringify } from './store.mjs';
 
-export const FOREST_DEFAULTS = Object.freeze({ maxNodes: 4, hardMax: 6, pairs: 40, appendOnly: [] });
-export const forestConfig = (policy) => ({ ...FOREST_DEFAULTS, ...(policy?.forest ?? {}) });
+export const FOREST_DEFAULTS = Object.freeze({ maxNodes: 4, hardMax: 6, pairs: 40, shareLimit: 3, appendOnly: [] });
+export const forestConfig = (policy) => ({ ...FOREST_DEFAULTS, ...(policy?.forests ?? {}) });
 export const hasForests = (plan) => plan.schema === FOREST_SCHEMA_VERSION && Array.isArray(plan.forests);
 const cmp = (a, b) => idCompare(a, b);
 
@@ -227,14 +227,14 @@ export function retree(plan, nodes, forestIds) {
 }
 
 /** Join the trees of a parent forest that one child needs together (I4). Returns the lines to print. */
-export function joinForLinks(plan, nodes) {
+export function joinForLinks(plan, nodes, kept = new Set()) {
   const joins = [];
   for (const [child, parents] of [...linksOf(plan, nodes)]) {
     for (const [parent, trees] of parents) {
       const list = membersOf(plan, nodes).get(parent);
       // A join made for an earlier child may already cover these trees, under the name it got.
       const now = [...new Set(linksOf(plan, nodes).get(child).get(parent))].sort(cmp);
-      if (trees.size < 2 || now.length < 2) continue;
+      if (kept.has(parent) || trees.size < 2 || now.length < 2) continue;
       for (const n of list) if (now.includes(n.tree)) n.tree = now[0];
       retree(plan, nodes, [parent]);
       joins.push(`joined trees ${now.join(' and ')} of forest ${parent}, because forest ${child} needs them together`);
@@ -294,8 +294,8 @@ export function forestOff(dir, out) {
     if (fs.existsSync(path.join(dir, 'policy.json'))) {
       const bytes = read('policy.json');
       const policy = parse(bytes);
-      const isForest = policy.forest !== undefined;
-      delete policy.forest;
+      const isForest = policy.forests !== undefined;
+      delete policy.forests;
       if (!isForest) fs.writeFileSync(path.join(target, 'policy.json'), bytes);
       else if (Object.keys(policy).some((k) => k !== 'schema')) fs.writeFileSync(path.join(target, 'policy.json'), stringify(policy));
     }

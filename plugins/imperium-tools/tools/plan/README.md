@@ -370,3 +370,20 @@ On an imported roadmap, `ready` excludes external `input` nodes and consults the
 ## Changing the tool
 
 The library is beside `plan.mjs` in `plan/`; the page's own code is in `view/client/` and is inlined without its imports and exports, so top-level names are distinct across those files. A change to the page updates its journey in `docs/journeys/plan-view/` of the repository. Tests: `node --test "tests/plan/*.test.mjs"`. `IMPERIUM_PLAN_LONG_TESTS=1` runs the tests with many processes at full size.
+
+## Forests
+
+A forest is a named set of open `pr` nodes of one repository that are built as one unit: one pair of agents, one branch and one pull request. A tree is a part of a forest that nothing else in it depends on or needs. A node of a child forest may depend on one tree only of each parent forest. A plan without forests keeps its schema and bytes; the first forest raises it to schema 3, which older copies of the tool refuse to edit. Update every copy first.
+
+| Command | Does |
+| --- | --- |
+| `forest show <F>`, `forest list` | Members in build order, trees, parent forests, what they wait for, files. |
+| `forest group [--max n] [--pairs n] [--rebuild] [--apply --if-revision r]` | Propose forests; write them only with `--apply`. Only nodes without a forest are placed; `--rebuild` recomputes every forest that is neither pinned nor started. Files shared by more nodes than one forest holds are listed as `promote` proposals. |
+| `forest add <F> <NODE>...`, `set <F> title\|branch\|pr <value>`, `pin <F> --reason r`, `unpin <F>`, `rm <F>`, `move <NODE>... --to <F>` | Edits by hand. |
+| `forest join <F> <tree> <tree>`, `forest split <F> --tree <t> --as <F2>` | One tree of two; some whole trees into a new forest. |
+| `forest promote <NEW> --from <NODE,...> --path <p> --title <t> --part <NODE>=<n,...>` | A new node in a parent forest takes over the file and the named acceptance items; the sources depend on it. |
+| `forest off --out <dir>` | A copy without forests at the earlier schema. |
+
+Every edit needs `--if-revision` and is entered in the revision log. An edit that would make a cycle between forests, join two trees of a forest, mix repositories or put a non-`pr` node in a forest is refused; where only the one-tree rule breaks, the trees are joined and the join is printed. `check` reports `forest-member`, `forest-cycle`, `forest-tree`, `forest-link` and `forest-repo` as errors, `forest-missing`, `forest-inputs`, `forest-size` and `forest-files` as warnings.
+
+**Sharing files.** `forests.shareLimit` in `policy.json` says how many running forests may write the same file (default 3). Refusing every overlap avoids merge work, but it makes forests wait for each other and can make a schedule much longer. Letting a few run side by side in separate worktrees and merging costs some conflict resolution and usually finishes sooner. `forest group` uses the limit in its simulated schedule; 1 is a strict lock.

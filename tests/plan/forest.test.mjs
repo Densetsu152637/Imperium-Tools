@@ -59,7 +59,7 @@ test('a cycle through an outside node or a gate is reported with its path', () =
 });
 
 test('files where writers only append are no conflict', () => {
-  const dir = makePlan([node('A', { paths: ['docs/x.md'] }), node('B', { paths: ['docs/x.md'] })], { forests: { F1: ['A'], F2: ['B'] }, policy: { forest: { appendOnly: ['docs/**'] } } });
+  const dir = makePlan([node('A', { paths: ['docs/x.md'] }), node('B', { paths: ['docs/x.md'] })], { forests: { F1: ['A'], F2: ['B'] }, policy: { forests: { appendOnly: ['docs/**'] } } });
   assert.deepEqual(codes(dir), []);
   rmTmp(dir);
 });
@@ -129,18 +129,19 @@ test('release 0.4.0 writes nothing into a schema 3 plan', (t) => {
 test('release 0.4.0 writes nothing into a live schema 3 plan', (t) => {
   if (!hasRelease()) return t.skip('this clone does not hold the 0.4.0 commit');
   const w = makeWorld(t, sound().map(({ tree, ...rest }) => rest));
+  const tree = w.claim('A');
   const fixture = makePlan(sound(), { forests: two });
   fs.cpSync(fixture, w.plan, { recursive: true });
   good(w.plan, 'check');
   const tool = releaseCopy();
   const before = snapshot(w.plan);
-  const tree = w.tree('a');
   for (const args of [...WRITES.filter(([c]) => c !== 'render' && c !== 'merge'), ...NEWER]) {
     const cwd = args[0] === 'update' ? tree : w.code;
     const root = args[0] === 'update' ? [] : ['--as', 'root'];
-    const extra = args[0] === 'claim' ? ['--worktree', tree] : [];
-    const r = spawnSync(process.execPath, [tool, ...args, ...extra, ...root, '--plan', '@roadmap'], { cwd, env: w.env, encoding: 'utf8' });
+    const extra = args[0] === 'claim' ? ['--worktree', w.tree('free')] : [];
+    const r = spawnSync(process.execPath, [tool, ...args, ...extra, ...root, ...(args[0] === 'update' ? [] : ['--plan', '@roadmap'])], { cwd, env: w.env, encoding: 'utf8' });
     assert.notEqual(r.status, 0, `${args.join(' ')} wrote with release 0.4.0: ${r.stdout}`);
+    if (['claim', 'update'].includes(args[0])) assert.match(r.stderr, /schema 3 is newer than this tool understands|problem\(s\)/, args.join(' '));
   }
   assert.deepEqual(snapshot(w.plan), before);
   rmTmp(fixture);

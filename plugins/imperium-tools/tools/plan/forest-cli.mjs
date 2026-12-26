@@ -1,14 +1,16 @@
-// The `forest` command: show, list, off and the edits.
+// The `forest` command: show, list, off, group and the edits.
 import { buildOrder, dependencyEdges, filesOf, forestConfig, forestOff, hasForests, inputsOf, linksOf, membersOf } from './forest.mjs';
 import { readPolicy } from './policy.mjs';
+import { groupForests } from './forest-group.mjs';
 import { FOREST_EDITS } from './forest-ops.mjs';
+import { logRevision } from './ops.mjs';
 import { err, idCompare, ok, usageErr } from './result.mjs';
 import { editingSchedule } from './schedule-edit.mjs';
 import { reading } from './snapshot.mjs';
-import { withLock } from './store.mjs';
+import { cloneState, withLock } from './store.mjs';
 
 const one = (f, k) => f[k]?.[f[k].length - 1];
-export const FOREST_USAGE = 'usage: forest show <F>|list|add <F> <NODE>...|set <F> <field> <value>|pin <F> --reason r|unpin <F>|rm <F>|move <NODE>... --to <F>|join <F> <tree> <tree>|split <F> --tree <t> --as <F2>|promote <NEW> --from <NODE,...> --path p --title t --part <NODE>=<n,...>|off --out <dir>';
+export const FOREST_USAGE = 'usage: forest show <F>|list|add <F> <NODE>...|set <F> <field> <value>|pin <F> --reason r|unpin <F>|rm <F>|move <NODE>... --to <F>|join <F> <tree> <tree>|split <F> --tree <t> --as <F2>|promote <NEW> --from <NODE,...> --path p --title t --part <NODE>=<n,...>|off --out <dir>|group [--max n] [--pairs n] [--rebuild] [--apply --if-revision r]';
 
 const csv = (values = []) => values.flatMap((v) => v.split(',')).map((x) => x.trim()).filter(Boolean);
 
@@ -66,12 +68,47 @@ function view(ctx, action, id) {
   });
 }
 
+const groupText = (d) => [
+  `${d.pairs} pair(s), longest chain ${d.chain}, finish ${d.finish} (one forest per node: ${d.ungrouped}), ${d.conflicts} file conflict(s) between unordered forests`,
+  ...d.dissolved.map((id) => `dissolved forest ${id}, which was on a cycle`),
+  ...d.placed.map((p) => `forest ${p.forest}: add ${p.nodes.join(', ')}`),
+  ...d.joins,
+  d.extraWaits.length ? `wait for extra work: ${d.extraWaits.join(', ')}` : '',
+  ...d.leftOut.map((x) => `left out ${x.id}: ${x.why}`),
+  ...d.promote.map((x) => `consider forest promote for ${x.path}, changed by ${x.nodes.join(', ')}`),
+].filter(Boolean).join('\n');
+
+function group(ctx, f) {
+  const number = (name) => (f[name] ? Number(one(f, name)) : undefined);
+  const [max, pairs] = [number('max'), number('pairs')];
+  if ([max, pairs].some((x) => x !== undefined && !(Number.isInteger(x) && x > 0))) return usageErr('--max and --pairs take a whole number above 0');
+  if (f.apply && ctx.expected === undefined) return usageErr('forest group --apply needs --if-revision <revision>; get it with: revision');
+  const propose = (state) => {
+    const policy = readPolicy(ctx.dir, state.plan);
+    if (!policy.ok) return policy;
+    const config = forestConfig(policy.value);
+    if (max > config.hardMax) return err(`--max ${max} is above the hard limit of ${config.hardMax}`);
+    const made = groupForests(state, { ...config, maxNodes: max ?? config.maxNodes, pairs: pairs ?? config.pairs }, { rebuild: f.rebuild === true });
+    return made.ok ? ok({ text: groupText(made.value), data: made.value }) : made;
+  };
+  if (!f.apply) return reading(ctx, (state) => propose(cloneState(state)));
+  return editingSchedule(ctx, (state) => {
+    const made = propose(state);
+    if (made.ok && (made.value.data.placed.length || made.value.data.dissolved.length)) {
+      logRevision(state, ctx.now, 'forest-group', `grouped ${made.value.data.placed.reduce((s, p) => s + p.nodes.length, 0)} node(s) into forests`);
+    }
+    return made;
+  });
+}
+
 export function forestCommand(ctx, pos, f) {
   const [, action, id] = pos;
   if (action === 'show' || action === 'list') {
     if (action === 'show' && !id) return usageErr(FOREST_USAGE);
     return view(ctx, action, id);
   }
+  if (action === 'group') return group(ctx, f);
+  if (f.apply || f.rebuild || f.max || f.pairs) return usageErr('--apply, --rebuild, --max and --pairs go with forest group');
   if (action === 'off') {
     const out = one(f, 'out');
     if (!out) return usageErr('forest off needs --out <new folder>');
