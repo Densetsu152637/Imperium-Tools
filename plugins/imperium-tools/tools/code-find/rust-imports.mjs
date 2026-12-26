@@ -111,8 +111,18 @@ const resolve = (from, module, path, libraries, child) => {
   return libraries.includes(first === '' ? rest[0] : first) ? { own: false, segments: first === '' ? rest.slice(1) : rest } : null;
 };
 
-/** Resolve Rust imports and module declarations against a file or folder. */
-export const rustUses = (root, target, isFolder, matches) => {
+/** Conventional module source files that can supply the context for a scoped search. */
+export const rustModuleSeeds = (root, paths) => {
+  const sources = paths.flatMap((path) => {
+    const place = placeOf(root, path);
+    const parents = place.module.map((_, depth) => sourcesOf(place, place.module.slice(0, depth))).flat();
+    return [path, ...parents];
+  });
+  return [...new Set(sources.filter((path) => repositoryPath(root, '.', path) !== null))];
+};
+
+/** Index module locations once for a set of AST matches. */
+export const rustModuleGraph = (root, matches) => {
   const defaults = new Map();
   const defaultPlace = (path) => {
     if (!defaults.has(path)) {
@@ -121,7 +131,11 @@ export const rustUses = (root, target, isFolder, matches) => {
     }
     return defaults.get(path);
   };
-  const graph = rustModulePaths(root, matches, defaultPlace);
+  return rustModulePaths(root, matches, defaultPlace);
+};
+
+/** Resolve Rust imports and module declarations against a file or folder. */
+export const rustUses = (root, target, isFolder, graph) => {
   const targets = isFolder ? [placeOf(root, target, true)] : graph.places(target);
   const child = (place, module, name) =>
     graph.child(place, module, name) || (!place.relocated && hasChild(root, place, module, name));

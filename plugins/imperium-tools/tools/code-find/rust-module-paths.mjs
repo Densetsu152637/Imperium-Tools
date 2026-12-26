@@ -17,17 +17,35 @@ export const inlineModules = (matches) => {
 
 export const inlineNames = (modules) => modules.map(moduleName).filter(Boolean);
 
-/** Read a literal path from the attribute matched as the module's preceding sibling. */
+const SIMPLE_ESCAPES = new Map([['0', '\0'], ['n', '\n'], ['r', '\r'], ['t', '\t'], ['"', '"'], ["'", "'"], ['\\', '\\']]);
+
+const decodeCooked = (literal) => {
+  const quoted = /^"((?:[^"\\]|\\[\s\S])*)"$/.exec(literal);
+  if (!quoted) return null;
+  let valid = true;
+  const decoded = quoted[1].replace(/\\(?:(\r?\n[ \t\r\n]*)|x([0-7][0-9a-fA-F])|u\{([0-9a-fA-F][0-9a-fA-F_]*)\}|([\s\S]))/g,
+    (_, continuation, byte, unicode, character) => {
+      if (continuation) return '';
+      if (byte) return String.fromCharCode(Number.parseInt(byte, 16));
+      const simple = SIMPLE_ESCAPES.get(character);
+      if (simple !== undefined) return simple;
+      if (unicode) {
+        const digits = unicode.replaceAll('_', '');
+        const number = Number.parseInt(digits, 16);
+        if (digits.length <= 6 && number <= 0x10ffff && (number < 0xd800 || number > 0xdfff)) return String.fromCodePoint(number);
+      }
+      valid = false;
+      return '';
+    },
+  );
+  return valid ? decoded : null;
+};
+
+/** Read a Rust path string from the module's preceding attribute. */
 const pathLiteral = (text) => {
-  const literal = /^#\s*\[\s*path\s*=\s*([\s\S]*?)\s*\]$/.exec(text)?.[1];
-  const raw = /^r(#*)"([\s\S]*)"\1$/.exec(literal ?? '');
-  if (raw) return raw[2];
-  try {
-    const value = JSON.parse(literal);
-    return typeof value === 'string' ? value : null;
-  } catch {
-    return null;
-  }
+  const literal = /^#\s*\[\s*path\s*=\s*([\s\S]*?)\s*\]$/.exec(text)?.[1] ?? '';
+  const raw = /^r(#*)"([\s\S]*)"\1$/.exec(literal);
+  return raw ? raw[2] : decodeCooked(literal);
 };
 
 const declaredPublicly = ({ text }) => /^pub\s+mod\b/.test(text);
@@ -121,6 +139,7 @@ export const rustModulePaths = (root, matches, defaultPlace) => {
 
   return {
     places,
+    files: [...byFile.keys()],
     child: (place, module, name) => byName.has(locationKey({ ...place, module: [...module, name] })),
     declares: (match, target) => fromDeclaration.get(keyOf(match))?.includes(target) ?? false,
   };

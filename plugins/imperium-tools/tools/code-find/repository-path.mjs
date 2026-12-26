@@ -1,5 +1,17 @@
-import { realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve, win32 } from 'node:path';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep, win32 } from 'node:path';
+
+/** Canonical paths preserve the actual filesystem case, including case-sensitive Windows directories. */
+export const insideCanonicalRoot = (root, path, separator = sep) =>
+  path === root || path.startsWith(root.endsWith(separator) ? root : root + separator);
+
+const linkFree = (root, inside) => {
+  let at = root;
+  return inside.split(sep).every((component) => {
+    at = resolve(at, component);
+    return !lstatSync(at).isSymbolicLink();
+  });
+};
 
 /** Resolve a repository file or directory without following links or crossing the search root. */
 export const repositoryPath = (root, base, entry, directory = false) => {
@@ -8,7 +20,9 @@ export const repositoryPath = (root, base, entry, directory = false) => {
   const inside = relative(root, candidate);
   if (inside === '..' || /^\.\.[\\/]/.test(inside) || isAbsolute(inside)) return null;
   try {
-    if (relative(candidate, realpathSync.native(candidate)) !== '') return null;
+    const canonical = realpathSync.native(candidate);
+    if (!insideCanonicalRoot(root, canonical) || relative(candidate, canonical) !== '') return null;
+    if (candidate !== canonical && !linkFree(root, inside)) return null;
     const stat = statSync(candidate);
     if (directory ? stat.isDirectory() : stat.isFile()) return inside.replaceAll('\\', '/') || '.';
   } catch {

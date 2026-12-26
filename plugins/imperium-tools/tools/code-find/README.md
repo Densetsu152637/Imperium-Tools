@@ -20,14 +20,14 @@ The tool wraps [ast-grep](https://github.com/ast-grep/ast-grep) (MIT), which you
 
 - `callers` shows the definitions, then one line per file, kind of use (`call`, `method-call`, `ref`, `import`) and enclosing function.
 - `impls` lists direct implementations. Go has no `implements`, so a type counts when it declares every method of the interface by name, in one package folder.
-- `importers` takes a name, or a file or folder under the root. For a file it resolves the import: a Rust `crate`, `self` or `super` path counts only inside the file's own crate, another crate uses its library name or a renamed dependency inherited from the Cargo workspace and reaches modules through `pub mod`. Rust module declarations follow literal `#[path]` attributes to files within the repository. An absolute Python module means the nearest one above the importer. Script path aliases, re-exports and computed imports are outside this search.
+- `importers` takes a name, or a file or folder under the root. For a file it resolves the import: a Rust `crate`, `self` or `super` path counts only inside the file's own crate, another crate uses its library name or a renamed, repository-local path dependency inherited from the Cargo workspace and reaches modules through `pub mod`. Rust module declarations follow literal `#[path]` attributes to source files within the repository. With `--in`, code-find returns importers from the selected scope and may read related Rust module declarations to resolve their paths. An absolute Python module means the nearest one above the importer. Script path aliases, re-exports and computed imports are outside this search.
 - `def` also lists enum variants, struct and record fields, class fields and object-literal keys; fields assigned on `self` in Python and string keys are left out.
 - Rust macro bodies are not parsed: a use there is a `call` when `(` follows, a definition after `fn`, `struct` and the like, else `ref (macro)`.
 - `def` lists a Rust `mod name;` only when nothing else defines the name, and then names what that module declares.
 
 ## Output and exit codes
 
-Text output is `path:line` and a signature of at most 160 characters, 60 results at a time; a cut answer ends with `SHORTENED` and the next `--offset`. `--json` gives the same facts as `imperium-code-find/1`: fields may be added, and removing or changing one needs `/2`. When ast-grep reports a syntax error, the answer names the affected file and keeps the results it could find. Exit codes: 0 answered, 1 nothing found, 2 wrong use, 3 partial answer (syntax error, time limit reached, or ast-grep failed after some output), 4 ast-grep missing or unusable.
+Text output is `path:line` and a signature of at most 160 characters, 60 results at a time; a cut answer ends with `SHORTENED` and the next `--offset`. `--json` gives the same facts as `imperium-code-find/1`: fields may be added, and removing or changing one needs `/2`. When ast-grep reports an `ERROR` node, the answer names the affected file and keeps the matches it could find. Ast-grep 0.51.4 also recovers by inserting missing tokens, which its scan output does not report. Exit codes: 0 answered, 1 nothing found, 2 wrong use, 3 partial answer (detected syntax error, time limit reached, or ast-grep failed after some output), 4 ast-grep missing or unusable.
 
 ## What it does and does not touch
 

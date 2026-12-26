@@ -8,9 +8,17 @@ import { delimiter, join, parse, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { locate, openEngine, spawnEngine } from '../../plugins/imperium-tools/tools/code-find/engine.mjs';
+import { insideCanonicalRoot } from '../../plugins/imperium-tools/tools/code-find/repository-path.mjs';
 import { main } from '../../plugins/imperium-tools/tools/code-find.mjs';
 import { findProgram } from '../../plugins/imperium-tools/tools/find-program.mjs';
 import { ask, FIXTURES, realEngine, replay } from './support.mjs';
+
+test('path containment compares canonical Windows folder names with their actual case', () => {
+  const root = 'C:\\work\\Code';
+  assert.equal(insideCanonicalRoot(root, 'C:\\work\\Code\\src\\lib.rs', '\\'), true);
+  assert.equal(insideCanonicalRoot(root, 'C:\\work\\code\\src\\lib.rs', '\\'), false);
+  assert.equal(insideCanonicalRoot(root, 'C:\\work\\Code-old\\src\\lib.rs', '\\'), false);
+});
 
 const TOOL = fileURLToPath(new URL('../../plugins/imperium-tools/tools/code-find.mjs', import.meta.url));
 const RUST = join(FIXTURES, 'rust');
@@ -302,12 +310,12 @@ test('live: --in and --lang narrow the search', { skip }, () => {
 
 test('live: an inherited dependency rename resolves to the workspace package', { skip }, (t) => {
   const root = temporary(t);
-  file(root, 'Cargo.toml', '[workspace]\nmembers = ["app", "core"]\n[workspace.dependencies]\nshared-core = { package = "example-core", path = "core" }\n');
-  file(root, 'app/Cargo.toml', '[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nshared-core.workspace = true\n');
+  file(root, 'Cargo.toml', '[workspace]\nmembers = ["app", "core"]\n[workspace.dependencies]\nshared-core = { "pack\\u0061ge" = "example-core", "path" = "\\u0063ore" }\nremote-core = { package = "example-core", version = "0.1.0" }\n');
+  file(root, 'app/Cargo.toml', '[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nshared-core = { "workspace" = true }\nremote-core.workspace = true\n');
   file(root, 'core/Cargo.toml', '[package]\nname = "example-core"\nversion = "0.1.0"\n');
   file(root, 'core/src/lib.rs', 'pub mod api;\n');
   file(root, 'core/src/api.rs', 'pub fn run() {}\n');
-  file(root, 'app/src/main.rs', 'use shared_core::api::run;\nfn main() { run(); }\n');
+  file(root, 'app/src/main.rs', 'use shared_core::api::run;\nuse remote_core::api::run as remote;\nfn main() { run(); remote(); }\n');
 
   const run = ask(root, 'importers core/src/api.rs', { exec: spawnEngine, program: real });
   assert.equal(run.code, 0, run.error || run.out);
@@ -318,7 +326,7 @@ test('live: an inherited dependency rename resolves to the workspace package', {
 
 test('live: a Rust path attribute associates the declared module name with its source file', { skip }, (t) => {
   const root = temporary(t);
-  file(root, 'src/lib.rs', '#[path = "platform/selected.rs"]\nmod backend;\nmod caller;\n');
+  file(root, 'src/lib.rs', '#[path = "platform/\\x73elected.rs"]\nmod backend;\nmod caller;\n');
   file(root, 'src/platform/selected.rs', 'pub fn run() {}\n');
   file(root, 'src/backend.rs', 'pub fn run() {}\n');
   file(root, 'src/caller.rs', 'use crate::backend::run;\n');
@@ -330,9 +338,23 @@ test('live: a Rust path attribute associates the declared module name with its s
     ['src/caller.rs', 1], ['src/lib.rs', 2],
   ]);
   assert.equal(ask(root, 'importers src/backend.rs', options).code, 1);
-  const scoped = ask(root, 'importers src/platform/selected.rs', { ...options, extra: ['--in', 'src/caller.rs'] });
+  file(root, 'unrelated/broken.rs', 'fn @@@ {\n');
+  const calls = [];
+  const exec = (program, args, settings) => {
+    calls.push(args);
+    return spawnEngine(program, args, settings);
+  };
+  const scoped = ask(root, 'importers src/platform/selected.rs', { ...options, exec, extra: ['--in', 'src/caller.rs'] });
   assert.equal(scoped.code, 0, scoped.error || scoped.out);
   assert.deepEqual(JSON.parse(scoped.out).results.map(({ path }) => path), ['src/caller.rs']);
+  const useScans = calls.filter((args) => args.some((value) => value.includes('"id":"use-Rust"')));
+  assert.equal(useScans.length, 1);
+  assert.equal(useScans[0].at(-1), 'src/caller.rs');
+  assert.ok(!calls.some((args) => args.at(-1) === '.'), JSON.stringify(calls));
+  file(root, 'src/lib.rs', '#[path = "platform/selected.rs"]\nmod backend;\nmod caller;\nfn @@@ {\n');
+  const partial = ask(root, 'importers src/platform/selected.rs', { ...options, extra: ['--in', 'src/caller.rs'] });
+  assert.equal(partial.code, 3, partial.error || partial.out);
+  assert.ok(JSON.parse(partial.out).notes.some((note) => /PARTIAL: .*src\/lib\.rs/.test(note)));
 });
 
 test('live: a syntax error names the affected file and marks an answer partial', { skip }, (t) => {
