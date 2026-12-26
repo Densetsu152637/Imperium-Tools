@@ -5,6 +5,7 @@ import path from 'node:path';
 import { activeClaim, activeClaims, claimByToken, describe, endClaim, MAX_UPDATES, openClaims, SUSPECT_MS, takeClaim, touchClaim } from './claims.mjs';
 import { git, realPath, worktreeOf } from './git.mjs';
 import { gatesHolding } from './graph.mjs';
+import { buildSchedule } from './schedule.mjs';
 import { normStatus } from './ops.mjs';
 import { attempt, err, idCompare, ok, usageErr } from './result.mjs';
 import { notAllowed } from './rights.mjs';
@@ -69,9 +70,12 @@ const claimLine = (c) => `${c.node}  ${c.state}  ${c.holder} (${c.host})  ${c.br
 function obstacle(state, node, { facts, policy }) {
   if (['done', 'blocked', 'owner-deferred'].includes(node.status)) return `its status is ${node.status}`;
   if (node.kind === 'unrefined') return 'it is unrefined';
+  const schedule = buildSchedule(state.plan, state.nodes);
+  const problem = schedule.blocked.get(node.id);
+  if (problem) return `${problem.message} [${problem.code}]`;
   const [gate] = gatesHolding(state.plan, node);
   if (gate) return `gate ${gate.id} holds it`;
-  const at = startable(state, node, facts, policy);
+  const at = startable(state, node, facts, policy, schedule);
   return at.ok ? null : `${at.dep ? `it waits for ${at.dep}: ` : ''}${at.detail} [${at.code}]`;
 }
 

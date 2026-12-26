@@ -23,11 +23,10 @@ A change to the lock would let two copies write at once. It needs its own plan a
 
 ## Plan files
 
-- `plan.json` and `nodes/<id-slug>.json`: UTF-8 JSON with sorted keys, two-space indent, LF and a final newline. The schema version is `schema` in `plan.json`, now `1`.
-- **Reading:** a tool with plan schema N reads N and N-1. Only schema 1 exists, so the code for this comes with the first bump.
-- **Writing:** editing an N-1 plan keeps it at N-1. A command that needs a new field says to run `plan.mjs migrate`.
-- **Migration:** only the explicit `migrate` command, with `--dry-run`, run once every copy that uses the plan can read N. The command comes with the first bump.
-- A tool refuses a newer plan with a message and changes nothing.
+- `plan.json` and `nodes/<id-slug>.json` use UTF-8 JSON, sorted keys, two-space indent, LF and a final newline. The `schema` in `plan.json` is 1 for new plans. The tool reads schemas 1 and 2.
+- Edits keep the plan at its current schema. Acceptance requirements and the artifact registry require schema 2. Update every copy that schedules or writes the plan before running `migrate --dry-run` and then `migrate --if-revision <revision>`.
+- Schema 2 acceptance items may add `requires`, an array of `{ "producer": "<node ID>" }` or `{ "artifact": "<name>", "version": "<exact version>" }`. An explicitly empty array classifies the item as independent. Omission keeps legacy review semantics. `plan.json` may add `artifacts`, an array of `{ "artifact": "<name>", "version": "<exact version>", "producer": "<node ID>" }` records with optional `retired: true`.
+- Older copies refuse to schedule or edit a newer plan. The lock, transaction, live history and claim-store formats are independent of the plan schema.
 
 ## Claim store
 

@@ -83,7 +83,7 @@ function parsePlan(planText, files, at) {
   const nodes = [];
   for (const text of files) {
     const read = json(text);
-    if (!read.ok || validateNode(read.value).length) return err('one of its node files cannot be read');
+    if (!read.ok || validateNode(read.value, plan.schema).length) return err('one of its node files cannot be read');
     const n = renameNodeRepos(read.value);
     const d = Object.hasOwn(plan.delivery ?? {}, n.id) ? plan.delivery[n.id] : null;
     nodes.push({

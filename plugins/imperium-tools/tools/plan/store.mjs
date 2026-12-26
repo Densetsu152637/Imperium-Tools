@@ -238,7 +238,7 @@ export function readPlanDir(dir, { onUnreadable = () => {}, source = onDisk(dir)
       bad('schema', `nodes/${f}: not valid JSON (${e.message})`);
       continue;
     }
-    const msgs = validateNode(raw);
+    const msgs = validateNode(raw, plan.schema);
     msgs.forEach((m) => bad('schema', `nodes/${f}: ${m}`));
     if (msgs.length) continue;
     if (f !== `${slug(raw.id)}.json`) bad('schema', `nodes/${f}: the file name does not match id ${raw.id} (expected ${slug(raw.id)}.json)`);
@@ -291,7 +291,7 @@ export function saveState(dir, before, after, io) {
   const written = [];
   for (const [id, raw] of after.nodes) {
     const node = normalizeNode(raw);
-    const msgs = validateNode(node);
+    const msgs = validateNode(node, after.plan.schema);
     if (msgs.length) return err(`${id}: ${msgs[0]}`);
     if (node.id !== id) return err(`${id}: the node holds a different id (${node.id})`);
     const s = slug(id);

@@ -340,6 +340,9 @@ test('an agent can report a blocker and lift its own, but not one of the coordin
 
 /** A command line for every row of the table of rights. */
 const EXAMPLES = {
+  migrate: ['migrate'], 'replace-check': ['replace-check', 'A', '1'],
+  'gate set': ['gate', 'set', 'G'], 'group set': ['group', 'set', 'default'],
+  'artifact register': ['artifact', 'register', 'pkg@1'], 'artifact retire': ['artifact', 'retire', 'pkg@1'],
   init: ['init', '--title', 'x'], add: ['add', 'D', '--title', 'D'], set: ['set', 'A', '--note', 'x'], dep: ['dep', 'add', 'B', 'A'], merge: ['merge', 'A', 'B', '--as', 'A'], split: ['split', 'A', '--part', 'X=1', '--if-node', '0123456789abcdef'],
   'move-to-issue': ['move-to-issue', 'B', 'o/r#1'], complete: ['complete', 'A', '--prs', 'o/r#1'], accept: ['accept', 'A', '--title-covered', 'yes'], 'import-md': ['import-md', 'x.md'],
   'external add': ['external', 'add', 'x', '--repo', 'o/r', '--path', 'p'], 'external remove': ['external', 'remove', 'x'], 'gate add': ['gate', 'add', 'G'], 'gate open': ['gate', 'open', 'G'], 'gate close': ['gate', 'close', 'G'], 'repo alias': ['repo', 'alias', 'o/r'], 'repo rm': ['repo', 'rm', 'o/r'],

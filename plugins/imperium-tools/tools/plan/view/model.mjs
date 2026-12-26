@@ -5,6 +5,7 @@ import { describeRef } from '../external.mjs';
 import { byHolds, gatesHolding, holdCounts, openWaits, readyNodes } from '../graph.mjs';
 import { nodeRepos, unknownReposNote } from '../repos.mjs';
 import { idCompare, uniqSorted } from '../result.mjs';
+import { buildSchedule } from '../schedule.mjs';
 
 const STATE_OF = { done: 'done', 'in progress': 'active', 'in review': 'active', blocked: 'blocked', 'owner-deferred': 'deferred' };
 
@@ -23,18 +24,20 @@ function repoLabels(names) {
   return names.map((id) => ({ id, label: names.filter((n) => short(n) === short(id)).length === 1 ? short(id) : id }));
 }
 
-function toItem(plan, node, { ready, waits, holds, info }) {
+function toItem(plan, node, { ready, waits, holds, info, schedule }) {
   const state = STATE_OF[node.status] ?? (ready.has(node.id) ? 'ready' : 'waiting');
   const own = waits.get(node.id) ?? [];
-  const missing = node.depends.filter((id) => !holds.has(id) && !info.has(id)).sort(idCompare);
-  const others = node.depends.filter((id) => info.has(id)).sort(idCompare).map((id) => describeRef(info.get(id)));
+  const dependencies = schedule.dependencies.get(node.id);
+  const problem = schedule.blocked.get(node.id);
+  const missing = dependencies.filter((id) => !holds.has(id) && !info.has(id)).sort(idCompare);
+  const others = dependencies.filter((id) => info.has(id)).sort(idCompare).map((id) => describeRef(info.get(id)));
   const otherText = others.length ? `Other plans: ${others.join('; ')}.` : '';
-  const outside = Object.fromEntries(node.depends.filter((id) => info.has(id)).map((id) => [id, { text: describeRef(info.get(id)), done: info.get(id).status === 'done' }]));
+  const outside = Object.fromEntries(dependencies.filter((id) => info.has(id)).map((id) => [id, { text: describeRef(info.get(id)), done: info.get(id).status === 'done' }]));
   return {
     ...(others.length ? { outside } : {}),
     id: node.id, title: node.title, state, status: node.status, group: node.group, kind: node.kind, size: node.size,
     repos: nodeRepos(plan, node), holds: holds.get(node.id), waits: own, gates: gatesHolding(plan, node).map((g) => g.id),
-    depends: [...node.depends].sort(idCompare), reason: [state === 'waiting' ? waitingReason(plan, node, own, missing, others) : '', otherText].filter(Boolean).join(' '),
+    depends: dependencies, reason: [state === 'waiting' ? problem?.message ?? waitingReason(plan, node, own, missing, others) : '', otherText].filter(Boolean).join(' '),
     blocked: node.blockedReason, security: node.security ? node.securityReason : '', owner: node.owner ?? '',
     checks: node.acceptance.map(({ text, done }) => ({ text, done })), prs: node.prs, issues: node.issues, paths: node.paths,
     aliases: node.aliases, notes: node.notes, source: node.source ? `${node.source.ref}#L${node.source.rowLine}` : '',
@@ -47,7 +50,9 @@ function toItem(plan, node, { ready, waits, holds, info }) {
  */
 export function buildModel({ plan, nodes }, { madeAt = '', madeFrom = '' } = {}, outside = null) {
   const all = [...nodes.values()];
-  const facts = { info: outside?.info ?? new Map(), ready: new Set(readyNodes(plan, nodes, undefined, outside?.nodes).map((n) => n.id)), waits: openWaits(plan, nodes), holds: holdCounts(plan, nodes) };
+  const schedule = buildSchedule(plan, nodes);
+  const waits = openWaits(plan, nodes, schedule);
+  const facts = { info: outside?.info ?? new Map(), ready: new Set(readyNodes(plan, nodes, undefined, outside?.nodes, schedule).map((n) => n.id)), waits, holds: holdCounts(plan, nodes, waits), schedule };
   const items = all.toSorted(byHolds(facts.holds)).map((n) => toItem(plan, n, facts));
   const groups = new Map(plan.groups.map((g) => [g.id, g.title]));
   const errors = checkPlan({ plan, nodes: all, problems: [] }).filter((f) => f.level === 'error');
