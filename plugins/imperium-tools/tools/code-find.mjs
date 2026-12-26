@@ -149,6 +149,8 @@ const answer = (argv, { env, cwd, exec }) => {
     outline: () => queries.outline(engine, paths, match),
   };
   const { results, notes } = run[command]();
+  const gaps = engine.state.failed || engine.state.timedOut ? [] : queries.parseGaps(engine, languages, paths);
+  for (const path of gaps) notes.push(`PARTIAL: ast-grep found a parse error in ${path}; results may be missing.`);
 
   const { version, timedOut, failed } = engine.state;
   if (version && !TESTED.includes(version)) notes.push(`ast-grep ${version} is not tested with this tool (tested: ${TESTED.join(', ')}).`);
@@ -156,7 +158,7 @@ const answer = (argv, { env, cwd, exec }) => {
   if (skipped.length) notes.push(`NOT SEARCHED (language not supported): ${skipped.map(([extension, n]) => `${extension} ${n} files`).join(', ')}.`);
   if (timedOut) notes.unshift(`PARTIAL: the time limit of ${seconds} s was reached; results are missing.`);
   if (failed) notes.unshift(`PARTIAL: ast-grep ended with ${failed}; results may be missing.`);
-  const partial = timedOut || failed !== null;
+  const partial = timedOut || failed !== null || gaps.length > 0;
 
   const shown = results.slice(offset, limit ? offset + limit : undefined);
   const shortened = offset + shown.length < results.length;

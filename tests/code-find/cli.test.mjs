@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, join, parse } from 'node:path';
+import { delimiter, join, parse, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { locate, openEngine, spawnEngine } from '../../plugins/imperium-tools/tools/code-find/engine.mjs';
@@ -148,12 +148,6 @@ test('a name that only a module carries is said to be one, with what the module 
   assert.doesNotMatch(ask(RUST, 'def run', { json: false }).out, /only a module/);
 });
 
-test('a Rust file nothing imports is said to be possibly reached through #[path]', (t) => {
-  const run = ask(join(FIXTURES, 'twins-rust'), 'importers crates/two/src/check.rs', { exec: version('0.51.4'), json: false });
-  assert.equal(run.code, 1);
-  assert.match(run.out, /A module reached through `#\[path\]` is not followed\./);
-});
-
 test('an empty answer says what was searched and that text search may find more', () => {
   const run = ask(RUST, 'def nothing', { exec: version('0.51.4'), json: false });
   assert.equal(run.code, 1);
@@ -262,7 +256,7 @@ test('the engine gets an explicit project file and no rewrite option', () => {
     return replay()(path, args, options);
   };
   ask(RUST, 'callers check', { exec });
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   for (const args of calls.slice(1)) {
     assert.match(args[args.indexOf('-c') + 1], /code-find[\\/]sgconfig\.yml$/);
     assert.equal(args[args.indexOf('--custom-languages') + 1], 'ignore');
@@ -336,6 +330,9 @@ test('live: a Rust path attribute associates the declared module name with its s
     ['src/caller.rs', 1], ['src/lib.rs', 2],
   ]);
   assert.equal(ask(root, 'importers src/backend.rs', options).code, 1);
+  const scoped = ask(root, 'importers src/platform/selected.rs', { ...options, extra: ['--in', 'src/caller.rs'] });
+  assert.equal(scoped.code, 0, scoped.error || scoped.out);
+  assert.deepEqual(JSON.parse(scoped.out).results.map(({ path }) => path), ['src/caller.rs']);
 });
 
 test('live: a syntax error names the affected file and marks an answer partial', { skip }, (t) => {
@@ -351,4 +348,25 @@ test('live: a syntax error names the affected file and marks an answer partial',
   assert.ok(answer.notes.some((note) => /pars/i.test(note) && note.includes('broken.rs')), answer.notes.join('\n'));
   assert.match(ask(root, 'def target', { ...options, json: false }).out, /PARTIAL: .*broken\.rs/i);
   assert.equal(ask(root, 'def target', { ...options, extra: ['--in', 'good.rs'] }).code, 0);
+});
+
+test('live: path attributes cannot select a module outside the repository', { skip }, (t) => {
+  const outside = temporary(t, 'code-find-outside-');
+  file(outside, 'module.rs', 'pub fn run() {}\n');
+  const root = temporary(t);
+  symlinkSync(outside, join(root, 'link'), 'junction');
+  const relativeOutside = relative(join(root, 'src'), outside).replaceAll('\\', '/');
+  file(root, 'src/lib.rs', [
+    '#[path = "../link/module.rs"]',
+    'mod linked;',
+    '#[path = "' + relativeOutside + '/module.rs"]',
+    'mod escaped;',
+    'use crate::{linked, escaped};',
+  ].join('\n'));
+  file(root, 'src/linked.rs', 'pub fn run() {}\n');
+  file(root, 'src/escaped.rs', 'pub fn run() {}\n');
+  for (const name of ['linked', 'escaped']) {
+    const run = ask(root, 'importers src/' + name + '.rs', { exec: spawnEngine, program: real });
+    assert.equal(run.code, 1, run.error || run.out);
+  }
 });

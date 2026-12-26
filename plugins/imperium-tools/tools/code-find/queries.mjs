@@ -4,6 +4,7 @@ import { basename, dirname, extname, join, posix, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { filesUnder, languageOf } from './languages.mjs';
 import { rustUses } from './rust-imports.mjs';
+import { inlineModules, inlineNames } from './rust-module-paths.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CONFIG = ['-c', join(HERE, 'sgconfig.yml'), '--custom-languages', 'ignore'];
@@ -30,7 +31,14 @@ const scan = (engine, rules, paths) =>
       column: match.charCount?.leading ?? match.range.start.column,
       text: match.text,
       lines: match.lines,
+      secondary: match.labels?.find(({ style }) => style === 'secondary')?.text,
     }));
+
+/** Sorted, unique source paths for which ast-grep recovered from a syntax error. */
+export const parseGaps = (engine, languages, paths) => {
+  const rules = languages.map(({ name: language }) => ({ id: 'gap-' + language, language, rule: { kind: 'ERROR' } }));
+  return [...new Set(scan(engine, rules, paths).filter(({ rule }) => rule === 'gap').map(({ path }) => path))].sort(order);
+};
 
 const chunks = (paths) => {
   const all = [[]];
@@ -251,7 +259,7 @@ export const implementations = (engine, name, languages, paths) => {
 
 const word = (name) => new RegExp(`(?<![\\p{L}\\p{N}_$-])${escape(name)}(?![\\p{L}\\p{N}_$-])`, 'u');
 
-const importRules = (languages) =>
+const importRules = (languages, withModulePaths = false) =>
   languages.flatMap(({ name: language }) => {
     const rule = (id, matcher) => ({ id: `${id}-${language}`, language, rule: matcher });
     if (language === 'Rust') {
@@ -259,6 +267,14 @@ const importRules = (languages) =>
         rule('use', { kind: 'use_declaration' }),
         rule('mod', { kind: 'mod_item', regex: ';$' }),
         rule('inline', { kind: 'mod_item', has: { field: 'body', kind: 'declaration_list' } }),
+        ...(withModulePaths ? [rule('pathmod', {
+          kind: 'mod_item',
+          follows: {
+            kind: 'attribute_item',
+            regex: '^#\\s*\\[\\s*path\\s*=',
+            stopBy: { not: { any: kinds(['attribute_item', 'line_comment', 'block_comment']) } },
+          },
+        })] : []),
       ];
     }
     if (language === 'Go') return [rule('use', { kind: 'import_spec' })];
@@ -346,7 +362,7 @@ const pythonRefers = (root, text, path, target, isFolder) => {
 
 /** Whether one import statement refers to the file or folder `target` (relative to the root). */
 const refersTo = (match, target, root, isFolder, rust) => {
-  const { language, text, path, rule } = match;
+  const { language, text, path } = match;
   const targetLanguage = isFolder ? null : languageOf(target)?.name;
   const family = (name) => (['TypeScript', 'Tsx', 'JavaScript'].includes(name) ? 'script' : name);
   if (targetLanguage && family(targetLanguage) !== family(language)) return false;
@@ -361,34 +377,29 @@ const refersTo = (match, target, root, isFolder, rust) => {
     const { exact, suffix } = goPackage(root, isFolder ? target : posix.dirname(target));
     return spec !== undefined && (exact !== undefined ? spec === exact : spec === suffix || spec.endsWith(`/${suffix}`));
   }
-  if (rule === 'use') return rust(match);
-  const declared = /\bmod\s+([\p{L}\p{N}_]+)\s*;$/u.exec(text)?.[1];
-  const from = basename(stem(path));
-  const base = ['mod', 'lib', 'main'].includes(from) ? posix.dirname(path) : stem(path);
-  return [posix.join(base, `${declared}.rs`), posix.join(base, declared ?? '', 'mod.rs')].includes(target);
+  return rust(match);
 };
 
 /** Importers of a name, or of a file or folder when `target` is `{path, folder}`. */
 export const importers = (engine, target, languages, paths, root) => {
-  const matches = scan(engine, importRules(languages), paths);
-  const inline = matches.filter((match) => match.rule === 'inline');
-  // The inline modules around a declaration move what `self` and `super` mean.
-  const around = (match) =>
-    inline
-      .filter((outer) => outer.path === match.path && outer.start < match.start && match.start < outer.start + Buffer.byteLength(outer.text))
-      .sort((a, b) => a.start - b.start)
-      .map((outer) => /\bmod\s+([\p{L}\p{N}_]+)/u.exec(outer.text)?.[1]);
   const file = typeof target === 'string' ? null : target;
-  const rust = file && (file.folder || languageOf(file.path)?.name === 'Rust') ? rustUses(root, file.path, file.folder) : () => false;
+  const rustLanguages = languages.filter(({ name }) => name === 'Rust');
+  const rustFile = rustLanguages.length > 0 && file && (file.folder || languageOf(file.path)?.name === 'Rust');
+  const matches = scan(engine, importRules(languages, rustFile), paths);
+  const scoped = paths.length !== 1 || paths[0] !== '.';
+  const modules = rustFile && scoped && !engine.state.failed && !engine.state.timedOut
+    ? scan(engine, importRules(rustLanguages, true), ['.'])
+    : matches;
+  const around = inlineModules(matches);
+  const rust = rustFile ? rustUses(root, file.path, file.folder, modules) : () => false;
   const results = matches
-    .filter((match) => match.rule !== 'inline')
-    .filter((match) => (file ? refersTo({ ...match, inline: around(match) }, file.path, root, file.folder, rust) : word(target).test(match.text)))
+    .filter((match) => !['inline', 'pathmod'].includes(match.rule))
+    .filter((match) => (file ? refersTo({ ...match, inline: inlineNames(around(match)) }, file.path, root, file.folder, rust) : word(target).test(match.text)))
     .filter((match) => !(typeof target !== 'string' && match.path === target.path))
     .map(({ path, line, text }) => ({ kind: 'import', path, line, signature: text.replace(/\s+/g, ' ').trim() }))
     .sort(byPlace);
   const unique = [...new Map(results.map((result) => [`${result.path}:${result.line}`, result])).values()];
-  const notes = file ? ['Path aliases, re-exports, other package names and computed imports are not resolved.'] : [];
-  if (file && !unique.length && languageOf(file.path)?.name === 'Rust') notes.push('A module reached through `#[path]` is not followed.');
+  const notes = file ? ['Re-exports, script path aliases and computed imports are outside this search.'] : [];
   return { results: unique, notes };
 };
 

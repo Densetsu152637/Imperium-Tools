@@ -1,10 +1,14 @@
 // Which Rust `use` declarations refer to a file. A module has its own path inside one crate, so the same file name in
 // another crate is a different module.
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
+import { cargoNames, inheritedAliases } from './cargo-dependencies.mjs';
+import { repositoryPath } from './repository-path.mjs';
+import { rustModulePaths } from './rust-module-paths.mjs';
 
 const TOPS = ['src', 'tests', 'examples', 'benches'];
 const read = (root, path) => {
+  if (repositoryPath(root, '.', path) === null) return '';
   try {
     return readFileSync(join(root, path), 'utf8');
   } catch {
@@ -15,7 +19,7 @@ const read = (root, path) => {
 /** The folder of the package a file belongs to: the nearest with Cargo.toml, else the one above its source folder. */
 const packageOf = (root, path) => {
   for (let folder = posix.dirname(path); ; folder = posix.dirname(folder)) {
-    if (existsSync(join(root, folder, 'Cargo.toml'))) return folder;
+    if (repositoryPath(root, folder, 'Cargo.toml') !== null) return folder;
     if (folder === '.') break;
   }
   const parts = path.split('/');
@@ -36,20 +40,12 @@ const placeOf = (root, path, isFolder = false) => {
     crate = `${pkg}|bin/${name}`;
     base = posix.join(base, 'bin', name);
     parts.splice(0, 2);
-  } else if (top === 'src' && parts.length === 1 && parts[0] === 'main' && existsSync(join(root, pkg, 'src/lib.rs'))) {
+  } else if (top === 'src' && parts.length === 1 && parts[0] === 'main' && repositoryPath(root, pkg, 'src/lib.rs') !== null) {
     crate = `${pkg}|main`;
     parts.length = 0;
   } else if (top !== 'src' && top !== '.' && parts.length === 1) parts.length = 0;
   if (parts.at(-1) === 'mod' || (parts.length === 1 && ['lib', 'main'].includes(parts[0]))) parts.pop();
   return { pkg, crate, base, module: parts };
-};
-
-/** The name other crates use for a package's library. */
-const libraryName = (root, pkg) => {
-  const manifest = read(root, posix.join(pkg, 'Cargo.toml'));
-  const section = (name) => new RegExp(`^\\[${name}\\]([\\s\\S]*?)(?=^\\[|(?![\\s\\S]))`, 'm').exec(manifest)?.[1] ?? '';
-  const named = (name) => /^\s*name\s*=\s*"([^"]+)"/m.exec(section(name))?.[1];
-  return (named('lib') ?? named('package'))?.replaceAll('-', '_');
 };
 
 const sourcesOf = (place, module) => {
@@ -59,7 +55,7 @@ const sourcesOf = (place, module) => {
 
 /** Whether `module` has a child module `name`: a file, or a `mod` item in one of its own files. */
 const hasChild = (root, place, module, name) =>
-  sourcesOf(place, [...module, name]).some((path) => existsSync(join(root, path))) ||
+  sourcesOf(place, [...module, name]).some((path) => repositoryPath(root, '.', path) !== null) ||
   sourcesOf(place, module).some((path) => new RegExp(`\\bmod\\s+${name}\\b`).test(read(root, path)));
 
 /** Whether every step down to the module is `pub mod`, so that another crate can name it. */
@@ -98,7 +94,7 @@ export const usePaths = (text) => {
 };
 
 /** The module a path means when written inside `module` of the importing file's crate, or null for an outside crate. */
-const resolve = (root, from, module, path, library) => {
+const resolve = (from, module, path, libraries, child) => {
   const [first, ...rest] = path;
   if (first === 'crate') return { own: true, segments: rest };
   if (first === 'self') return { own: true, segments: [...module, ...rest] };
@@ -111,28 +107,49 @@ const resolve = (root, from, module, path, library) => {
     }
     return { own: true, segments: [...at, ...left] };
   }
-  if (first !== '' && hasChild(root, from, module, first)) return { own: true, segments: [...module, ...path] };
-  return (first === '' ? rest[0] : first) === library ? { own: false, segments: first === '' ? rest.slice(1) : rest } : null;
+  if (first !== '' && child(from, module, first)) return { own: true, segments: [...module, ...path] };
+  return libraries.includes(first === '' ? rest[0] : first) ? { own: false, segments: first === '' ? rest.slice(1) : rest } : null;
 };
 
-/**
- * A test for one `use` declaration (`{ path, text, inline }`, `inline` the inline modules around it): does it name the
- * module of the file or folder `target`, or something in it? Re-exports under another path are not followed.
- */
-export const rustUses = (root, target, isFolder) => {
-  const wanted = placeOf(root, target, isFolder);
-  const library = wanted.crate === `${wanted.pkg}|src` ? libraryName(root, wanted.pkg) : undefined;
-  const visible = library !== undefined && isPublic(root, wanted);
-  const depth = wanted.module.length;
-  return ({ path, text, inline }) => {
-    const from = placeOf(root, path);
-    const module = [...from.module, ...inline];
-    return usePaths(text).some((used) => {
-      const at = resolve(root, from, module, used, library);
-      if (!at || (at.own ? from.crate !== wanted.crate : !visible)) return false;
-      if (!wanted.module.every((segment, index) => at.segments[index] === segment)) return false;
-      // Further down is another file's module.
-      return at.segments.length === depth || !hasChild(root, wanted, wanted.module, at.segments[depth]);
-    });
+/** Resolve Rust imports and module declarations against a file or folder. */
+export const rustUses = (root, target, isFolder, matches) => {
+  const defaults = new Map();
+  const defaultPlace = (path) => {
+    if (!defaults.has(path)) {
+      const place = placeOf(root, path);
+      defaults.set(path, { ...place, visible: isPublic(root, place) });
+    }
+    return defaults.get(path);
+  };
+  const graph = rustModulePaths(root, matches, defaultPlace);
+  const targets = isFolder ? [placeOf(root, target, true)] : graph.places(target);
+  const child = (place, module, name) =>
+    graph.child(place, module, name) || (!place.relocated && hasChild(root, place, module, name));
+  const dependencies = new Map();
+  const names = new Map();
+  const libraries = (from, wanted) => {
+    if (wanted.crate !== wanted.pkg + '|src' || !(wanted.visible ?? isPublic(root, wanted))) return [];
+    if (!names.has(wanted.pkg)) names.set(wanted.pkg, cargoNames(root, wanted.pkg));
+    const { name, library } = names.get(wanted.pkg);
+    const key = JSON.stringify([from.pkg, wanted.pkg]);
+    if (!dependencies.has(key)) {
+      dependencies.set(key, [library, ...inheritedAliases(root, from.pkg, wanted.pkg, name)].filter(Boolean));
+    }
+    return dependencies.get(key);
+  };
+
+  return ({ path, text, inline, rule, ...site }) => {
+    if (rule === 'mod') return !isFolder && graph.declares({ path, ...site }, target);
+    const uses = usePaths(text);
+    return graph.places(path).some((from) => targets.some((wanted) =>
+      uses.some((used) => {
+        const at = resolve(from, [...from.module, ...inline], used, libraries(from, wanted), child);
+        if (!at || (at.own && from.crate !== wanted.crate)) return false;
+        if (!wanted.module.every((segment, index) => at.segments[index] === segment)) return false;
+        // Further down is another file's module.
+        const depth = wanted.module.length;
+        return at.segments.length === depth || !child(wanted, wanted.module, at.segments[depth]);
+      }),
+    ));
   };
 };
