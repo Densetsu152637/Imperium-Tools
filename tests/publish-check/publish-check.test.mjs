@@ -734,7 +734,13 @@ describe('publish-check with an explicit first-push base', () => {
       git(byteCheckout, 'checkout', '-qb', 'feat/byte-path');
       const name = Buffer.concat([Buffer.from('byte-'), Buffer.from([0x80]), Buffer.from('.txt')]);
       const filename = Buffer.concat([Buffer.from(byteCheckout + path.sep), name]);
-      fs.writeFileSync(filename, 'base');
+      try {
+        fs.writeFileSync(filename, 'base');
+      } catch (error) {
+        if (error.code !== 'EILSEQ' || error.syscall !== 'open') throw error;
+        t.skip('The filesystem rejects undecodable filenames');
+        return;
+      }
       t.after(() => fs.rmSync(filename, { force: true }));
       write(path.join(byteCheckout, '.gitattributes'), '"byte-\\200.txt" filter=publish-byte-probe\n');
       git(byteCheckout, 'add', '--all');

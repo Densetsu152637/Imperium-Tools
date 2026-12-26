@@ -15,6 +15,9 @@ const canonical = (v) => {
   if (v && typeof v === 'object') return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`;
   return JSON.stringify(v);
 };
+/** Fingerprint the requirement a worker checked, independently of status or evidence. */
+export const checkCriterionRevision = ({ text, origin, requires }) => short(canonical({ text, origin, requires }));
+
 const DECIDING = ['done', 'blocked', 'owner-deferred'];
 
 /**

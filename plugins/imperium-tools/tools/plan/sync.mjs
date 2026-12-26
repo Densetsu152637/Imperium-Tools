@@ -341,7 +341,7 @@ export function completeCommand(ctx, pos, f) {
 export function acceptCommand(ctx, pos, f) {
   const covered = last(f, 'title-covered');
   if (!['yes', 'no'].includes(covered)) return usageErr('accept needs --title-covered yes|no');
-  const input = { met: csv(f.met), unmet: f.unmet ?? [], covered: covered === 'yes', reason: last(f, 'reason') };
+  const input = { met: csv(f.met), unmet: f.unmet ?? [], covered: covered === 'yes', reason: last(f, 'reason'), guards: ctx.guards };
   return judged(ctx, pos[1], (s, k) => accept(s, pos[1], input, k.facts, k.policy, ctx.now));
 }
 

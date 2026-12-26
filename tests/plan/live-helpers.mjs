@@ -2,6 +2,7 @@
 import '../quiet-git.mjs';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { makeTmp, rmTmp } from './helpers.mjs';
@@ -77,6 +78,18 @@ export function makeWorld(t, nodes, { live = true, open = true, inProcess = null
   if (live) good(w.run(repo, ['live', 'init', '--plan', source, '--name', 'roadmap', '--dir', w.liveDir, '--base', 'main']));
   if (live && open) good(w.root('claim', 'reconcile', '--free', 'rest'));
   return w;
+}
+
+/** The graph is still unchanged. A normal owning read could recover by removing this journal and its temp file. */
+export function writeUndoJournal(dir, node = 'nodes/a.json') {
+  const temp = `${node}.12345.0.tmp`;
+  const before = fs.readFileSync(path.join(dir, node));
+  const after = Buffer.from(`${before.toString().trim()}\n\n`);
+  const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+  fs.writeFileSync(path.join(dir, temp), after);
+  fs.writeFileSync(path.join(dir, '.plan.txn.json'), JSON.stringify({
+    format: 1, files: [{ path: node, temp, before: digest(before), after: digest(after) }],
+  }));
 }
 
 /** Every file below a folder with its bytes, for before and after comparisons. */

@@ -266,7 +266,7 @@ test('a pull request that stays open: publish does not get slower, and keeps one
   assert.deepEqual(w.good().nodes.changed, ['A']);
 });
 
-test('a rewritten target branch and a shallow clone are no special cases: what differs from the last publish is shown', (t) => {
+test('a rewritten target branch and incomplete shallow history ask for decisions by node', (t) => {
   const w = makePublishWorld(t, ABC);
   note(w, 'A', 'ours');
   w.good();
@@ -274,7 +274,11 @@ test('a rewritten target branch and a shallow clone are no special cases: what d
   w.editUp('B', { title: 'theirs' });
   w.answer('main');
   git(w.remote, 'update-ref', 'refs/heads/main', 'main~2'); // our merge and their change are gone
-  assert.match(w.asks('A', 'B').error, /\n {2}A notes: main "" \| live "ours"\n {2}B title: main "B" \| live "theirs"\n/);
+  const rewrite = w.asks('A', 'B');
+  assert.match(rewrite.error, /main was rewritten since the last publish/);
+  assert.match(rewrite.error, /Choosing one side for every item can overwrite live edits or restore changes removed on main/);
+  assert.doesNotMatch(rewrite.error, /changed both|answer for all/);
+  assert.match(rewrite.error, /\n {2}A notes: main "" \| live "ours"\n {2}B title: main "B" \| live "theirs"\n/);
   assert.deepEqual([json(w, 'A').notes, json(w, 'B').title], ['ours', 'theirs']);
   w.answer(['live=A', 'main=B']);
   assert.equal(git(w.liveDir, 'rev-parse', 'HEAD'), git(w.remote, 'rev-parse', 'main'));
@@ -282,7 +286,9 @@ test('a rewritten target branch and a shallow clone are no special cases: what d
   w.editUp('B', { title: 'one' });
   w.editUp('C', { title: 'two' });
   git(w.repo, 'fetch', '-q', '--depth', '1', w.remote, '+main:refs/remotes/origin/main');
-  w.asks('B', 'C');
+  const shallow = w.asks('B', 'C');
+  assert.match(shallow.error, /This shallow clone may lack the history of main since the last publish/);
+  assert.doesNotMatch(shallow.error, /was rewritten|answer for all/);
   assert.deepEqual(w.answer('main').takenIn, ['B', 'C']);
 });
 

@@ -130,10 +130,13 @@ function reclaimStaleLock(lock) {
  * A change that a dead process left unfinished is repaired first, or fn does not run (exit code 8).
  * opts.lockWaitMs: how long to wait for a busy lock (default 45 s). opts.progress gets one line after 2 s of waiting;
  * opts.onRepair gets a note about a repair. opts.keepTransaction runs fn beside an unfinished change (command repair).
+ * opts.revalidatePlace checks a resolved plan location under the lock before any recovery or edit.
  */
 export function withLock(dir, fn, opts = {}) {
   if (!fs.existsSync(dir)) return err(`no plan directory ${dir}`);
   return holdLock(planPaths(dir).lock, (token) => {
+    const current = opts.revalidatePlace?.();
+    if (current && !current.ok) return current;
     const primary = opts.live?.mode === 'primary';
     if (!opts.keepTransaction && hasTransaction(dir)) {
       if (primary) return err('an interrupted roadmap transaction is pending; use plan repair before editing the primary roadmap');

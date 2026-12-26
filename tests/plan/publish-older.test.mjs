@@ -85,6 +85,22 @@ for (const [name, [ids, way]] of Object.entries(WAYS)) {
   });
 }
 
+test('a discarded batch stays known while GitHub can restore its deleted branch', (t) => {
+  const w = makePublishWorld(t, ABC);
+  note(w, 'A', 'discard this');
+  const { commit } = w.good();
+  const reopen = abandon(w);
+  good(w.root('publish', '--discard', 'A', '--note', 'no'));
+  assert.equal(w.good().commit, null);
+  assert.deepEqual(refs(w).map((ref) => git(w.repo, 'rev-parse', ref)), [commit]);
+
+  reopen();
+  const updated = w.good();
+  assert.equal(updated.pushed, true);
+  assert.equal(git(w.remote, 'rev-parse', `${updated.commit}^2`), commit);
+  assert.deepEqual(w.at(w.remote, tip(w)), w.onDisk());
+});
+
 test('an older pull request that is only opened again stops publish: its commit is not known any more', (t) => {
   const w = makePublishWorld(t, ABC);
   note(w, 'A', 'one');

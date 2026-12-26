@@ -43,7 +43,7 @@ Every command takes `--plan <dir>`. An edit either changes the plan or changes n
 | `sync --accept-history <owner/repo> <branch>` | Accept a gap in a branch's history after you have looked for reverts. |
 | `complete <ID> --prs <owner/repo#N,...>` | Confirm that these are all pull requests of the node. |
 | `complete <ID> --revert-cleared <pull request or commit> --note <why>` | Say that a suspected revert does not undo the node. |
-| `accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes\|no [--reason <why>]` | Record which checks the merged work met. `--met` and `--unmet` need [`--if-node`](#many-agents-on-one-plan). |
+| `accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes\|no [--reason <why>]` | Record which checks the merged work met. `--met`, `--unmet` and accepting standing worker ticks need [`--if-node`](#many-agents-on-one-plan). |
 | `dep add\|rm <ID> <DEP>...` | Add or remove hard dependencies; an add that makes a cycle is refused and the cycle is named. |
 | `merge <A> <B>... --as <A>` | Union the nodes into one. The result takes the union of external dependencies, dependents are re-pointed, every acceptance item stays tagged with its origin and the old IDs become aliases. Refused when a member is not `pending`, when a security-flagged node would mix with others, when the kinds differ or when the result would make a cycle. |
 | `split <ID> --part <NEW>=<n,n> [--part-title <NEW>=<title>] --if-node <rev>` | The inverse: the numbered acceptance items move to the new node. The new nodes take the original's dependencies, and its dependents depend on all of them. The original keeps at least one item. |
@@ -58,7 +58,8 @@ Every command takes `--plan <dir>`. An edit either changes the plan or changes n
 | `oversplit` | Chains of pending, non-security `pr` nodes in one group with overlapping paths, joined by direct dependencies, each with at most 2 acceptance items. Prints the `merge` command for each and changes nothing. A chain whose merge would be refused is left out. |
 | `check [--strict]` | Schema, unknown dependencies (an alias or a moved node is named), self edges, cycles (reported as a path), duplicate IDs, alias completeness (every ID a merge retired still resolves), unknown groups and gate targets, and size sanity (warnings: a `pr` node without a size, a large minor set, a done node with unchecked items). Warnings fail only with `--strict`. |
 | `live init`, `live list`, `history` | [One live plan](#one-live-plan-for-many-worktrees) and who changed what in it. |
-| `publish`, `history --verify`, `live adopt --from <folder> --dry-run` | [Bring the live plan back into a branch](#publishing-the-live-plan), find edits that went past the tool, compare another copy. |
+| `live register-primary --plan <folder> --name <existing name> --as root` | [Move a registered live plan into the primary checkout](primary.md) after committing the graph snapshot on local main. |
+| `publish`, `history --verify`, `live adopt --from <folder> --dry-run` | [Publish a detached live plan](#publishing-the-live-plan), audit a live plan, or compare another copy. |
 | `claim ...`, `update` | [Claims](#claims) and what an agent reports about its own node. |
 | `repair [--keep-current --note <why>]` | Show what an interrupted change left, or keep the files as they are and forget that change. See [interrupted changes](#interrupted-changes). |
 | `render [--out <dir>]` | Write `plan.md` (overview counts, a node table per group, the Mermaid graph, node bodies), `plan.mmd` and `plan.dot` to `<plan>/render` by default. Deterministic: no clock, sorted IDs, marked "generated, do not edit". |
@@ -200,7 +201,7 @@ Any number of processes can read and edit one plan folder at the same time. Read
 | `--if-graph <rev>` | a dependency, gate, move, confirmation or security mark changed, or a node became `done`, `blocked` or `owner-deferred`, or stopped being so | `graph` of `revision --json` |
 | `--if-revision <rev>` | anything changed | `revision`; see [one person alone](#guarding-every-step) |
 
-- **Required:** `set --check`, `set --uncheck`, `set <ID> notes`, `accept --met`, `accept --unmet` and `split --part` need `--if-node` for their node. Item numbers move when a node is split, merged or edited, so number 3 may be another check by now.
+- **Required:** `set --check`, `set --uncheck`, `set <ID> notes`, `accept --met`, `accept --unmet`, `split --part`, `update --check` and `update --evidence` need `--if-node` for their node. Item numbers move when a node is split, merged or edited, so number 3 may be another check by now.
 - **Free:** `--note`, `--pr`, `--issue` and `--accept <text>` only add something and need no revision. Prefer `--note` to replacing `notes`.
 - Give the revision with every other value that you replace because of what you read.
 
@@ -247,20 +248,20 @@ It stops with exit code 8 and changes nothing if one of the files was edited aft
 
 ## One live plan for many worktrees
 
-Every Git worktree has its own copy of a plan that is kept in Git, so agents in different worktrees do not see each other's edits. `live init` makes one copy that all of them use:
+Every Git worktree has its own copy of a plan kept in Git. `live init` registers a detached copy that all workers can use. A coordinator can move an existing registration to the primary checkout on `main`. [Primary checkout registration](primary.md).
 
 ```text
 plan.mjs live init --plan docs/roadmap --name roadmap --dir ../plan-live --base main
 plan.mjs list --plan @roadmap
 ```
 
-- The live copy is a new linked Git worktree that holds only the plan folder. It has a detached HEAD and is locked, so that cleaning up worktrees leaves it alone. Never commit, check out or reset in that folder.
-- Because the live copy holds only a part of the files, Git turns on the setting `extensions.worktreeConfig` for the whole repository; `live init` says so. To give up a live plan, first take over what it holds. Then run `git worktree unlock <folder>` and `git worktree remove <folder>`, and remove its entry from `live.json`. If no other worktree has settings of its own (`config.worktree` in its private Git folder), `git config --unset extensions.worktreeConfig` undoes the setting.
+- `live init` creates a locked, linked worktree with a detached HEAD and only the plan folder. Leave commits, checkout and reset to the detached publication workflow.
+- Git enables `extensions.worktreeConfig` for a repository when `live init` makes its sparse live copy. To retire an independent detached registration, first preserve its contents, then unlock and remove that linked worktree and remove its entry from `live.json`. If no other worktree uses `config.worktree`, `git config --unset extensions.worktreeConfig` undoes the setting. For a plan registered in the primary checkout, keep the original detached worktree and its retired marker as directed in the primary guide.
 - `--plan @roadmap` works from every folder. `live list` shows the names. The registry is in `~/.imperium-tools/plan-state/` (`IMPERIUM_PLAN_STATE_DIR` moves it); sandboxed hosts must allow writing there and in the live folder.
 - An edit of another branch's copy of the plan is refused (exit code 6). Reading it works, with a remark. The same holds when it cannot be known what a copy is: Git gives no answer, or `live.json` is lost or in another state folder. The live folder itself then refuses edits too. A plain file copy of the live folder counts as the live plan, because it holds the history; to try something out, use a checkout of the plan.
 - **Older copies of this tool,** release 0.1.0 included, know nothing of live plans. They edit the live folder and branch copies without roles, claims or history. Do not use them on a plan that has a live copy.
 - `history [<ID>] [--actor <who>] [--since <time>]` shows who changed which fields, never the text. It is kept in the live folder and not in Git.
-- `publish` brings the live plan back into a branch; see [publishing](#publishing-the-live-plan). `history` says how many plan files are not in a published batch yet.
+- `publish` is available for detached live plans. On those plans, `history` counts files outside the published batch. On primary plans, it counts files that differ from the checkout’s HEAD. [Publishing the live plan](#publishing-the-live-plan).
 
 ### Claims
 
@@ -272,12 +273,16 @@ A claim says that one worktree works on one node. Nobody else can claim the node
 | ---- | ------- |
 | at the start, and after a long pause | `claim renew` shows your node, its checks and its revision |
 | to report | `update --status "in progress"`, `update --note "<text>"`, `update --pr <owner/repo#N>` |
-| a check is met | `update --evidence "2=<what shows it>" --if-node <revision>` |
+| you have evidence to report | `update --evidence "2=<what you observed>" --if-node <revision>` |
+| you completed a check | `update --check 2 --evidence "2=<what shows it>" --if-node <revision>` |
 | you cannot go on | `update --status blocked --reason "<what is missing>"` |
 | to hand in | `update --status "in review"`, then `claim end --pr <owner/repo#N>` |
 | to give the node back | `claim release --note "<why>"` |
 
-- `update` changes your own node only. The status moves forward, up to `in review`. Evidence is shown beside the check, and the coordinating session decides whether the check is met. Everything else, such as dependencies or other nodes, belongs into a note.
+- `update` changes your own node only. The status moves forward, up to `in review`. Run `claim renew` to get a fresh revision before referring to checks by number.
+- Repeat `--check <number>` to tick multiple items in one update. Supply one `--evidence "<number>=<text>"` for each tick in that update. Evidence alone records a report beside the item and leaves the checkbox as it was. Checkoff is available on a node whose status is `pending`, `in progress` or `in review`, for an unchecked item the coordinator has not yet judged.
+- `show` and `claim renew` display a worker tick while it awaits acceptance. Evidence-only updates record separate observations. The original worker, evidence and item origin remain visible in `show`. The tick applies to the item’s original text and declared requirements. If either changes, check the revised item again.
+- The coordinating session decides whether to accept the node after confirming its merged pull requests. Use `accept <ID> --title-covered yes --if-node <fresh revision>` to accept standing worker ticks with the rest of the node. Use `--unmet "<number>=<reason>"` to record an exception.
 - **Exit code 7** means that you may not do this, or that your claim has ended. If it has ended, stop work on the node, push nothing more and report that.
 - With `--json`, errors have a `code`: `not-allowed`, `no-claim`, `other-node`, `claim-ended`, `claim-elsewhere`, `claim-invalid`, `too-many-updates`.
 - Limits: 40 updates for each claim, 2,000 characters for a note, 500 for evidence.
@@ -285,7 +290,7 @@ A claim says that one worktree works on one node. Nobody else can claim the node
 
 **Rules of a claim**
 
-- A claim counts only in its own worktree, and one worktree holds one claim. Its token lies in the private Git folder of that worktree and is never committed.
+- A claim counts only in its own worktree, and one worktree holds one claim. Its token lies in the private Git folder of that worktree and is never committed. A plan registered in primary mode requires a linked worktree for each new claim.
 - Time never frees a node. After 90 minutes without a renewal or a commit, `claim list` shows the claim as `suspect`.
 - `claim end` records the pull request in the plan. From then on the pull request protects the node. `sync --apply` records no pull request by itself while the node is claimed.
 - If the claim store cannot be used, every claim command stops with exit code 4. It never uses another place.
@@ -307,7 +312,7 @@ A claim belongs to a folder, not to one agent. If you end a claim and give a nod
 
 ### Publishing the live plan
 
-`publish` is for the coordinating session. It makes one commit of everything that changed, on top of the branch named with `--base` at `live init`, pushes it to `plan/<name>-batch` and opens one pull request, or updates the one that is open. Agents can go on editing meanwhile; an edit that comes too late for this batch is in the next one.
+`publish` is for the coordinating session of a detached live plan. It makes one commit of everything that changed, on top of the branch named with `--base` at `live init`, pushes it to `plan/<name>-batch` and opens one pull request, or updates the one that is open. Agents can go on editing meanwhile; an edit that comes too late for this batch is in the next one.
 
 ```text
 plan.mjs publish --plan @roadmap --as root
@@ -317,11 +322,12 @@ plan.mjs publish --plan @roadmap --as root
 - **What it never does.** It never forces a push, and it writes no branch except `plan/<name>-batch`. If that branch ends in a commit that it does not know as one of its batches, it stops: somebody else pushed there, or an older pull request was opened again. The message names the command that deletes the branch when nobody needs it; a branch that is merged already with a merge commit never stops it. It merges nothing: that is up to you, with a merge commit or squashed.
 - **Changes that others make on GitHub are shown to you and never taken in on their own.** `publish` compares each node on the target branch with what was there at the last publish. If somebody edited, added, deleted or moved one since, `publish` stops (exit code 5), changes nothing, and lists every such node once, field by field, with both values. It is the same for `plan.json` and `policy.json`. Two changes are no question, because nothing has to be decided: the target branch now has what the live plan has, or it has what a batch brought that you made since the last publish. In both cases the live plan stays as it is.
 - **Your answer** is for the whole list: `--take main` gives the live plan what is on the target branch, whatever that branch is called, and `--take live` keeps the live plan, so that the next batch overwrites the target branch. For single nodes, write `--take main=<ID,...>` and `--take live=<ID,...>`; one of them can also stand without IDs, for all the others. Add the `--digest` that the list printed. If a listed node changed again meanwhile, on either side, the digest does not fit, and `publish` shows the list again. IDs must be written exactly, as for `--discard`. `publish` also stops, without a change, when the result does not pass `check`.
-- **A revert is a change of others too:** if somebody reverts your merged batch on GitHub, or an older pull request of yours comes in later, `publish` shows it, because it follows every step of the target branch since the last publish. Only a forced push that takes the target branch back to exactly the last publish leaves nothing to show. In a shallow clone that does not hold the history back to the last publish, the steps of the target branch cannot be followed, so `publish` asks about what differs instead of judging it. If a merge pushed directly to the target branch drops an already published change, `publish` shows it even when the merge's first parent is the pusher's branch.
+- **Reverts and rewrites.** `publish` shows reverts, older pull requests merged later, and direct merges that drop a published change. If the target branch was rewritten, review each listed item and choose a side for that item. Choosing one side for all items can overwrite live edits or restore changes removed on the target branch. A shallow clone may lack the history back to the last publish, so `publish` can ask about more items and reports that history may be incomplete. A forced push back to exactly the last publish leaves no history for `publish` to show.
 - **A discard stands.** If you discard an edit that is already in an open pull request, and that is merged, your discard stands and the next batch says so.
 - **One at a time.** A second publisher stops and says which process is at work. After a publisher was killed, the next one can start about 30 seconds later and goes on from what is there.
 - **When GitHub or the network refuses,** the live plan stays usable and the commit is kept. Run `publish` again.
 - **How it knows your own batches.** The newest batch has a ref in the plan's Git repository, and the earlier ones in the same pull request are below it. If that record is missing or damaged, or a pull request from before it is merged late, `publish` asks about the node.
+- **Abandoned pull requests.** Closing a pull request, discarding its edits, and deleting its branch can leave a batch ref in the local repository even when there is nothing to publish. It lets `publish` recognize the branch if GitHub restores it. A later publish can supersede that record. If GitHub restores a branch with a tip that is no longer known, `publish` stops and shows the commit for inspection.
 - `--no-push` makes the commit without any use of the network, and does not look at the target branch. The next `publish` pushes it.
 - `publish --discard <ID> --note <why>` sets one node back to what the target branch had at the last publish.
 - `history --verify` names files that were changed by hand or by an older copy of this tool, and says when the history is damaged. `publish` names them too, and publishes them. `policy.json` is meant to be edited by hand, so neither names it.
