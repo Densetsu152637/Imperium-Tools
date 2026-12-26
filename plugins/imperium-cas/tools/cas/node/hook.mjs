@@ -213,17 +213,34 @@ function rebuild(name, { formulas, values }) {
   return { items, check };
 }
 
-function missingInput(name, { formulas, values }) {
+// These are the numeric options in the direct form. Python owns complete request validation.
+const NUMERIC_MAX = {
+  differentiate: { order: 20 },
+  series: { order: 50 },
+  evaluate: { digits: 1000 },
+};
+
+function correctionProblem(name, { formulas, values }) {
   if (name === 'limit' && !values.get('to')?.trim()) return 'limit also needs --to followed by the point of approach.';
   if (name === 'integrate' && values.has('lower') !== values.has('upper')) return 'A definite integral needs both --lower and --upper.';
+  if (name === 'matrix' && !values.has('operation')) return 'matrix also needs --operation to select the calculation.';
   if (name === 'matrix' && values.get('operation')?.trim() === 'solve' && !formulas[1]?.text.trim()) return "Matrix solve also needs a second quoted formula for the right-hand side.";
+  for (const [key, maximum] of Object.entries(NUMERIC_MAX[name] ?? {})) {
+    if (!values.has(key)) continue;
+    const number = Number(values.get(key));
+    if (number < 1 || number > maximum) return `--${key} must be between 1 and ${maximum}.`;
+  }
+  const empty = formulas.findIndex((word) => !word.text.trim());
+  if (empty >= 0) return `Formula ${empty + 1} is empty.`;
+  const emptyOption = [...values].find(([key, value]) => OPTIONS[name][key] === EXPRESSION && !value.trim());
+  if (emptyOption) return `--${emptyOption[0]} needs a formula.`;
   return null;
 }
 
-/** Recheck and serialize corrections through the same guards as a normal call. */
+/** Recheck and serialize proposed syntax through the same guards as a normal call. */
 function correction(name, split) {
-  const missing = missingInput(name, split);
-  if (missing) return { missing };
+  const problem = correctionProblem(name, split);
+  if (problem) return { problem };
   if (QUOTES.test(OWN)) return {};
   try {
     const { items } = rebuild(name, split);
@@ -250,7 +267,7 @@ function optionCorrection(name, rest, extra) {
   });
   const lines = new Set(candidates.map((candidate) => candidate.line).filter(Boolean));
   if (lines.size === 1) return { line: [...lines][0] };
-  return { missing: !lines.size ? candidates.find((candidate) => candidate.missing)?.missing : undefined };
+  return { problem: !lines.size ? candidates.find((candidate) => candidate.problem)?.problem : undefined };
 }
 
 function matrixCorrection({ formulas, values }) {
@@ -276,9 +293,9 @@ function matrixCorrection({ formulas, values }) {
   return { reason, ...correction('matrix', repaired) };
 }
 
-function correctionReason(name, reason, { line, missing } = {}) {
-  const message = `${name}: ${reason}${missing ? ` ${missing}` : ''}`;
-  return line ? `${message}\n${line}` : message;
+function correctionReason(name, reason, { line, problem } = {}) {
+  const message = `${name}: ${reason}${problem ? ` ${problem}` : ''}`;
+  return line ? `${message}\nSuggested syntax (CAS still checks the inputs):\n${line}` : message;
 }
 
 /** Automatic approval: off unless the user wrote it into the tool's settings file by hand. */

@@ -277,5 +277,23 @@ test('matrix refusals identify a bare operation and an unsupported wrapper', () 
 test('an unknown option correction keeps valid later arguments', () => {
   const found = ask(call("limit 'sin(x)/x' --variables 'x' --to '0' --json"));
   assert.equal(found.permissionDecision, 'deny');
+  assert.match(found.permissionDecisionReason, /\nSuggested syntax \(CAS still checks the inputs\):\n/);
   assert.equal(found.permissionDecisionReason.split('\n').at(-1), call("limit 'sin(x)/x' --to '0' --json"));
+});
+
+test('incomplete matrix calls and invalid retained values offer examples', () => {
+  for (const [invalid, reason] of [
+    ["matrix 'Matrix([[1]])'", /matrix also needs --operation/],
+    ["matrix '[[1]]' --typo 'x'", /matrix also needs --operation/],
+    ["differentiate 'x' --order '0' --typo 'x'", /--order must be between 1 and 20/],
+    ["series 'x' --order '51' --typo 'x'", /--order must be between 1 and 50/],
+    ["evaluate '1' --digits '1001' --typo 'x'", /--digits must be between 1 and 1000/],
+    ["integrate 'x' --lower '' --upper '1' --typo 'x'", /--lower needs a formula/],
+  ]) {
+    const found = ask(call(invalid));
+    assert.equal(found.permissionDecision, 'deny');
+    assert.match(found.permissionDecisionReason, reason);
+    assert.match(found.permissionDecisionReason, /\nExample: node /);
+    assert.doesNotMatch(found.permissionDecisionReason, /Suggested syntax/);
+  }
 });
