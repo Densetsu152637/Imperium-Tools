@@ -62,6 +62,7 @@ import { initLive, isInLive, readRegistry, registerPrimary, revalidatePlace } fr
 import { isPrimary } from './plan/live-primary.mjs';
 import { addNode, editDeps, editGate, logRevision, mergeNodes, moveToIssue, setFields, splitNode } from './plan/ops.mjs';
 import { renderPlan } from './plan/render.mjs';
+import { repairPrimary } from './plan/primary-repair.mjs';
 import { publishCommand } from './plan/publish.mjs';
 import { addRepoAliases, canonicalRepo, describeRepos, nodeRepos, removeRepoAliases, unknownReposNote } from './plan/repos.mjs';
 import { attempt, err, idCompare, ok, usageErr } from './plan/result.mjs';
@@ -198,6 +199,7 @@ function repairCommand(ctx, _pos, f) {
   const note = one(f, 'note')?.trim();
   if (f['keep-current'] && !note) return usageErr('repair --keep-current needs --note <why>');
   if (f.note && !f['keep-current']) return usageErr('--note goes with --keep-current');
+  if (ctx.live?.mode === 'primary') return repairPrimary(ctx, f['keep-current'], note);
   return withLock(ctx.dir, () => {
     if (!hasTransaction(ctx.dir)) return ok({ text: 'nothing to repair', data: { files: [], verdict: 'none' } });
     const seen = inspectTransaction(ctx.dir);
@@ -322,7 +324,7 @@ const COMMANDS = {
     if (f.since && Number.isNaN(Date.parse(one(f, 'since')))) return usageErr('--since needs an ISO time');
     const read = readHistory(ctx.dir, { id, actor: one(f, 'actor'), since: f.since && new Date(one(f, 'since')).toISOString() });
     const { lines, unreadable } = read.value;
-    const text = lines.map((l) => `${l.at}  ${l.actor}  ${l.command}  ${l.nodes.map((n) => `${n.id}: ${n.fields.join(', ')}`).join('; ')}${l.plan ? `  plan: ${l.plan.join(', ')}` : ''}`);
+    const text = lines.map((l) => `${l.at}  ${l.actor}  ${l.command}  ${l.nodes.map((n) => `${n.id}: ${n.fields.join(', ')}`).join('; ')}${l.plan ? `  plan: ${l.plan.join(', ')}` : ''}${l.replaced ? `  kept over a newer version on main: ${l.replaced.join(', ')}` : ''}`);
     const open = unpublished(ctx);
     return ok({ text: text.join('\n') || 'no edits yet', data: lines, notes: [...(unreadable ? [`${unreadable} line(s) of the history cannot be read`] : []), ...(open.ok ? [`${open.value} plan file(s) are ${ctx.live.mode === 'primary' ? 'different from the primary checkout’s HEAD' : 'not in a published batch yet'}`] : [])] });
   },
