@@ -39,3 +39,8 @@ What is new for you:
 - `merge-train` stops when a check run or workflow run was interrupted by the CI system, also beside a failing gate. ([#54](https://github.com/Densetsu152637/Imperium-Tools/pull/54))
 - `context`: a hook that uses the library is told when Windows could not verify the permissions of the private index. ([#53](https://github.com/Densetsu152637/Imperium-Tools/pull/53))
 - This repository's CI runs in full on temporary merge-train branches, and the Windows calculator checks have time to finish. ([#51](https://github.com/Densetsu152637/Imperium-Tools/issues/51))
+
+#### Security
+
+- Add CAS regressions for missing protections, CLI bytes across confinement adapters, parent CPU enforcement, and macOS network refusal per protection layer, with a removal check for the macOS descriptor limit.
+  - Correct the macOS claim of the CAS worker: Seatbelt denies network use, the descriptor limit denies socket creation. The Seatbelt profile alone does not stop a bare socket from being made.
