@@ -1,9 +1,11 @@
 // Publish check: a read-only verification of a branch before a push and before `gh pr create` or `ready`.
 // Result-style: runCheck returns { ok, value } or { ok, error }; it never pushes, fetches or writes.
+import { isUtf8 } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { programPath, withoutGitLocation } from '../lib/helpers.mjs';
+import { explicitBase } from './base.mjs';
 
 /** Longest path list returned in one field. */
 export const LIST_MAX = 50;
@@ -17,11 +19,16 @@ const err = (error) => ({ ok: false, error });
 const slashed = (p) => String(p).split('\\').join('/');
 const gitEnv = () => ({ ...withoutGitLocation(), GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' });
 
-function git(repo, args) {
+function git(repo, args, { env = gitEnv(), raw = false, strictUtf8 = false } = {}) {
   try {
-    return ok(execFileSync(programPath('git'), ['-c', 'core.quotepath=off', ...args], { cwd: repo, env: gitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 }).trim());
+    const bytes = execFileSync(programPath('git'), ['-c', 'core.quotepath=off', ...args], {
+      cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
+    });
+    if (strictUtf8 && !isUtf8(bytes)) return err('git returned non-UTF-8 output');
+    const output = bytes.toString('utf8');
+    return ok(raw ? output : output.trim());
   } catch (e) {
-    return err(String(e.stderr || e.message).trim().split('\n')[0]);
+    return { ...err(String(e.stderr || e.message).trim().split('\n')[0]), status: e.status };
   }
 }
 
@@ -29,16 +36,16 @@ const norm = (p) => slashed(p).replace(/^\.\//, '');
 const bounded = (list) => [...new Set(list)].sort().slice(0, LIST_MAX);
 
 // The report renders two unquoted push arguments. Keep both names literal and reject refspecs and options.
-function checkedOutHead(repo, remote, branch) {
+function checkedOutHead(readGit, remote, branch) {
   if (typeof remote !== 'string' || !/^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$/u.test(remote) || remote.includes('..') || remote.endsWith('.')) {
     return err('expected a plain remote name');
   }
   if (typeof branch !== 'string' || !/^[\p{L}\p{N}_][\p{L}\p{N}_./+-]*$/u.test(branch) || branch.startsWith('refs/')) {
     return err('expected a local branch name');
   }
-  const current = git(repo, ['symbolic-ref', '--quiet', 'HEAD']);
+  const current = readGit(['symbolic-ref', '--quiet', 'HEAD']);
   if (!current.ok || current.value !== `refs/heads/${branch}`) return err('branch must be the checked-out local branch');
-  return git(repo, ['rev-parse', '--verify', 'HEAD^{commit}']);
+  return readGit(['rev-parse', '--verify', 'HEAD^{commit}']);
 }
 
 /** The integration ref the branch is compared against: `<remote>/<branch>` when it exists, else `<remote>/HEAD`, else `<remote>/main`. */
@@ -71,7 +78,7 @@ function checkPr(bodyFile, attribution) {
 
 /**
  * Verify a branch before publication. Options: repo, branch, reviewedHead, claimedPaths[], prBody? (a file holding the
- * PR body), attribution? (a RegExp the PR body must match), remote? (default origin), env?. Result of the report object.
+ * PR body), attribution? (a RegExp the PR body must match), remote? (default origin), base? (literal first-push integration branch), env?. Returns a Result containing the report.
  *
  * A caller with a result-file format of its own passes checkResult(file, pointer, env) => { match, problem }; then
  * claimedResult is required and pointer is checked too. Without checkResult both are refused, never silently skipped.
@@ -85,19 +92,29 @@ export function runCheck(o) {
     return err(`repo, branch${checkResult ? ', reviewedHead and claimedResult' : ' and reviewedHead'} are required`);
   }
   if (!fs.existsSync(repo)) return err(`repo ${slashed(repo)} does not exist`);
-  const head = checkedOutHead(repo, remote, branch);
+  const explicit = o.base !== undefined;
+  const env = explicit ? { ...gitEnv(), GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1' } : gitEnv();
+  const readGit = (args, options) => git(repo, args, { ...options, env, strictUtf8: explicit });
+  const head = checkedOutHead(readGit, remote, branch);
   if (!head.ok) return head;
-  const reviewed = git(repo, ['rev-parse', '--verify', '--end-of-options', `${reviewedHead}^{commit}`]);
+  const reviewed = readGit(['rev-parse', '--verify', '--end-of-options', `${reviewedHead}^{commit}`]);
   if (!reviewed.ok) return err(`reviewedHead ${reviewedHead}: ${reviewed.error}`);
-  const status = git(repo, ['status', '--porcelain', '--untracked-files=all']);
+  const status = readGit(['status', '--porcelain', '--untracked-files=all', ...(explicit ? ['--ignore-submodules=none'] : [])]);
   if (!status.ok) return err(`git status: ${status.error}`);
-  const base = baseRef(repo, remote, branch);
-  const ahead = git(repo, ['rev-list', '--count', `${reviewed.value}..${head.value}`]);
+  const comparison = explicit ? explicitBase(readGit, { remote, branch, base: o.base, head: head.value }) : ok(null);
+  if (!comparison.ok) return comparison;
+  const base = comparison.value?.ref ?? baseRef(repo, remote, branch);
+  const ahead = readGit(['rev-list', '--count', `${reviewed.value}..${head.value}`]);
   if (!ahead.ok) return err(`git rev-list: ${ahead.error}`);
   // The commits to be published are those the remote does not have; with no base ref, only the head commit.
-  const changed = git(repo, base ? ['diff', '--name-only', `${base}...${head.value}`] : ['show', '--name-only', '--format=', head.value]);
+  const changed = comparison.value
+    ? readGit(['diff', '--name-only', '-z', '--no-renames', '--no-relative', '--no-ext-diff', '--no-textconv',
+      '--ignore-submodules=none', comparison.value.commit, head.value, '--'], { raw: true })
+    : readGit(base ? ['diff', '--name-only', `${base}...${head.value}`] : ['show', '--name-only', '--format=', head.value]);
   if (!changed.ok) return err(`git diff: ${changed.error}`);
-  const inCommit = changed.value.split('\n').filter(Boolean).map(norm);
+  const inCommit = comparison.value
+    ? changed.value.split('\0').filter(Boolean)
+    : changed.value.split('\n').filter(Boolean).map(norm);
   const claimed = claimedPaths.map(norm);
   const pointer = checkResult ? checkResult(claimedResult, o.pointer, o.env ?? process.env) : { match: true, problem: null };
   const pr = checkPr(o.prBody, o.attribution);
@@ -111,6 +128,7 @@ export function runCheck(o) {
   const prOk = pr.value.every((f) => f.ok);
   const report = {
     clean, head: head.value, reviewedHeadMatches, aheadOfReviewed, pathsClaimedNotInCommit, pathsInCommitNotClaimed,
+    ...(comparison.value ? { comparisonRef: comparison.value.ref, comparisonCommit: comparison.value.commit } : {}),
     ...(checkResult ? { pointerMatchesFile: pointer.match } : {}), prBodyFields: pr.value, pushRef: `${remote} HEAD:refs/heads/${branch}`,
     ready: clean && reviewedHeadMatches && aheadOfReviewed === 0 && pathsClaimedNotInCommit.length === 0
       && pathsInCommitNotClaimed.length === 0 && pointer.match && prOk,

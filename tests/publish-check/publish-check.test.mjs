@@ -239,3 +239,276 @@ describe('publish-check', () => {
     assert.equal(main([...argv, '--attribution', '('], { log: () => {}, error: () => {} }), 2);
   });
 });
+
+
+describe('publish-check with an explicit first-push base', () => {
+  const branch = 'feat/train-check';
+  const integration = 'release/train';
+  const integrationRef = 'refs/remotes/origin/release/train';
+  const topicRef = 'refs/remotes/origin/feat/train-check';
+  const paths = ['topic-first.txt', 'topic-second.txt'];
+  let upstream;
+  let checkout;
+  let releaseCommit;
+  let head;
+
+  function commitFile(folder, name) {
+    write(path.join(folder, name), name);
+    git(folder, 'add', '--', name);
+    git(folder, 'commit', '-q', '-m', name);
+    return git(folder, 'rev-parse', 'HEAD');
+  }
+
+  const options = () => ({ repo: checkout, branch, reviewedHead: head, claimedPaths: paths, base: integration });
+
+  before(() => {
+    upstream = path.join(root, 'upstream');
+    checkout = path.join(root, 'train-checkout');
+    git(root, 'init', '-q', upstream);
+    commitFile(upstream, 'main.txt');
+    git(upstream, 'checkout', '-q', '-b', integration);
+    releaseCommit = commitFile(upstream, 'release-only.txt');
+    git(upstream, 'checkout', '-q', 'main');
+    git(root, 'clone', '-q', upstream, checkout);
+    git(checkout, 'checkout', '-q', '-b', branch, integrationRef);
+    for (const name of paths) head = commitFile(checkout, name);
+  });
+
+  test('implicit comparison overcounts release paths while explicit comparison checks both topic commits', () => {
+    const implicit = runCheck({ ...options(), base: undefined });
+    assert.equal(implicit.ok, true, implicit.error);
+    assert.equal(implicit.value.ready, false);
+    assert.deepEqual(implicit.value.pathsInCommitNotClaimed, ['release-only.txt']);
+    assert.equal('comparisonRef' in implicit.value, false);
+
+    const exact = runCheck(options());
+    assert.equal(exact.ok, true, exact.error);
+    assert.equal(exact.value.ready, true);
+    assert.equal(exact.value.comparisonRef, integrationRef);
+    assert.equal(exact.value.comparisonCommit, releaseCommit);
+    assert.equal(exact.value.pushRef, `origin HEAD:refs/heads/${branch}`);
+
+    for (const claimed of paths) {
+      const partial = runCheck({ ...options(), claimedPaths: [claimed, 'release-only.txt'] });
+      assert.equal(partial.value.ready, false);
+      assert.deepEqual(partial.value.pathsInCommitNotClaimed, paths.filter((name) => name !== claimed));
+      assert.deepEqual(partial.value.pathsClaimedNotInCommit, ['release-only.txt']);
+    }
+    assert.equal(git(upstream, 'branch', '--list', branch), '');
+  });
+
+  test('uses the unique common ancestor when the release branch has advanced', (t) => {
+    const advanced = git(checkout, 'commit-tree', `${releaseCommit}^{tree}`, '-p', releaseCommit, '-m', 'Advance release');
+    git(checkout, 'update-ref', integrationRef, advanced);
+    t.after(() => git(checkout, 'update-ref', integrationRef, releaseCommit));
+    const result = runCheck(options());
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.value.ready, true);
+    assert.equal(result.value.comparisonCommit, releaseCommit);
+  });
+
+  test('the path claims must cover both sides of a rename', (t) => {
+    t.after(() => git(checkout, 'reset', '--hard', head));
+    git(checkout, 'mv', 'release-only.txt', 'renamed-release.txt');
+    git(checkout, 'commit', '-q', '-m', 'Rename inherited file');
+    const reviewedHead = git(checkout, 'rev-parse', 'HEAD');
+    const claimedPaths = [...paths, 'renamed-release.txt'];
+    const partial = runCheck({ ...options(), reviewedHead, claimedPaths });
+    assert.equal(partial.ok, true, partial.error);
+    assert.equal(partial.value.ready, false);
+    assert.deepEqual(partial.value.pathsInCommitNotClaimed, ['release-only.txt']);
+    const exact = runCheck({ ...options(), reviewedHead, claimedPaths: [...claimedPaths, 'release-only.txt'] });
+    assert.equal(exact.value.ready, true);
+  });
+
+  test('the existing destination topic requires the ordinary update check', (t) => {
+    git(checkout, 'update-ref', topicRef, `${head}^`);
+    t.after(() => git(checkout, 'update-ref', '-d', topicRef));
+    const explicit = runCheck(options());
+    assert.equal(explicit.ok, false);
+    assert.match(explicit.error, /already exists.*Omit --base/);
+
+    const update = runCheck({ ...options(), base: undefined, claimedPaths: [paths[1]] });
+    assert.equal(update.ok, true, update.error);
+    assert.equal(update.value.ready, true);
+  });
+
+  test('an invalid destination topic ref cannot be treated as absent', (t) => {
+    const file = path.resolve(checkout, git(checkout, 'rev-parse', '--git-path', topicRef));
+    write(file, 'invalid ref\n');
+    t.after(() => fs.rmSync(file));
+    const result = runCheck(options());
+    assert.equal(result.ok, false);
+    assert.match(result.error, /already exists|cannot verify absence/);
+  });
+
+  test('rejects revisions, symbolic refs and names from a different ref namespace', (t) => {
+    const alias = 'refs/remotes/origin/release/alias';
+    git(checkout, 'symbolic-ref', alias, integrationRef);
+    git(checkout, 'branch', 'local-only', releaseCommit);
+    git(checkout, 'tag', 'tag-only', releaseCommit);
+    t.after(() => git(checkout, 'symbolic-ref', '-d', alias));
+    for (const input of ['HEAD', 'ORIG_HEAD', '@{-1}', '--all', 'refs/heads/release/train', 'origin/release/train',
+      'release/train~0', 'release/..', '', head, null, branch]) {
+      const result = runCheck({ ...options(), base: input });
+      assert.equal(result.ok, false, String(input));
+      assert.match(result.error, /branch suffix|distinct from the topic/, String(input));
+    }
+    assert.match(runCheck({ ...options(), base: 'release/alias' }).error, /symbolic ref/);
+    for (const input of ['not-fetched', 'local-only', 'tag-only']) {
+      assert.match(runCheck({ ...options(), base: input }).error, /explicit base .* is missing/);
+    }
+  });
+
+  test('a non-commit tracking ref is refused without falling back', (t) => {
+    const occupied = 'refs/remotes/origin/release/invalid';
+    const tree = git(checkout, 'rev-parse', `${releaseCommit}^{tree}`);
+    git(checkout, 'update-ref', occupied, tree);
+    t.after(() => git(checkout, 'update-ref', '-d', occupied));
+    const result = runCheck({ ...options(), base: 'release/invalid' });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /point directly to a commit/);
+  });
+
+  test('disconnected history and multiple merge bases are errors', (t) => {
+    t.after(() => {
+      git(checkout, 'update-ref', integrationRef, releaseCommit);
+      git(checkout, 'update-ref', `refs/heads/${branch}`, head);
+    });
+
+    const tree = `${head}^{tree}`;
+    const unrelated = git(checkout, 'commit-tree', tree, '-m', 'Unrelated history');
+    git(checkout, 'update-ref', integrationRef, unrelated);
+    assert.match(runCheck(options()).error, /must have one common merge base/);
+
+    const sibling = git(checkout, 'commit-tree', tree, '-p', 'refs/remotes/origin/main', '-m', 'Parallel history');
+    const baseMerge = git(checkout, 'commit-tree', tree, '-p', releaseCommit, '-p', sibling, '-m', 'Merge sibling into release');
+    const topicMerge = git(checkout, 'commit-tree', tree, '-p', head, '-p', sibling, '-m', 'Merge sibling into topic');
+    git(checkout, 'update-ref', integrationRef, baseMerge);
+    git(checkout, 'update-ref', `refs/heads/${branch}`, topicMerge);
+    assert.equal(git(checkout, 'merge-base', '--all', baseMerge, topicMerge).split('\n').length, 2);
+    assert.match(runCheck({ ...options(), reviewedHead: topicMerge }).error, /must have one common merge base/);
+  });
+
+  test('a named remote uses its own configured namespace and cannot borrow another remote base', (t) => {
+    const alternate = 'team';
+    const alternateRef = 'refs/remotes/team/release/train';
+    const opts = { ...options(), remote: alternate };
+    assert.match(runCheck(opts).error, /requires a configured remote/);
+    git(checkout, 'remote', 'add', alternate, upstream);
+    t.after(() => git(checkout, 'remote', 'remove', alternate));
+    assert.match(runCheck(opts).error, /explicit base refs\/remotes\/team\/release\/train is missing/);
+    git(checkout, 'update-ref', alternateRef, releaseCommit);
+    assert.match(runCheck({ ...options(), base: 'team/release/train' }).error, /without a remote name/);
+    const result = runCheck(opts);
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.value.ready, true);
+    assert.equal(result.value.comparisonRef, alternateRef);
+    assert.equal(result.value.pushRef, `team HEAD:refs/heads/${branch}`);
+  });
+
+  test('both tracking refs need a fetch mapping owned by the selected remote', (t) => {
+    const fetch = 'remote.origin.fetch';
+    const standard = git(checkout, 'config', '--get', fetch);
+    t.after(() => git(checkout, 'config', '--replace-all', fetch, standard));
+
+    git(checkout, 'config', '--replace-all', fetch, '+refs/heads/*:refs/remotes/elsewhere/*');
+    assert.match(runCheck(options()).error, /origin must fetch refs\/heads\/release\/train/);
+    git(checkout, 'config', '--replace-all', fetch, standard);
+    git(checkout, 'config', '--add', fetch, '^refs/heads/feat/*');
+    assert.match(runCheck(options()).error, /origin must fetch refs\/heads\/feat\/train-check/);
+    git(checkout, 'config', '--replace-all', fetch, standard);
+    git(checkout, 'config', '--add', fetch, `+refs/heads/main:${integrationRef}`);
+    assert.match(runCheck(options()).error, /another fetch mapping can write/);
+  });
+
+  test('a different remote mapped into the same tracking namespace is refused', (t) => {
+    git(checkout, 'remote', 'add', 'other', upstream);
+    t.after(() => {
+      // Restore the normal namespace before removing the test remote.
+      git(checkout, 'config', '--replace-all', 'remote.other.fetch', '+refs/heads/*:refs/remotes/other/*');
+      git(checkout, 'remote', 'remove', 'other');
+    });
+    git(checkout, 'config', '--add', 'remote.other.fetch', `+refs/heads/main:${integrationRef}`);
+    assert.match(runCheck(options()).error, /another fetch mapping can write/);
+  });
+
+  test('all configured fetch and push addresses must match after Git rewrites', (t) => {
+    const fetchKey = 'remote.origin.url';
+    const pushKey = 'remote.origin.pushurl';
+    const address = git(checkout, 'config', '--get', fetchKey);
+    const rewrite = 'url.https://example.invalid/different.git.pushInsteadOf';
+    t.after(() => git(checkout, 'config', '--replace-all', fetchKey, address));
+
+    git(checkout, 'config', '--add', pushKey, address);
+    try {
+      assert.equal(runCheck(options()).value.ready, true);
+      git(checkout, 'config', '--add', pushKey, 'https://example.invalid/another.git');
+      assert.match(runCheck(options()).error, /effective fetch and push addresses .* must all match/);
+    } finally {
+      git(checkout, 'config', '--unset-all', pushKey);
+    }
+
+    git(checkout, 'config', '--add', fetchKey, 'https://example.invalid/another.git');
+    assert.match(runCheck(options()).error, /effective fetch and push addresses .* must all match/);
+    git(checkout, 'config', '--replace-all', fetchKey, address);
+
+    git(checkout, 'config', '--add', rewrite, address);
+    try {
+      assert.match(runCheck(options()).error, /effective fetch and push addresses .* must all match/);
+    } finally {
+      git(checkout, 'config', '--unset-all', rewrite);
+    }
+
+    const readRewrite = `url.${address}.insteadOf`;
+    git(checkout, 'config', '--replace-all', fetchKey, 'https://example.invalid/alias.git');
+    git(checkout, 'config', '--add', readRewrite, 'https://example.invalid/alias.git');
+    try {
+      assert.equal(runCheck(options()).value.ready, true);
+    } finally {
+      git(checkout, 'config', '--unset-all', readRewrite);
+    }
+  });
+
+  test('matching custom helper addresses do not establish a remote identity', (t) => {
+    const key = 'remote.origin.url';
+    const address = git(checkout, 'config', '--get', key);
+    t.after(() => git(checkout, 'config', key, address));
+    git(checkout, 'config', key, 'unknown-transport://example.invalid/project.git');
+    const result = runCheck(options());
+    assert.equal(result.ok, false);
+    assert.match(result.error, /effective fetch and push addresses .* must all match/);
+  });
+
+  test('explicit scope keeps the reviewed HEAD, clean tree and result pointer checks', (t) => {
+    const checked = { ...options(), claimedResult: resultFile, checkResult, pointer: pointer(3, 8) };
+    assert.equal(runCheck(checked).value.ready, true);
+    assert.equal(runCheck({ ...checked, pointer: pointer(4, 8) }).value.ready, false);
+    const stale = runCheck({ ...checked, reviewedHead: `${head}^` });
+    assert.equal(stale.value.reviewedHeadMatches, false);
+    assert.equal(stale.value.ready, false);
+    const stray = path.join(checkout, 'stray.txt');
+    write(stray, 'dirty');
+    t.after(() => fs.rmSync(stray));
+    assert.equal(runCheck(checked).value.clean, false);
+    assert.equal(runCheck(checked).value.ready, false);
+  });
+
+  test('CLI checks truthful caller-supplied attribution with the explicit base', () => {
+    const body = path.join(root, 'codex-body.md');
+    const out = [];
+    const errors = [];
+    const sink = { log: (line) => out.push(line), error: (line) => errors.push(line) };
+    const args = ['--repo', checkout, '--branch', branch, '--reviewed-head', head, '--base', integration,
+      ...paths.flatMap((name) => ['--claimed-path', name]), '--pr-body', body];
+    assert.equal(parse(args).value.base, integration);
+
+    write(body, 'Description.\n\nValidation passed.\n\nGenerated with OpenAI Codex.\n');
+    assert.equal(main([...args, '--attribution', 'Generated with OpenAI Codex\\.'], sink), 0, errors.join('\n'));
+    assert.equal(JSON.parse(out[0]).prBodyFields.find(({ field }) => field === 'attribution').ok, true);
+    assert.equal(main([...args, '--attribution', ATTRIBUTION], sink), 1);
+    assert.equal(JSON.parse(out[1]).prBodyFields.find(({ field }) => field === 'attribution').ok, false);
+    assert.equal(main([...args, '--base=missing'], sink), 2);
+    assert.match(errors[0], /explicit base .* is missing/);
+  });
+});
