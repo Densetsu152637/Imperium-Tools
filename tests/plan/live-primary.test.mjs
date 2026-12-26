@@ -137,7 +137,13 @@ test('retired and linked copies cannot be edited, and the primary marker scopes 
   const edit = (dir) => ['set', 'A', '--note', 'refused', '--plan', dir, '--as', 'root', '--branch-copy'];
 
   assert.equal(w.in(linked, ...edit(copy)).error.code, 'not-the-live-plan');
-  assert.equal(w.in(w.repo, ...edit(w.plan)).error.code, 'live-unregistered');
+  assert.equal(w.in(w.repo, ...edit(w.plan)).error.code, 'not-the-live-plan');
+
+  for (const folder of [w.source, w.plan, copy]) {
+    const out = path.join(folder, 'generated');
+    assert.equal(w.root('render', '--out', out).error.code, 'not-allowed');
+    assert.equal(fs.existsSync(out), false);
+  }
   assert.equal(w.run(w.repo, edit(w.source), absentState(w)).error.code, 'live-unregistered');
   assert.equal(w.run(w.liveDir, edit(w.plan), absentState(w)).error.code, 'live-unregistered');
   fs.unlinkSync(marker(w.liveDir));

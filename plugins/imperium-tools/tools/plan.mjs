@@ -532,7 +532,9 @@ export function run(argv, opts = {}) {
     ctx.keepTransaction = true;
   }
   const written = ['render', 'view'].includes(cmd) && one(flags, 'out');
-  if (written && !role.value.isRoot && isInLive(env, path.resolve(cwd, written))) return notAllowed('the live plan folder holds only the plan; name another place with --out');
+  if (written && isInLive(env, path.resolve(cwd, written), { primaryOnly: role.value.isRoot })) {
+    return notAllowed('the live plan folder holds only the plan; name another place with --out');
+  }
   if (place.copyOf) repairs.push(`this is a branch's own copy; the live plan is @${place.copyOf.name} at ${place.copyOf.plan}`);
   if (['add', 'set', 'replace-check', 'show', 'move-to-issue', 'split', 'dep', 'complete', 'accept'].includes(cmd) && !pos[1]) return usageErr(`${cmd} needs a node ID`);
   const numbered = Object.keys(flags).find((name) => Object.hasOwn(VALUE_FLAGS, name) && VALUE_FLAGS[name] !== 'plain');

@@ -83,17 +83,17 @@ export function checkKey(live) {
   return key.value === live.key ? ok(null) : err(`the live plan "${live.name}" is registered under another key than its repository gives now, probably because the address of origin changed. Nothing was done; set the address back, or have the coordinating session correct live.json`);
 }
 
-/**
- * The marker of a live copy: of the folder itself (`isOwn`), or of one in the same repository for the same plan. Found
- * without Git. A marker that the registry does not know means that live.json is lost or that IMPERIUM_PLAN_STATE_DIR names
- * another folder. When only the history marks the folder, nothing but `isOwn` is known.
- */
 function existingParent(dir) {
   let at = dir;
   while (!fs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
   return at;
 }
 
+/**
+ * The marker of a live copy: of the folder itself (`isOwn`), or of one in the same repository for the same plan. Found
+ * without Git. A marker that the registry does not know means that live.json is lost or that IMPERIUM_PLAN_STATE_DIR names
+ * another folder. When only the history marks the folder, nothing but `isOwn` is known.
+ */
 function markedLive(dir, nested = false) {
   // The history also protects loose copies outside Git.
   const byHistory = hasHistory(dir) ? { isOwn: true } : null;
@@ -103,10 +103,11 @@ function markedLive(dir, nested = false) {
   const full = path.resolve(realPath(existing), path.relative(existing, dir));
   const inside = path.relative(at.top, full).split(path.sep).join('/');
   const matches = (marker) => isText(marker.inside) && (marker.inside === inside || (nested && inside.startsWith(`${marker.inside}/`)));
-  const own = readMarker(at.gitDir);
-  if (own && (own.format !== PRIMARY_MARKER_FORMAT || matches(own))) return { ...own, isOwn: true };
   const primary = readMarker(at.commonDir);
-  if (primary?.format === PRIMARY_MARKER_FORMAT && matches(primary)) return primary;
+  const primaryCopy = primary?.format === PRIMARY_MARKER_FORMAT && matches(primary);
+  const own = at.gitDir === at.commonDir ? primary : readMarker(at.gitDir);
+  if (own && (own.format !== PRIMARY_MARKER_FORMAT || matches(own))) return { ...own, isOwn: true, primaryCopy };
+  if (primaryCopy) return { ...primary, primaryCopy };
   const others = attempt(() => fs.readdirSync(path.join(at.commonDir, 'worktrees'))).value ?? [];
   return others.map((name) => readMarker(path.join(at.commonDir, 'worktrees', name))).find((m) => m && matches(m)) ?? byHistory;
 }
@@ -142,23 +143,29 @@ export function locatePlan(env, given) {
   const key = entries.length && fs.existsSync(dir) ? planKey(dir) : ok(null);
   // The marker of a live copy in the same repository tells a branch copy even when Git gives no answer.
   const known = key.ok ? key.value : marker?.isOwn ? null : marker?.key;
-  const copyOf = marker?.isOwn ? null : entries.find((p) => p.key === known) ?? null;
+  const copyOf = entries.find((p) => p.key === known && (!marker?.isOwn || isPrimary(p))) ?? null;
   const lost = copyOf ? null : marker;
   const noWrites = lost ? refuseUnregistered(lost) : copyOf || key.ok ? null : { ...err(`it cannot be told whether this is a branch's own copy of a live plan, so nothing was changed. ${key.error}`), exit: COPY_EXIT, data: { code: 'plan-unknown' } };
   return ok({ dir, live: null, copyOf, noWrites });
 }
 
 /** True when a file or folder to be written lies in a live copy, registered or marked. */
-export function isInLive(env, target) {
+export function isInLive(env, target, { primaryOnly = false } = {}) {
   const dir = path.resolve(target);
   const at = existingParent(dir);
   const real = attempt(() => path.posix.join(realPath(at), path.relative(at, dir).split(path.sep).join('/'))).value;
-  for (let up = at; ; up = path.dirname(up)) {
-    if (hasHistory(up)) return true;
-    if (path.dirname(up) === up) break;
+  if (!primaryOnly) {
+    for (let up = at; ; up = path.dirname(up)) {
+      if (hasHistory(up)) return true;
+      if (path.dirname(up) === up) break;
+    }
   }
+  const marker = markedLive(dir, true);
+  if (marker && (!primaryOnly || marker.primaryCopy)) return true;
   const plans = readRegistry(env);
-  return Boolean(markedLive(dir, true)) || !plans.ok || Object.values(plans.value).some((p) => {
+  if (!plans.ok) return !primaryOnly;
+  return Object.values(plans.value).some((p) => {
+    if (primaryOnly && !isPrimary(p)) return false;
     const protectedDir = isPrimary(p) ? p.plan : p.worktree;
     return real === protectedDir || real?.startsWith(`${protectedDir}/`);
   });
