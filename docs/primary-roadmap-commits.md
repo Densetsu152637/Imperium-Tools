@@ -2,7 +2,9 @@
 
 Authorized primary roadmap edits save the changed graph files under the roadmap
 writer lock. Consecutive writers can contribute to the same batch. The plan tool
-records the exact worktree bytes by fingerprint and the blob IDs Git will stage. The Git index,
+records the exact worktree bytes by fingerprint and the blob IDs Git will stage.
+The tool verifies literal bytes or CRLF line endings. A Git transformation that
+changes other bytes prevents the edit from being accepted. The Git index,
 local main and private history are outside that batch. A claim holder's graph
 update records its normal audit line in the ignored `.plan.history.jsonl` file.
 

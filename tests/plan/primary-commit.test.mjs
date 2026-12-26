@@ -285,6 +285,78 @@ test('repair writes scoped node and plan revisions before releasing the interrup
   unrelated(w);
 });
 
+test('a different recovery choice after audit and failed cleanup supersedes the former node and plan revisions', (t) => {
+  const w = seed(t);
+  const planFile = roadmap + '/plan.json';
+  const originalPlan = w.read(planFile);
+  const originalNode = w.read(nodePath('A'));
+  let changed = 0;
+  const opts = { ...w.ctx, io: { onStep: (step) => {
+    if (step === 'change' && ++changed === 2) throw new Error('interrupted after both graph files changed');
+  } } };
+  const failed = editing(opts, (state) => {
+    state.plan.title = 'Changed plan';
+    return changeTitle('A', 'Changed node')(state);
+  });
+  assert.match(failed.error, /interrupted after both/);
+  const journal = JSON.parse(fs.readFileSync(w.transaction, 'utf8'));
+  const scratch = path.join(w.plan, journal.scratch);
+  const originalRemove = fs.rmdirSync;
+  const cleanupFailure = t.mock.method(fs, 'rmdirSync', (folder, ...args) => {
+    if (path.resolve(folder) === path.resolve(scratch)) throw new Error('scratch cleanup temporarily unavailable');
+    return originalRemove(folder, ...args);
+  });
+  const repair = ['repair', '--as', 'root', '--keep-current', '--note', 'Verified the kept graph'];
+  const first = w.cli(...repair);
+  cleanupFailure.mock.restore();
+  assert.match(first.error, /scratch cleanup temporarily unavailable/);
+  assert.equal(fs.existsSync(w.transaction), true);
+  const [firstAudit] = readHistory(w.plan).value.lines;
+  assert.equal(firstAudit.nodes[0].after, nodeRevision(w.read(nodePath('A'))));
+  assert.equal(firstAudit.planAfter, nodeRevision(w.read(planFile)));
+
+  w.write(nodePath('A'), originalNode);
+  w.write(planFile, originalPlan);
+  const second = w.cli(...repair);
+  assert.ok(second.ok, second.error);
+  assert.equal(fs.existsSync(w.transaction), false);
+  const lines = readHistory(w.plan).value.lines;
+  assert.equal(lines.length, 2);
+  assert.equal(lines[1].nodes[0].before, firstAudit.nodes[0].after);
+  assert.equal(lines[1].nodes[0].after, nodeRevision(originalNode));
+  assert.equal(lines[1].planAfter, nodeRevision(originalPlan));
+  const verified = w.cli('history', '--verify', '--as', 'root');
+  assert.equal(verified.code, 0, verified.error ?? verified.value);
+  assert.equal(w.head(), w.parent);
+  unrelated(w);
+});
+
+test('built-in ident conversion is refused when it changes the blob beyond CRLF equivalence', (t) => {
+  const w = seed(t);
+  w.write('.gitattributes', '*.json ident\n');
+  const oldA = w.read(nodePath('A'));
+  const oldB = w.read(nodePath('B'));
+  const expanded = '$Id: 0123456789012345678901234567890123456789 $';
+  const rejected = editing(w.ctx, changeTitle('A', expanded));
+  assert.match(rejected.error, /beyond CRLF normalization/);
+  assert.equal(w.read(nodePath('A')), oldA);
+  assert.equal(fs.existsSync(w.transaction), false);
+  assert.equal(fs.existsSync(w.marker), false);
+  assert.equal(w.head(), w.parent);
+
+  w.write(nodePath('B'), oldB.replace(/\n/g, '\r\n'));
+  assert.match(editing(w.ctx, changeTitle('A', 'Safe edit')).error, /edits outside the verified batch/);
+  w.write(nodePath('B'), oldB);
+  const accepted = editing(w.ctx, changeTitle('A', 'Safe edit'));
+  assert.ok(accepted.ok, accepted.error);
+  assert.deepEqual(batch(w).files.map(({ name }) => name), [nodePath('A')]);
+  git(w.top, 'commit', '-qm', 'coordinator commit', '--only', '--', nodePath('A'));
+  const next = editing(w.ctx, changeTitle('B', 'Next batch'));
+  assert.ok(next.ok, next.error);
+  assert.deepEqual(batch(w).files.map(({ name }) => name), [nodePath('B')]);
+  unrelated(w);
+});
+
 test('a detached live edit keeps its existing behavior', (t) => {
   const w = seed(t);
   git(w.top, 'switch', '--detach');

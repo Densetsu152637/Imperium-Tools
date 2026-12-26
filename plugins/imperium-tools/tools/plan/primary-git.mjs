@@ -109,15 +109,31 @@ export function blobId(bytes, parent) {
   return createHash(parent.length === 64 ? 'sha256' : 'sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
 }
 
-/** Hash supplied bytes using the repo's path-specific text conversion without writing an object or running an external filter. */
-export function canonicalBlobId(site, name, bytes) {
-  const attr = localGit(site.top, ['check-attr', '-z', 'filter', '--', name]);
+function verifyNoFilters(site, names) {
+  const input = names.map((name) => name + '\0').join('');
+  const attr = localGit(site.top, ['check-attr', '-z', '--stdin', 'filter'], input);
   if (!attr.ok) return attr;
-  const [, , value] = attr.value.split('\0');
-  if (!['unspecified', 'unset'].includes(value)) return err('an external Git filter prevents verifying the roadmap blob for ' + name);
+  const fields = attr.value.split('\0');
+  if (fields.length !== names.length * 3 + 1 || names.some((name, i) => fields[i * 3] !== name || fields[i * 3 + 1] !== 'filter')) {
+    return err('Git did not verify the filter for every roadmap path');
+  }
+  const filtered = names.find((_, i) => !['unspecified', 'unset'].includes(fields[i * 3 + 2]));
+  return filtered ? err('an external Git filter prevents verifying the roadmap blob for ' + filtered) : ok(null);
+}
+
+function matchesWriterBytes(bytes, oid, parent) {
+  return blobId(bytes, parent) === oid || blobId(Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1'), parent) === oid;
+}
+
+/** Hash supplied bytes using only supported Git conversion, without writing an object or running an external filter. */
+export function canonicalBlobId(site, name, bytes) {
+  const allowed = verifyNoFilters(site, [name]);
+  if (!allowed.ok) return allowed;
   const hash = localGit(site.top, ['hash-object', '--path=' + name, '--stdin'], bytes);
   if (!hash.ok) return hash;
-  return ok(hash.value.trim());
+  const oid = hash.value.trim();
+  return matchesWriterBytes(bytes, oid, site.parent)
+    ? ok(oid) : err('Git conversion changes roadmap bytes beyond CRLF normalization at ' + name);
 }
 
 export const sameEntries = (a, b, equal = (value, other) => value === other) =>
@@ -125,12 +141,19 @@ export const sameEntries = (a, b, equal = (value, other) => value === other) =>
 
 export const sameGraph = (a, b) => sameEntries(a, b, (bytes, other) => bytes.equals(other));
 
-/** Accept both a literal blob match and Git's normal CRLF checkout of an LF JSON file. */
-export function cleanGraph(disk, baseline, parent) {
-  return sameEntries(disk, baseline, (bytes, oid) => {
-    if (blobId(bytes, parent) === oid) return true;
-    return blobId(Buffer.from(bytes.toString('utf8').replace(/\r\n/g, '\n')), parent) === oid;
-  });
+/** Apply the registration baseline: both Git's hashes and the saved bytes must match, allowing CRLF checkout. */
+export function cleanGraph(site, disk, baseline) {
+  if (!sameEntries(disk, baseline, (bytes, oid) => matchesWriterBytes(bytes, oid, site.parent))) return ok(false);
+  if (disk.size === 0) return ok(true);
+  const names = [...disk.keys()];
+  if (names.some((name) => /[\r\n]/.test(name) || name.startsWith('"'))) return err('the primary graph has a filename that cannot be verified');
+  const allowed = verifyNoFilters(site, names);
+  if (!allowed.ok) return allowed;
+  const hashes = localGit(site.top, ['hash-object', '--stdin-paths'], names.join('\n') + '\n');
+  if (!hashes.ok) return hashes;
+  const oids = hashes.value.trim().split(/\r?\n/);
+  if (oids.length !== names.length) return err('Git did not verify every primary graph file');
+  return ok(names.every((name, i) => oids[i] === baseline.get(name)));
 }
 
 export const graphPathsChanged = (site, head) => {

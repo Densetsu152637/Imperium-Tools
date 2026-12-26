@@ -80,7 +80,9 @@ export function inspectPrimaryBatch(site, { interrupted = null } = {}) {
   if (changed) return err('the current roadmap bytes differ from the verified checkpoint at ' + changed.name);
   const guarded = new Set([...literal.map(({ name }) => name), ...(interrupted ?? [])]);
   const unguarded = (files) => new Map([...files].filter(([name]) => !guarded.has(name)));
-  if (!cleanGraph(unguarded(graph.value), unguarded(expected), site.parent)) return err('the primary roadmap has edits outside the verified batch');
+  const clean = cleanGraph(site, unguarded(graph.value), unguarded(expected));
+  if (!clean.ok) return clean;
+  if (!clean.value) return err('the primary roadmap has edits outside the verified batch');
   return ok({ base: base.value, expected, disk: graph.value, checkpoint, previous });
 }
 
