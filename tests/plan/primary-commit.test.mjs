@@ -29,7 +29,7 @@ function seed(t, { crlf = false } = {}) {
   t.after(() => rmTmp(top));
   git(top, 'init', '-q', '-b', 'main');
   git(top, 'config', 'user.name', 'Primary roadmap test');
-  git(top, 'config', 'user.email', 'primary@example.test');
+  git(top, 'config', 'user.email', 't@example.com');
   git(top, 'config', 'commit.gpgsign', 'false');
   git(top, 'config', 'core.hooksPath', '.git/hooks');
   git(top, 'config', 'core.autocrlf', String(crlf));
