@@ -2,9 +2,9 @@
 // another crate is a different module.
 import { readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { cargoNames, inheritedAliases } from './cargo-dependencies.mjs';
+import { cargoNames, inheritedAliases, localDependencies } from './cargo-dependencies.mjs';
 import { repositoryPath } from './repository-path.mjs';
-import { rustModulePaths } from './rust-module-paths.mjs';
+import { rustIdentifier, rustModulePaths } from './rust-module-paths.mjs';
 
 const TOPS = ['src', 'tests', 'examples', 'benches'];
 const read = (root, path) => {
@@ -48,6 +48,8 @@ const placeOf = (root, path, isFolder = false) => {
   return { pkg, crate, base, module: parts };
 };
 
+const declaredName = (name) => '(?:r#)?' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\p{L}\\p{N}_])';
+
 const sourcesOf = (place, module) => {
   const at = posix.join(place.base, ...module);
   return module.length ? [`${at}.rs`, posix.join(at, 'mod.rs')] : [posix.join(at, 'lib.rs'), posix.join(at, 'main.rs')];
@@ -56,12 +58,12 @@ const sourcesOf = (place, module) => {
 /** Whether `module` has a child module `name`: a file, or a `mod` item in one of its own files. */
 const hasChild = (root, place, module, name) =>
   sourcesOf(place, [...module, name]).some((path) => repositoryPath(root, '.', path) !== null) ||
-  sourcesOf(place, module).some((path) => new RegExp(`\\bmod\\s+${name}\\b`).test(read(root, path)));
+  sourcesOf(place, module).some((path) => new RegExp(`\\bmod\\s+${declaredName(name)}`, 'u').test(read(root, path)));
 
 /** Whether every step down to the module is `pub mod`, so that another crate can name it. */
 const isPublic = (root, place) =>
   place.module.every((name, depth) =>
-    sourcesOf(place, place.module.slice(0, depth)).some((path) => new RegExp(`^\\s*pub\\s+mod\\s+${name}\\b`, 'm').test(read(root, path))),
+    sourcesOf(place, place.module.slice(0, depth)).some((path) => new RegExp(`^\\s*pub\\s+mod\\s+${declaredName(name)}`, 'mu').test(read(root, path))),
   );
 
 const split = (list) => {
@@ -79,10 +81,10 @@ const split = (list) => {
 const expand = (tree, prefix) => {
   const open = tree.indexOf('{');
   if (open < 0) {
-    const path = tree.replace(/\s+as\s+[\p{L}\p{N}_]+$/u, '').split('::').map((part) => part.trim());
+    const path = tree.replace(/\s+as\s+(?:r#)?[\p{L}\p{N}_]+$/u, '').split('::').map((part) => rustIdentifier(part.trim()));
     return [[...prefix, ...path.filter((part, index) => part !== '*' && !(part === 'self' && (index > 0 || prefix.length)))]];
   }
-  const head = tree.slice(0, open).split('::').map((part) => part.trim()).filter((part, index) => part || index === 0);
+  const head = tree.slice(0, open).split('::').map((part) => rustIdentifier(part.trim())).filter((part, index) => part || index === 0);
   if (head.at(-1) === '') head.pop();
   return split(tree.slice(open + 1, tree.lastIndexOf('}'))).flatMap((part) => expand(part, [...prefix, ...head]));
 };
@@ -96,6 +98,7 @@ export const usePaths = (text) => {
 /** The module a path means when written inside `module` of the importing file's crate, or null for an outside crate. */
 const resolve = (from, module, path, libraries, child) => {
   const [first, ...rest] = path;
+  if (!first && !rest.length) return null;
   if (first === 'crate') return { own: true, segments: rest };
   if (first === 'self') return { own: true, segments: [...module, ...rest] };
   if (first === 'super') {
@@ -112,13 +115,22 @@ const resolve = (from, module, path, libraries, child) => {
 };
 
 /** Conventional module source files that can supply the context for a scoped search. */
-export const rustModuleSeeds = (root, paths) => {
+export const rustModuleSeeds = (root, paths, matches) => {
   const sources = paths.flatMap((path) => {
     const place = placeOf(root, path);
     const parents = place.module.map((_, depth) => sourcesOf(place, place.module.slice(0, depth))).flat();
     return [path, ...parents];
   });
-  return [...new Set(sources.filter((path) => repositoryPath(root, '.', path) !== null))];
+  const uses = Map.groupBy(matches.filter(({ rule }) => rule === 'use'), ({ path }) => packageOf(root, path));
+  const dependencySources = [...uses].flatMap(([pkg, statements]) => {
+    const names = new Set(statements.flatMap(({ text }) => usePaths(text).map(([first, second]) => first || second)));
+    return localDependencies(root, pkg)
+      .filter(({ name }) => names.has(name))
+      .map(({ folder }) => posix.join(folder, 'src/lib.rs'));
+  });
+  return [...new Set([...sources, ...dependencySources]
+    .map((path) => repositoryPath(root, '.', path))
+    .filter((path) => path !== null))];
 };
 
 /** Index module locations once for a set of AST matches. */

@@ -16,11 +16,12 @@ const byPlace = (a, b) => order(a.path, b.path) || a.line - b.line;
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const kinds = (list) => list.map((kind) => ({ kind }));
 const firstLine = (text) => text.split('\n')[0].trim();
+const pathArgument = (path) => path.startsWith('-') ? './' + path : path;
 
 /** Matches of the rules (each `{id, language, rule}`), passed as JSON, which is YAML, so a name stays data. */
 const scan = (engine, rules, paths) =>
   engine
-    .run(['scan', ...CONFIG, '--inline-rules', rules.map((rule) => JSON.stringify(rule)).join('\n---\n'), ...COMMON, ...paths])
+    .run(['scan', ...CONFIG, '--inline-rules', rules.map((rule) => JSON.stringify(rule)).join('\n---\n'), ...COMMON, ...paths.map(pathArgument)])
     .map((line) => JSON.parse(line))
     .map((match) => ({
       rule: match.ruleId.split('-')[0],
@@ -57,7 +58,7 @@ const chunks = (paths) => {
 
 /** `{path, items}` per file from `ast-grep outline`. */
 const outlines = (engine, paths) =>
-  chunks(paths.map((path) => (path.startsWith('-') ? `./${path}` : path))).flatMap((chunk) =>
+  chunks(paths.map(pathArgument)).flatMap((chunk) =>
     engine
       .run(['outline', ...CONFIG, '--outline-rules', join(HERE, 'outline-fix.yml'), '--items', 'structure', '--view', 'expanded', ...COMMON, ...chunk])
       .map((line) => JSON.parse(line))
@@ -387,7 +388,7 @@ const rustImportMetadata = (engine, root, matches, paths, file) => {
   const sources = [...new Set(matches.map(({ path }) => path))];
   const seen = new Set(sources);
   const context = file.folder ? sources : [...sources, file.path];
-  let pending = [...new Set([...rustModuleSeeds(root, context), ...graph.files])].filter((path) => !seen.has(path));
+  let pending = [...new Set([...rustModuleSeeds(root, context, matches), ...graph.files])].filter((path) => !seen.has(path));
   const rules = [...rustModuleRules(true), gapRule('Rust')];
   const metadata = [...matches];
   while (pending.length && !engine.state.timedOut && !engine.state.failed) {

@@ -124,7 +124,7 @@ const answer = (argv, { env, cwd, exec }) => {
     if (statSync(resolve(root, path)).isFile() && !languageOf(path)) {
       throw new UsageError(`Unsupported language: ${safe(path)}. This tool reads ${SUPPORTED}.`);
     }
-    paths = [path.startsWith('-') ? `./${path}` : path];
+    paths = [path];
     try {
       match = options.match === undefined ? undefined : new RegExp(options.match);
     } catch {
@@ -138,7 +138,6 @@ const answer = (argv, { env, cwd, exec }) => {
   } else if (!NAME.test(what)) {
     throw new UsageError(`${command} needs one plain name (letters, digits, _ or $), such as open or Store.`);
   }
-  paths = paths.map((path) => (path.startsWith('-') ? `./${path}` : path));
 
   const program = locate({ option: options['ast-grep'], env, cwd });
   const engine = openEngine({ program, root, seconds, exec });

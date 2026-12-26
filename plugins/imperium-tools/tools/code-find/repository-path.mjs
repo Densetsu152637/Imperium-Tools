@@ -24,7 +24,7 @@ export const repositoryPath = (root, base, entry, directory = false) => {
     if (!insideCanonicalRoot(root, canonical) || relative(candidate, canonical) !== '') return null;
     if (candidate !== canonical && !linkFree(root, inside)) return null;
     const stat = statSync(candidate);
-    if (directory ? stat.isDirectory() : stat.isFile()) return inside.replaceAll('\\', '/') || '.';
+    if (directory ? stat.isDirectory() : stat.isFile()) return relative(root, canonical).replaceAll('\\', '/') || '.';
   } catch {
     // Missing, unreadable or invalid paths do not resolve.
   }

@@ -5,7 +5,13 @@ import { repositoryPath } from './repository-path.mjs';
 const keyOf = ({ path, start }) => JSON.stringify([path, start]);
 const locationKey = ({ crate, module }) => JSON.stringify([crate, ...module]);
 
-const moduleName = ({ text }) => /\bmod\s+(?:r#)?([\p{L}_][\p{L}\p{N}_]*)/u.exec(text)?.[1];
+/** Normalize declarations and use-tree segments to their Rust identifier spelling. */
+export const rustIdentifier = (text) => text.replace(/^r#/, '');
+
+const moduleName = ({ text }) => {
+  const name = /\bmod\s+((?:r#)?[\p{L}_][\p{L}\p{N}_]*)/u.exec(text)?.[1];
+  return name && rustIdentifier(name);
+};
 
 /** Find the enclosing inline modules in source order. ast-grep offsets count UTF-8 bytes. */
 export const inlineModules = (matches) => {

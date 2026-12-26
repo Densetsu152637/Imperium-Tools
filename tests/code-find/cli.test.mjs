@@ -2,7 +2,7 @@
 // except where a test is marked live.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join, parse, relative } from 'node:path';
 import { test } from 'node:test';
@@ -326,10 +326,10 @@ test('live: an inherited dependency rename resolves to the workspace package', {
 
 test('live: a Rust path attribute associates the declared module name with its source file', { skip }, (t) => {
   const root = temporary(t);
-  file(root, 'src/lib.rs', '#[path = "platform/\\x73elected.rs"]\nmod backend;\nmod caller;\n');
+  file(root, 'src/lib.rs', '#[path = "platform/\\x73elected.rs"]\nmod r#type;\nmod caller;\n');
   file(root, 'src/platform/selected.rs', 'pub fn run() {}\n');
-  file(root, 'src/backend.rs', 'pub fn run() {}\n');
-  file(root, 'src/caller.rs', 'use crate::backend::run;\n');
+  file(root, 'src/type.rs', 'pub fn run() {}\n');
+  file(root, 'src/caller.rs', 'use crate::{r#type::run};\n');
 
   const options = { exec: spawnEngine, program: real };
   const run = ask(root, 'importers src/platform/selected.rs', options);
@@ -337,7 +337,7 @@ test('live: a Rust path attribute associates the declared module name with its s
   assert.deepEqual(JSON.parse(run.out).results.map(({ path, line }) => [path, line]), [
     ['src/caller.rs', 1], ['src/lib.rs', 2],
   ]);
-  assert.equal(ask(root, 'importers src/backend.rs', options).code, 1);
+  assert.equal(ask(root, 'importers src/type.rs', options).code, 1);
   file(root, 'unrelated/broken.rs', 'fn @@@ {\n');
   const calls = [];
   const exec = (program, args, settings) => {
@@ -351,10 +351,42 @@ test('live: a Rust path attribute associates the declared module name with its s
   assert.equal(useScans.length, 1);
   assert.equal(useScans[0].at(-1), 'src/caller.rs');
   assert.ok(!calls.some((args) => args.at(-1) === '.'), JSON.stringify(calls));
-  file(root, 'src/lib.rs', '#[path = "platform/selected.rs"]\nmod backend;\nmod caller;\nfn @@@ {\n');
+  file(root, 'src/lib.rs', '#[path = "platform/selected.rs"]\nmod r#type;\nmod caller;\nfn @@@ {\n');
   const partial = ask(root, 'importers src/platform/selected.rs', { ...options, extra: ['--in', 'src/caller.rs'] });
   assert.equal(partial.code, 3, partial.error || partial.out);
   assert.ok(JSON.parse(partial.out).notes.some((note) => /PARTIAL: .*src\/lib\.rs/.test(note)));
+});
+
+test('live: scoped imports follow a dependency module relocated outside its package', { skip }, (t) => {
+  const root = temporary(t);
+  const importer = 'app/src/main.rs';
+  const library = '-core/src/lib.rs';
+  const target = 'shared/backend.rs';
+  file(root, target, 'pub fn run() {}\n');
+  file(root, '-core/Cargo.toml', '[package]\nname = "local-core"\nversion = "0.1.0"\n');
+  const alternative = (actual, variant) =>
+    process.platform === 'win32' && existsSync(join(root, variant)) ? variant : actual;
+  const dependencyPath = alternative('-core', '-CoRe');
+  const modulePath = alternative(target, 'shared/BACKEND.rs');
+  file(root, 'Cargo.toml', [
+    '[workspace]',
+    'members = ["app", "-core"]',
+    '[workspace.dependencies]',
+    'core-alias = { package = "local-core", path = "' + dependencyPath + '" }',
+  ].join('\n'));
+  file(root, 'app/Cargo.toml', '[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\ncore-alias.workspace = true\n');
+  file(root, library, '#[path = "../../' + modulePath + '"]\npub mod backend;\n');
+  file(root, importer, 'use core_alias::backend::run;\nfn main() { run(); }\n');
+
+  const options = { exec: spawnEngine, program: real };
+  const question = 'importers ' + target;
+  const unscoped = ask(root, question, options);
+  assert.equal(unscoped.code, 0, unscoped.error || unscoped.out);
+  const all = JSON.parse(unscoped.out).results;
+  assert.deepEqual(all.map(({ path }) => path), [library, importer]);
+  const scoped = ask(root, question, { ...options, extra: ['--in', importer] });
+  assert.equal(scoped.code, 0, scoped.error || scoped.out);
+  assert.deepEqual(JSON.parse(scoped.out).results, all.filter(({ path }) => path === importer));
 });
 
 test('live: a syntax error names the affected file and marks an answer partial', { skip }, (t) => {

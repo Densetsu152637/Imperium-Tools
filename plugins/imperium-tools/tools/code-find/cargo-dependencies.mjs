@@ -96,24 +96,35 @@ export const cargoNames = (root, pkg) => {
   return { name: name && decode(name), library: decodedLibrary && externalName(decodedLibrary) };
 };
 
-/** Rust names inherited by the importing member for a local, renamed workspace dependency. */
-export const inheritedAliases = (root, pkg, wanted, packageName) => {
-  if (!packageName) return [];
-  const entries = manifest(root, pkg);
-  const dependencyTables = new Set(['dependencies', 'dev-dependencies', 'build-dependencies']);
-  const dependencies = entries.flatMap(({ key }) => {
+const dependencyKeys = (entries) => {
+  const tables = new Set(['dependencies', 'dev-dependencies', 'build-dependencies']);
+  const keys = entries.flatMap(({ key }) => {
     const table = key[0] === 'target' ? 2 : 0;
-    if (!dependencyTables.has(key[table]) || key.length <= table + 1) return [];
-    return [key.slice(0, table + 2)];
+    return tables.has(key[table]) && key[table + 1] ? [JSON.stringify(key.slice(0, table + 2))] : [];
   });
-  const workspace = findWorkspace(root, pkg, entries);
-  if (!workspace) return [];
-  return [...new Set(dependencies.flatMap((key) => {
-    const alias = key.at(-1);
-    if (!alias || knownFields(entries, key).workspace !== 'true') return [];
-    const inherited = knownFields(workspace.entries, ['workspace', 'dependencies', alias]);
-    if (inherited.package !== packageName) return [];
-    if (!inherited.path || repositoryPath(root, workspace.folder, inherited.path, true) !== wanted) return [];
-    return [externalName(alias)];
-  }))];
+  return [...new Set(keys)].map((key) => JSON.parse(key));
 };
+
+/** Local Cargo dependencies keyed by the source-level names their importer can use. */
+export const localDependencies = (root, pkg) => {
+  const entries = manifest(root, pkg);
+  const workspace = findWorkspace(root, pkg, entries);
+  return dependencyKeys(entries).flatMap((key) => {
+    const alias = key.at(-1);
+    const local = knownFields(entries, key);
+    const inherited = local.workspace === 'true';
+    if (inherited && !workspace) return [];
+    const base = inherited ? workspace.folder : pkg;
+    const fields = inherited ? knownFields(workspace.entries, ['workspace', 'dependencies', alias]) : local;
+    const folder = fields.path ? repositoryPath(root, base, fields.path, true) : null;
+    return folder === null ? [] : [{ name: externalName(alias), packageName: fields.package, folder, inherited }];
+  });
+};
+
+/** Names inherited by the importing member for a local, renamed workspace dependency. */
+export const inheritedAliases = (root, pkg, wanted, packageName) =>
+  packageName
+    ? localDependencies(root, pkg).filter((dependency) =>
+      dependency.inherited && dependency.folder === wanted && dependency.packageName === packageName,
+    ).map(({ name }) => name)
+    : [];
