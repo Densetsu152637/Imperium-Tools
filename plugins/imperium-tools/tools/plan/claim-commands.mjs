@@ -9,7 +9,7 @@ import { scheduleWithLinks } from './external.mjs';
 import { normStatus } from './ops.mjs';
 import { attempt, err, idCompare, ok, usageErr } from './result.mjs';
 import { notAllowed } from './rights.mjs';
-import { REF_RE } from './schema.mjs';
+import { isPendingCheckoff, REF_RE } from './schema.mjs';
 import { editNodeLocked, loadScheduleSnapshot, readingLocked } from './snapshot.mjs';
 import { planKey, putAside, STORE_EXIT, storeFile, withStore } from './state.mjs';
 import { readNodeFile, slug, withLock } from './store.mjs';
@@ -86,6 +86,9 @@ function claimFor(ctx, id, f, before) {
   if (!place.ok) return place;
   const at = place.value;
   if (!at) return err(`${folder} is not in a Git worktree; create the node's worktree first`);
+  if (ctx.live?.mode === 'primary' && at.gitDir === at.commonDir) {
+    return err('a primary live plan requires a linked worktree for each claim; name it with --worktree');
+  }
   if (ctx.live && realPath(ctx.live.worktree) === at.top) return err('the live plan folder is not a place to work in; name the worktree of the node');
   const branch = last(f, 'branch');
   if (branch !== undefined && !git(at.top, 'check-ref-format', '--branch', branch).ok) return usageErr('--branch needs a branch name');
@@ -145,7 +148,7 @@ function takeover(ctx, [, , id], f) {
 const renew = (ctx, _pos, f) => withOwnClaim(ctx, f, (db, claim) => {
   touchClaim(db, claim, ctx.now);
   const own = readNodeFile(ctx.dir, claim.node);
-  const checks = (own?.node.acceptance ?? []).map((a, i) => `  ${i + 1}. [${a.done ? 'x' : ' '}] ${clean(a.text, 400)}`);
+  const checks = (own?.node.acceptance ?? []).map((a, i) => `  ${i + 1}. [${a.done || isPendingCheckoff(a) ? 'x' : ' '}] ${clean(a.text, 400)}`);
   const text = [`${claim.node} is yours, on branch ${claim.branch}`, ...(own ? [`title (data): ${clean(own.node.title)}`, `status ${own.node.status}`, ...checks, `revision for --evidence or --check: ${own.revision}`] : [])].join('\n');
   return ok({ text, data: { claim: describe(activeClaim(db, claim.node), ctx.now), node: own ? { ...own.node, nodeRevision: own.revision } : null } });
 });
@@ -327,7 +330,7 @@ function readCheckoffs(node, numbers, reports) {
     const item = node.acceptance[n - 1];
     if (!/^\s*[0-9]+\s*$/.test(number) || !item) return err(`${node.id} has no check ${number} (1 to ${node.acceptance.length})`);
     if (checked.has(n)) return usageErr(`check ${n} is named twice`);
-    if (item.done || item.unmet !== undefined || item.evidence !== undefined) return notAllowed(`check ${n} is already checked or judged`);
+    if (item.done || isPendingCheckoff(item) || item.unmet !== undefined || item.evidence !== undefined) return notAllowed(`check ${n} is already checked or judged`);
     if (!reports.has(n)) return usageErr(`--check ${n} needs --evidence "${n}=<what shows it>" in the same update`);
     checked.add(n);
   }
@@ -343,10 +346,8 @@ function updateChecklist(node, flags, { holder: by }, at) {
   return ok(node.acceptance.map((item, index) => {
     const number = index + 1;
     if (!reports.value.has(number)) return item;
-    const checkedHere = checked.value.has(number);
-    const reported = { text: reports.value.get(number), by, at };
-    if (checkedHere || item.reported?.checked) reported.checked = true;
-    return { ...item, done: checkedHere || item.done, reported };
+    const report = { text: reports.value.get(number), by, at };
+    return checked.value.has(number) ? { ...item, checkoff: { ...report, pending: true } } : { ...item, reported: report };
   }));
 }
 

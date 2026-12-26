@@ -68,7 +68,7 @@ import { notAllowed, readRole, rightOf } from './plan/rights.mjs';
 import { isEcosystemRoadmap, parseEcosystemRoadmap } from './plan/roadmap-import.mjs';
 import { graphRevision, needsNode, parseGuards } from './plan/revision.mjs';
 import { editingSchedule, editingScheduleGroup, scheduleEditProblem } from './plan/schedule-edit.mjs';
-import { SCHEMA_VERSION } from './plan/schema.mjs';
+import { isPendingCheckoff, SCHEMA_VERSION } from './plan/schema.mjs';
 import { formatStatus, planStatus } from './plan/status.mjs';
 import { checkGuards, editing, editingNode, loadScheduleSnapshot, loadSnapshot, reading, readingLocked, readOneNode, saveAndReport } from './plan/snapshot.mjs';
 import { cloneState, commitChanges, planPaths, planRevision, readPlanDir, sortKeys, stringify, withLock } from './plan/store.mjs';
@@ -159,11 +159,23 @@ function selectRows(state, rows, f) {
   return { rows: sorted, holds, lines: sorted.map((n) => [`holds ${holds.get(n.id)}`, ...nodeLine(n)]) };
 }
 
+function showCheck(item, number, nodeId) {
+  const pending = isPendingCheckoff(item);
+  const checked = item.done || pending;
+  const parts = [`  ${number}. [${checked ? 'x' : ' '}] ${item.text}`];
+  if (item.origin !== nodeId) parts.push(`(from ${item.origin})`);
+  if (pending) parts.push('(awaiting acceptance)');
+  if (!item.done && item.unmet) parts.push(`(unmet: ${item.unmet})`);
+  if (item.checkoff) parts.push(`(worker checkoff by ${item.checkoff.by}: ${item.checkoff.text})`);
+  if ((!item.done || item.checkoff) && item.reported) parts.push(`(reported by ${item.reported.by}: ${item.reported.text})`);
+  return parts.join(' ');
+}
+
 const showNode = (n, revision, outside = []) => {
   const text = [`${n.id}: ${n.title}`, `status ${n.status}${n.blockedReason ? ` (${n.blockedReason})` : ''}, group ${n.group}, kind ${n.kind}, size ${n.size ?? 'unset'}${n.security ? `, security: ${n.securityReason}` : ''}`,
     `depends on: ${n.depends.join(', ') || 'none'}`, n.aliases.length ? `aliases: ${n.aliases.join(', ')}` : '', n.repos.length ? `repos: ${n.repos.join(', ')}` : '', n.paths.length ? `paths: ${n.paths.join(', ')}` : '',
     n.prs.length ? `prs: ${n.prs.join(', ')}` : '', n.issues.length ? `issues: ${n.issues.join(', ')}` : '',
-    ...n.acceptance.map((a, i) => `  ${i + 1}. [${a.done ? 'x' : ' '}] ${a.text}${a.origin !== n.id ? ` (from ${a.origin})` : ''}${!a.done && a.unmet ? ` (unmet: ${a.unmet})` : ''}${(!a.done || a.reported?.checked) && a.reported ? ` (reported by ${a.reported.by}: ${a.reported.text})` : ''}`), n.notes ? `notes: ${n.notes}` : '',
+    ...n.acceptance.map((item, index) => showCheck(item, index + 1, n.id)), n.notes ? `notes: ${n.notes}` : '',
     ...outside.flatMap((e) => [`other plan: ${describeRef(e)}`, e.renamed && `  ${e.renamed}`]),
     `revision: ${revision}`].filter(Boolean).join('\n');
   return ok({ text, data: { ...n, nodeRevision: revision, ...(outside.length ? { externalDependencies: outside } : {}) } });

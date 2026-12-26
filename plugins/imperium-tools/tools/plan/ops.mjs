@@ -4,7 +4,7 @@ import { howToDeclare, looksExternal, splitRef } from './external-ref.mjs';
 import { buildSchedule, gateKey } from './schedule.mjs';
 import { err, idCompare, ok, uniqSorted } from './result.mjs';
 import { needsRequirementsSchema } from './requirements.mjs';
-import { GROUP_RE, ID_RE, KINDS, REF_RE, SIZES, STATUSES, isDay, newNode } from './schema.mjs';
+import { GROUP_RE, ID_RE, KINDS, REF_RE, SIZES, STATUSES, isDay, newNode, settleCheckoff } from './schema.mjs';
 import { isReservedSlug, slug } from './store.mjs';
 
 const SIZE_RANK = Object.fromEntries(SIZES.map((s, i) => [s, i]));
@@ -145,22 +145,14 @@ export function setFields(state, id, pairs, extra = {}) {
     for (const s of list_) {
       const i = Number(s);
       if (!Number.isInteger(i) || i < 1 || i > n.acceptance.length) return err(`${id} has no acceptance item ${s} (1 to ${n.acceptance.length})`);
-      const { evidence: _e, unmet: _u, ...bare } = n.acceptance[i - 1];
-      if (bare.reported?.checked) {
-        const { checked: _checked, ...report } = bare.reported;
-        bare.reported = report;
-      }
+      const { evidence: _e, unmet: _u, ...bare } = settleCheckoff(n.acceptance[i - 1]);
       n.acceptance[i - 1] = { ...bare, done };
     }
   }
   const unticked = n.acceptance.flatMap((a, i) => (a.done ? [] : [i + 1]));
   const finishes = pairs.some(([k]) => k === 'status') && n.status === 'done';
-  const guardedFinish = finishes && !(extra.force && extra.note?.some((t) => t.trim()));
-  if (guardedFinish && unticked.length) {
+  if (finishes && unticked.length && !(extra.force && extra.note?.some((t) => t.trim()))) {
     return err(`${id} still has unticked checks (${unticked.join(', ')}); use accept, or say why with --force --note <why>`);
-  }
-  if (guardedFinish && n.acceptance.some((a) => a.reported?.checked && !a.evidence)) {
-    return err(`${id} has worker checks awaiting acceptance; use accept, or say why with --force --note <why>`);
   }
   for (const t of extra.note ?? []) n.notes = n.notes ? `${n.notes}\n${t}` : t;
   // A postponed node keeps the reason it was given, through later edits.

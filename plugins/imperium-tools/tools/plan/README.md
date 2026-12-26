@@ -43,7 +43,7 @@ Every command takes `--plan <dir>`. An edit either changes the plan or changes n
 | `sync --accept-history <owner/repo> <branch>` | Accept a gap in a branch's history after you have looked for reverts. |
 | `complete <ID> --prs <owner/repo#N,...>` | Confirm that these are all pull requests of the node. |
 | `complete <ID> --revert-cleared <pull request or commit> --note <why>` | Say that a suspected revert does not undo the node. |
-| `accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes\|no [--reason <why>]` | Record which checks the merged work met. `--met` and `--unmet` need [`--if-node`](#many-agents-on-one-plan). |
+| `accept <ID> [--met 1,2] [--unmet "3=<reason>"]... --title-covered yes\|no [--reason <why>]` | Record which checks the merged work met. `--met`, `--unmet` and accepting standing worker ticks need [`--if-node`](#many-agents-on-one-plan). |
 | `dep add\|rm <ID> <DEP>...` | Add or remove hard dependencies; an add that makes a cycle is refused and the cycle is named. |
 | `merge <A> <B>... --as <A>` | Union the nodes into one. The result takes the union of external dependencies, dependents are re-pointed, every acceptance item stays tagged with its origin and the old IDs become aliases. Refused when a member is not `pending`, when a security-flagged node would mix with others, when the kinds differ or when the result would make a cycle. |
 | `split <ID> --part <NEW>=<n,n> [--part-title <NEW>=<title>] --if-node <rev>` | The inverse: the numbered acceptance items move to the new node. The new nodes take the original's dependencies, and its dependents depend on all of them. The original keeps at least one item. |
@@ -280,7 +280,8 @@ A claim says that one worktree works on one node. Nobody else can claim the node
 
 - `update` changes your own node only. The status moves forward, up to `in review`. Run `claim renew` to get a fresh revision before referring to checks by number.
 - Repeat `--check <number>` to tick multiple items in one update. Supply one `--evidence "<number>=<text>"` for each tick in that update. Evidence alone records a report beside the item and leaves the checkbox as it was. Checkoff is available on a node whose status is `pending`, `in progress` or `in review`, for an unchecked item the coordinator has not yet judged.
-- The coordinating session decides whether to accept the node after confirming its merged pull requests. Its `accept` decision can accept worker ticks with the rest of the node or override individual judgments with `--unmet "<number>=<reason>"`.
+- `show` and `claim renew` display a worker tick while it awaits acceptance. Evidence-only updates record separate observations. The original worker, evidence and item origin remain visible in `show`.
+- The coordinating session decides whether to accept the node after confirming its merged pull requests. Use `accept <ID> --title-covered yes --if-node <fresh revision>` to accept standing worker ticks with the rest of the node. Use `--unmet "<number>=<reason>"` to record an exception.
 - **Exit code 7** means that you may not do this, or that your claim has ended. If it has ended, stop work on the node, push nothing more and report that.
 - With `--json`, errors have a `code`: `not-allowed`, `no-claim`, `other-node`, `claim-ended`, `claim-elsewhere`, `claim-invalid`, `too-many-updates`.
 - Limits: 40 updates for each claim, 2,000 characters for a note, 500 for evidence.
@@ -288,7 +289,7 @@ A claim says that one worktree works on one node. Nobody else can claim the node
 
 **Rules of a claim**
 
-- A claim counts only in its own worktree, and one worktree holds one claim. Its token lies in the private Git folder of that worktree and is never committed.
+- A claim counts only in its own worktree, and one worktree holds one claim. Its token lies in the private Git folder of that worktree and is never committed. A plan registered in primary mode requires a linked worktree for each new claim.
 - Time never frees a node. After 90 minutes without a renewal or a commit, `claim list` shows the claim as `suspect`.
 - `claim end` records the pull request in the plan. From then on the pull request protects the node. `sync --apply` records no pull request by itself while the node is claimed.
 - If the claim store cannot be used, every claim command stops with exit code 4. It never uses another place.

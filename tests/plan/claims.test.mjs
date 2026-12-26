@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { run } from '../../plugins/imperium-tools/tools/plan.mjs';
+import { claimCommand } from '../../plugins/imperium-tools/tools/plan/claim-commands.mjs';
 import { keyOf, normalUrl, planKey, withStore } from '../../plugins/imperium-tools/tools/plan/state.mjs';
 import { fakeGitHub } from './fake-github.mjs';
 import { makeTmp, REPO_ROOT, rmTmp } from './helpers.mjs';
@@ -105,17 +106,22 @@ test('checkoff needs fresh evidence for each item and saves the entire update to
   const updated = good(w.in(tree, 'update', ...args));
   const checked = w.node('A');
   assert.deepEqual([updated.updatesLeft, updated.nodeRevision, checked.status], [39, checked.nodeRevision, 'in review']);
-  assert.deepEqual(checked.acceptance.map(({ done, reported, evidence }) => [done, reported, evidence]), [
-    [true, { text: 'first result', by: 'agent-a', at: at(0), checked: true }, undefined],
-    [true, { text: 'second result', by: 'agent-a', at: at(0), checked: true }, undefined],
+  assert.deepEqual(checked.acceptance.map(({ done, checkoff, evidence }) => [done, checkoff, evidence]), [
+    [false, { text: 'first result', by: 'agent-a', at: at(0), pending: true }, undefined],
+    [false, { text: 'second result', by: 'agent-a', at: at(0), pending: true }, undefined],
   ]);
+  const shown = run(['show', 'A', '--plan', '@roadmap'], { env: w.env, cwd: tree });
+  assert.match(shown.value, /\[x\] item 1 \(awaiting acceptance\) \(worker checkoff by agent-a: first result\)/);
+  const renewed = run(['claim', 'renew'], { env: w.env, cwd: tree });
+  assert.match(renewed.value, /\[x\] item 1/);
   const after = filesIn(w.plan);
   const replay = w.in(tree, 'update', ...args);
   assert.deepEqual([replay.code, replay.error.code], [5, 'conflict']);
   assert.match(replay.stderr, /run claim renew again just before --check/);
   assert.match(w.in(tree, 'update', '--check', '1', '--evidence', '1=again', '--if-node', checked.nodeRevision).stderr, /already checked or judged/);
   assert.deepEqual(filesIn(w.plan), after);
-  assert.match(w.root('set', 'A', 'status', 'done', '--if-node', checked.nodeRevision).stderr, /worker checks awaiting acceptance/);
+  assert.match(w.root('set', 'A', 'status', 'done', '--if-node', checked.nodeRevision).stderr, /unticked checks/);
+  assert.match(w.root('replace-check', 'A', '1', '--if-node', checked.nodeRevision, '--expect', 'item 1', '--text', 'rewritten').stderr, /already been completed or judged/);
 });
 
 test('checkoff is refused for foreign, blocked and ended claims', (t) => {
@@ -141,12 +147,25 @@ test('checkoff is refused for foreign, blocked and ended claims', (t) => {
   assert.equal(w.in(tree, 'update', ...args('A')).error.code, 'claim-ended');
   assert.deepEqual(filesIn(w.plan), before);
   good(w.in(next, 'update', ...args('A')));
-  assert.equal(w.node('A').acceptance[0].reported.by, 'agent');
+  assert.equal(w.node('A').acceptance[0].checkoff.by, 'agent');
 });
 
-test('the coordinator accepts worker ticks only after the recorded PR is confirmed and merged', (t) => {
+test('primary mode rejects claim take and takeover in the primary checkout of a code repo', (t) => {
+  const w = makeWorld(t, AB);
+  const ctx = { cwd: w.code, live: { mode: 'primary', worktree: w.liveDir } };
+  for (const action of ['take', 'takeover']) {
+    const refused = claimCommand(ctx, ['claim', action, 'A'], { note: ['replace'], worktree: [w.code] });
+    assert.equal(refused.ok, false);
+    assert.match(refused.error, /requires a linked worktree/);
+  }
+  const tree = w.claim('A');
+  assert.equal(good(w.in(tree, 'claim', 'renew')).claim.node, 'A');
+});
+
+test('the coordinator guards worker ticks by revision after confirming the merged PR', (t) => {
   const github = fakeGitHub();
-  const nodes = [{ ...AB[0], repos: ['acme/api'] }, ...AB.slice(1)];
+  const acceptance = [{ ...AB[0].acceptance[0], origin: 'SOURCE' }, AB[0].acceptance[1]];
+  const nodes = [{ ...AB[0], acceptance, repos: ['acme/api'] }, ...AB.slice(1)];
   const w = makeWorld(t, nodes, { inProcess: { github: github.run } });
   fs.writeFileSync(path.join(w.plan, 'policy.json'), JSON.stringify({ schema: 1, bases: { 'acme/api': ['main'] } }));
   const api = github.repo('acme/api').open(1);
@@ -154,7 +173,7 @@ test('the coordinator accepts worker ticks only after the recorded PR is confirm
   good(w.in(tree, 'update', '--status', 'in review', '--check', '1', '--check', '2',
     '--evidence', '1=first result', '--evidence', '2=second result', '--if-node', w.node('A').nodeRevision));
   good(w.in(tree, 'claim', 'end', '--pr', 'acme/api#1'));
-  const accept = () => w.root('accept', 'A', '--title-covered', 'yes');
+  const accept = (...args) => w.root('accept', 'A', '--title-covered', 'yes', ...args);
   const before = filesIn(w.plan);
   assert.match(accept().stderr, /pr-set/);
   assert.deepEqual(filesIn(w.plan), before);
@@ -165,10 +184,27 @@ test('the coordinator accepts worker ticks only after the recorded PR is confirm
   assert.deepEqual(w.node('A').acceptance.map(({ evidence }) => evidence), [undefined, undefined]);
   api.merge(1);
   good(w.any('sync'));
-  const accepted = good(accept());
+  const seen = w.node('A');
+  assert.match(accept().stderr, /needs --if-node/);
+
+  later(w, 2);
+  const replacement = w.claim('A', 'replacement');
+  good(w.in(replacement, 'update', '--evidence', '1=additional observation', '--if-node', seen.nodeRevision));
+  const edited = filesIn(w.plan);
+  assert.equal(accept('--if-node', seen.nodeRevision).error.code, 'conflict');
+  assert.deepEqual(filesIn(w.plan), edited);
+  const current = w.node('A');
+  assert.deepEqual(current.acceptance[0], {
+    text: 'item 1', done: false, origin: 'SOURCE',
+    checkoff: { text: 'first result', by: 'agent-a', at: at(0), pending: true },
+    reported: { text: 'additional observation', by: 'agent-replacement', at: at(2) },
+  });
+
+  const accepted = good(accept('--if-node', current.nodeRevision));
   assert.equal(accepted.node.status, 'done');
   assert.deepEqual(accepted.node.acceptance.map(({ evidence }) => evidence), Array(2).fill(`acme/api#1@${api.mergeCommit(1)}`));
-  assert.deepEqual(accepted.node.acceptance.map(({ reported }) => reported.text), ['first result', 'second result']);
+  assert.deepEqual(accepted.node.acceptance[0], { ...current.acceptance[0], done: true, evidence: accepted.node.acceptance[0].evidence,
+    checkoff: { ...current.acceptance[0].checkoff, pending: false } });
 });
 
 test('2.16 an unusable store stops every claim command with exit 4, names the file and creates nothing elsewhere', (t) => {
@@ -263,7 +299,7 @@ test('2.8 and 2.25 a handed-in pull request ends the claim; merged work with an 
   api.open(1, { title: 'no ID here', head: 'fix/odd-name', isDraft: true });
   sync('--apply', '--as', 'root');
   assert.deepEqual([w.node('A').prs, w.node('A').status], [[], 'in progress']); // the exact branch matches, but the claim protects the node
-  good(w.in(tree, 'update', '--pr', 'acme/api#1'));
+  good(w.in(tree, 'update', '--pr', 'acme/api#1', '--check', '2', '--evidence', '2=worker result', '--if-node', w.node('A').nodeRevision));
   assert.equal(w.node('A').claim.announcedPr, 'acme/api#1');
   assert.deepEqual(w.node('A').prs, []);
   const ended = good(w.in(tree, 'claim', 'end'));
@@ -275,7 +311,10 @@ test('2.8 and 2.25 a handed-in pull request ends the claim; merged work with an 
   sync('--apply', '--as', 'root');
   good(w.root('complete', 'A', '--prs', 'acme/api#1'));
   sync();
-  good(w.root('accept', 'A', '--met', '1', '--unmet', '2=slow', '--title-covered', 'yes', '--if-node', w.node('A').nodeRevision));
+  const reviewed = good(w.root('accept', 'A', '--met', '1', '--unmet', '2=slow', '--title-covered', 'yes', '--if-node', w.node('A').nodeRevision));
+  assert.equal(reviewed.done, false);
+  assert.deepEqual(reviewed.node.acceptance[1], { text: 'item 2', origin: 'A', done: false, unmet: 'slow',
+    checkoff: { text: 'worker result', by: 'agent-a', at: at(0), pending: false } });
   assert.equal(good(w.root('claim', 'take', 'A', '--worktree', tree)).claim.branch, 'node/a-3');
   const judged = filesIn(w.plan);
   assert.match(w.in(tree, 'update', '--check', '2', '--evidence', '2=looks fixed', '--if-node', w.node('A').nodeRevision).stderr, /already checked or judged/);

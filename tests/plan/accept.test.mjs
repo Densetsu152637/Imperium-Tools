@@ -100,6 +100,11 @@ test('1.18 the previous release accepts the new keys and keeps them through its 
   const [delivery, list] = [p.doc().delivery, checks(p)];
   assert.ok(delivery['DB-3'].prs && list[0][1] && list[1][2]);
   assert.equal(JSON.parse(old('check', '--json')).errors, 0);
+  const checkoff = { text: 'verified by the worker', by: 'agent', at: '2026-12-01T00:00:00.000Z', pending: true };
+  p.addNode({ id: 'DB-4', acceptance: [{ text: 'migration', origin: 'DB-4', done: false, checkoff }] });
+  assert.match(old('show', 'DB-4'), /\[ \] migration/);
+  old('set', 'DB-4', '--note', 'from the previous release');
+  assert.deepEqual(p.node('DB-4').acceptance[0], { text: 'migration', origin: 'DB-4', done: false, checkoff });
   old('set', 'DB-3', '--note', 'from the previous release', 'size', 'large');
   old('gate', 'add', 'G1', '--node', 'API-7');
   assert.deepEqual([p.doc().delivery, checks(p)], [delivery, list]);

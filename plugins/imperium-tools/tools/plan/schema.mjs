@@ -19,9 +19,16 @@ const SET_KEYS = ['repos', 'paths', 'depends', 'aliases', 'issues', 'prs'];
 const isStr = (v) => typeof v === 'string';
 const strList = (v) => Array.isArray(v) && v.every(isStr);
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isReport = (r) => isObj(r) && ['text', 'by', 'at'].every((k) => isStr(r[k]));
 const isAcceptance = (a) => isObj(a) && isStr(a.text) && Boolean(a.text.trim()) && typeof a.done === 'boolean' && isStr(a.origin) && ID_RE.test(a.origin) && ['evidence', 'unmet'].every((k) => !(k in a) || isStr(a[k]))
-  && (!('reported' in a) || (isObj(a.reported) && ['text', 'by', 'at'].every((k) => isStr(a.reported[k]))
-    && (!Object.hasOwn(a.reported, 'checked') || a.reported.checked === true)));
+  && (!('reported' in a) || isReport(a.reported))
+  && (!('checkoff' in a) || (isReport(a.checkoff) && typeof a.checkoff.pending === 'boolean'));
+
+/** Whether the worker's tick still awaits a coordinator decision. */
+export const isPendingCheckoff = (item) => item.checkoff?.pending === true && !item.done && item.unmet === undefined && item.evidence === undefined;
+
+/** Preserve the worker's evidence when a coordinator records a decision. */
+export const settleCheckoff = (item) => item.checkoff?.pending ? { ...item, checkoff: { ...item.checkoff, pending: false } } : item;
 
 function checklistProblems(items, at, schema, allowMalformed = false) {
   if (!Array.isArray(items)) return [`${at}: acceptance must be a checklist`];
