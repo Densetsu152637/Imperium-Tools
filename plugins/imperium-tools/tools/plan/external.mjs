@@ -222,7 +222,8 @@ export function resolveExternal(ctx, plan, nodes) {
     out.nodes.set(ref, { id: ref, title: seen.title, status: seen.status, group: '', kind: 'input', repos: [repo], prs: node.prs, acceptance: node.acceptance, depends: [], paths: [] });
     if (node.delivery) out.delivery[ref] = node.delivery;
   }
-  out.scheduleLinks = linkedSchedule(ctx, plan, local, out);
+  out.self = selfAddress(ctx);
+  out.scheduleLinks = linkedSchedule(out.self, plan, local, out);
   for (const ref of refs) {
     const problem = out.scheduleLinks.blockers.get(out.scheduleLinks.canonical(ref));
     if (!problem) continue;
@@ -240,14 +241,18 @@ export const describeRef = (e) => `${e.ref}${e.title ? ` "${e.title}"` : ''} (pl
 
 // --- check -----------------------------------------------------------------------------------------------------------
 
-/** { home, inside } of the repository that holds this plan, as far as its origin says. */
-function selfAddress(dir) {
+/** Counted branch and repository identity of the current plan, when available. */
+function selfAddress({ dir, live }) {
   const url = git(dir, 'config', '--get', 'remote.origin.url');
   const prefix = git(dir, 'rev-parse', '--show-prefix');
-  return url.ok && prefix.ok ? { home: normalUrl(url.value), inside: prefix.value.replace(/\/+$/, '') || '.' } : null;
+  const ref = live?.base ? null : git(dir, 'symbolic-ref', '--quiet', 'HEAD').value;
+  const branch = live?.base ?? (ref?.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : null);
+  if (!url.ok || !prefix.ok || !branch) return null;
+  return { home: normalUrl(url.value), inside: prefix.value.replace(/\/+$/, '') || '.', branch };
 }
 
-const sameRepo = (decl, self) => self && self.home === `github.com/${decl.repo.toLowerCase()}`;
+const isReturnEdge = (decl, self) => self && typeof decl?.repo === 'string' && self.home === `github.com/${decl.repo.toLowerCase()}` &&
+  decl.path === self.inside && decl.branch === self.branch;
 
 const qualified = (name, id) => `${name}:${id}`;
 const resolveIn = (list, id) => list.find((node) => node.id === id)?.id ?? list.find((node) => node.aliases.includes(id))?.id;
@@ -280,8 +285,7 @@ function loadLinkedSources(ctx, plan, refs, outside) {
 }
 
 /** Namespace the edges of already known plans and connect their declared return edges to this plan. */
-function linkedSchedule(ctx, plan, local, outside) {
-  const self = selfAddress(ctx.dir);
+function linkedSchedule(self, plan, local, outside) {
   const edges = new Map();
   const blockers = new Map();
   const inPlan = (name, id) => {
@@ -298,7 +302,7 @@ function linkedSchedule(ctx, plan, local, outside) {
       const at = splitRef(source.value, id);
       if (!at) return inPlan(name, id);
       const decl = source.value.externalPlans[at.name];
-      if (sameRepo(decl, self) && decl.path === self.inside) return resolveIn(local, at.id);
+      if (isReturnEdge(decl, self)) return resolveIn(local, at.id);
       const other = declaredAs(plan, decl);
       return other && inPlan(other, at.id);
     };
@@ -318,7 +322,7 @@ function linkedSchedule(ctx, plan, local, outside) {
 
 /** Solve the schedule with edge facts from linked plans already available locally. */
 export function scheduleWithLinks(ctx, { plan, nodes }, outside = resolveExternal(ctx, plan, nodes.values())) {
-  const links = outside.sources.size ? linkedSchedule(ctx, plan, [...nodes.values()], outside) : undefined;
+  const links = outside.sources.size ? linkedSchedule(outside.self, plan, [...nodes.values()], outside) : undefined;
   return buildSchedule(plan, nodes, links);
 }
 

@@ -28,7 +28,7 @@ export function graphRevision({ plan, nodes }) {
     aliases: sorted(n.aliases), kind: n.kind, group: n.group, depends: sorted(n.depends), security: n.security,
     status: DECIDING.includes(n.status) ? n.status : 'open',
     ...(n.acceptance?.some((item) => Object.hasOwn(item, 'requires'))
-      ? { requirements: n.acceptance.map((item) => item.requires ?? null) } : {}),
+      ? { requirements: n.acceptance.map((item) => Object.hasOwn(item, 'requires') ? { value: item.requires } : null) } : {}),
   }]));
   const splits = (plan.revisions ?? []).filter(({ op }) => op === 'split').map(({ from, into }) => ({ from, into }));
   return short(canonical({

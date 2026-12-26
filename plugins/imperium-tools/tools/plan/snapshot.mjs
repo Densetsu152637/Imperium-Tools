@@ -128,7 +128,7 @@ export function editing(ctx, fn, mode) {
 export function editPlanLocked(ctx, fn, mode) {
   sweepTemps(ctx.dir);
   const repairing = mode === 'repair-acceptance';
-  const before = repairing ? loadScheduleSnapshot(ctx) : loadSnapshot(ctx);
+  const before = loadSnapshot(ctx, { forScheduling: repairing, allowMalformedGates: mode === 'claim' });
   if (!before.ok) return before;
   const guarded = checkGuards(ctx, () => before.value, { allowMalformed: repairing });
   if (!guarded.ok) return guarded;
@@ -148,7 +148,7 @@ export function editNodeLocked(ctx, id, fn, mode) {
   const isWhole = ctx.expected !== undefined || ctx.guards?.graph !== undefined;
   const plan = isWhole ? null : readPlanDoc(ctx.dir, { allowMalformed: mode === 'claim' });
   const own = plan && readNodeFile(ctx.dir, id);
-  if (!own) return editPlanLocked(ctx, fn);
+  if (!own) return editPlanLocked(ctx, fn, mode);
   sweepTemps(ctx.dir);
   const guarded = checkGuards(ctx);
   if (!guarded.ok) return guarded;

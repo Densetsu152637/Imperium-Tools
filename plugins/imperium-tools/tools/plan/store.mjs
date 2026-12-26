@@ -208,7 +208,7 @@ export function readPlanDir(dir, { onUnreadable = () => {}, source = onDisk(dir)
   if (!source.hasPlan()) onUnreadable();
   if (!source.hasPlan()) return err(`no plan in ${dir} (run: plan.mjs init --plan ${dir})`);
   const problems = [];
-  const bad = (code, message) => problems.push({ code, message });
+  const bad = (code, message, fields = {}) => problems.push({ code, message, ...fields });
   let plan;
   try {
     plan = parseJson(source.plan());
@@ -219,13 +219,13 @@ export function readPlanDir(dir, { onUnreadable = () => {}, source = onDisk(dir)
   if (plan === null || typeof plan !== 'object' || Array.isArray(plan)) return err('plan.json must hold an object');
   const planProblems = validatePlanDoc(plan, { allowMalformed: true });
   for (const m of planProblems) bad('schema', `plan.json: ${m}`);
-  const badRequirements = (id, items = []) => {
+  const badRequirements = (id, items = [], gate = false) => {
     items.forEach((item, offset) => {
-      for (const field of malformedRequirements(item, ID_RE)) bad('malformed-requirement', `${id} check ${offset + 1}: malformed ${field}`);
+      for (const field of malformedRequirements(item, ID_RE)) bad('malformed-requirement', `${id} check ${offset + 1}: malformed ${field}`, { gate });
     });
   };
   if (!planProblems.length && plan.schema === REQUIREMENTS_SCHEMA_VERSION) {
-    for (const gate of plan.gates) badRequirements(`gate ${gate.id}`, gate.acceptance);
+    for (const gate of plan.gates) badRequirements(`gate ${gate.id}`, gate.acceptance, true);
   }
   let names = [];
   try {
@@ -265,11 +265,11 @@ export function readPlanDir(dir, { onUnreadable = () => {}, source = onDisk(dir)
 }
 
 /** Load a plan that must be sound: { plan, nodes: Map<id, node>, revisions: Map<id, rev> }. Any problem is an error pointing at check. */
-export function loadPlan(dir, { forScheduling = false, ...options } = {}) {
+export function loadPlan(dir, { forScheduling = false, allowMalformedGates = false, ...options } = {}) {
   const read = readPlanDir(dir, options);
   if (!read.ok) return read;
   const { plan, nodes, problems, revisions } = read.value;
-  const fatal = forScheduling ? problems.filter(({ code }) => code !== 'malformed-requirement') : problems;
+  const fatal = problems.filter(({ code, gate }) => code !== 'malformed-requirement' || !(forScheduling || (allowMalformedGates && gate)));
   if (fatal.length) return err(`the plan has ${fatal.length} problem(s); run check. First: ${fatal[0].message}`);
   return ok({ plan, nodes: new Map(nodes.map((n) => [n.id, n])), revisions });
 }

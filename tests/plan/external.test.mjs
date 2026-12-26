@@ -145,6 +145,41 @@ test('offline strict, ready and claim agree on a linked cycle with typed edges o
   assert.match(claim.error, /level check 1.*engine:bridge/);
 });
 
+test('the same repository and folder on another branch use that branch’s facts before a real return edge', (t) => {
+  const { game, engine, env, tmp } = fixture(t);
+  game.ok('set', 'level', 'status', 'done', '--force', '--note', 'ready on the release branch');
+  game.commit();
+  git(game.root, 'branch', 'release/fixture');
+  git(game.root, 'tag', 'main');
+  game.ok('set', 'level', 'status', 'pending');
+  game.ok('migrate', '--if-revision', game.ok('revision').value);
+  game.ok(...DECLARE);
+  game.ok('external', 'add', 'release', '--repo', 'Acme/Game', '--path', 'docs/plan', '--branch', 'release/fixture');
+  game.ok('external', 'link', 'engine', engine.root);
+  game.ok('external', 'link', 'release', game.root);
+  engine.ok('external', 'add', 'release', '--repo', 'ACME/GAME', '--path', 'docs/plan', '--branch', 'release/fixture');
+  engine.ok('dep', 'add', 'audio', 'release:level');
+  engine.commit();
+  game.ok('add', 'build', '--title', 'Build', '--kind', 'task', '--status', 'done', '--depends', 'engine:audio');
+  game.ok('set', 'level', '--accept', 'Verify output', '--requires', 'producer:build');
+  game.commit();
+  assert.deepEqual(JSON.parse(ready(game).value), ['level']);
+  assert.equal(game.ok('check', '--strict', '--json').code, 0);
+
+  const live = path.join(tmp, 'live-game');
+  game.ok('live', 'init', '--name', 'test-game', '--dir', live, '--base', 'main');
+  const liveReady = () => run(['ready', '--json', '--plan', '@test-game'], { env, cwd: game.root });
+  assert.deepEqual(JSON.parse(liveReady().value), ['level']);
+
+  engine.ok('external', 'add', 'main-game', '--repo', 'ACME/GAME', '--path', 'docs/plan', '--branch', 'main');
+  engine.ok('dep', 'add', 'audio', 'main-game:level');
+  engine.commit();
+  const found = errors(game).find((item) => item.code === 'external-cycle' && item.check === 1);
+  assert.deepEqual(found.path, ['level', 'build', 'engine:audio', 'level']);
+  assert.deepEqual(JSON.parse(ready(game).value), []);
+  assert.deepEqual(JSON.parse(liveReady().value), []);
+});
+
 test('a third declared plan with a differently cased address closes the offline cycle and appears in view', (t) => {
   const { tmp, game, engine, makeRepo } = fixture(t);
   const library = makeRepo('library');

@@ -111,6 +111,28 @@ test('final line breaks fail exact CLI and stored references without blocking an
   assert.deepEqual(p.ready(), ['CHECK', 'FREE']);
 });
 
+test('a graph guard distinguishes an omitted requirement from malformed null in a mixed checklist', (t) => {
+  const p = makePlan(t, []);
+  migrate(p);
+  const checked = { text: 'independent', origin: 'CHECK', done: false, requires: [] };
+  const previous = { text: 'legacy', origin: 'CHECK', done: false };
+  p.addNode({ id: 'CHECK', kind: 'task', acceptance: [checked, previous] });
+  const read = p.json('revision').graph;
+  assert.deepEqual(p.ready(), ['CHECK']);
+
+  p.addNode({ id: 'CHECK', kind: 'task', acceptance: [checked, { ...previous, requires: null }] });
+  const malformed = p.json('revision').graph;
+  assert.notEqual(malformed, read);
+  assert.deepEqual(p.ready(), []);
+  const args = ['replace-check', 'CHECK', '2', '--if-node', p.rev('CHECK'), '--expect', 'legacy', '--text', 'corrected', '--requires', 'none'];
+  const before = snapshot(p.dir);
+  assert.equal(p.go(...args, '--if-graph', read).exit, 5);
+  assert.deepEqual(snapshot(p.dir), before);
+  must(p.go(...args, '--if-graph', malformed));
+  assert.notEqual(p.json('revision').graph, malformed);
+  assert.deepEqual(p.ready(), ['CHECK']);
+});
+
 test('exact artifact versions distinguish active, missing, retired and ambiguous references', (t) => {
   const p = makePlan(t, [task('BUILD', '--status', 'done'), task('OTHER')]);
   migrate(p);
@@ -268,8 +290,17 @@ test('an unrelated malformed gate does not prevent an independent claim, report 
   const held = w.file('HELD');
   assert.deepEqual(good(w.any('ready')), ['FREE']);
   const tree = w.claim('FREE');
+  const stale = good(w.any('revision')).revision;
   good(w.in(tree, 'update', '--evidence', '1=fixture observed', '--if-node', w.node('FREE').nodeRevision));
-  good(w.in(tree, 'claim', 'end', '--pr', 'acme/api#1'));
+  const oldFiles = filesIn(w.plan);
+  const claims = good(w.any('claim', 'list', '--all'));
+  const end = (revision) => w.in(tree, 'claim', 'end', '--pr', 'acme/api#1', '--if-revision', revision);
+  const refused = end(stale);
+  assert.equal(refused.code, 1);
+  assert.match(refused.error.error, /stale revision/);
+  assert.deepEqual(filesIn(w.plan), oldFiles);
+  assert.deepEqual(good(w.any('claim', 'list', '--all')), claims);
+  good(end(good(w.any('revision')).revision));
   assert.equal(w.node('FREE').acceptance[0].reported.text, 'fixture observed');
   assert.deepEqual(w.node('FREE').prs, ['acme/api#1']);
   assert.deepEqual(fs.readFileSync(planFile), gateBytes);
