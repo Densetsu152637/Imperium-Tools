@@ -1,4 +1,6 @@
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
@@ -120,4 +122,64 @@ test('capture indexes a multibyte result above 4096 bytes and skips an expanding
   } finally {
     rmTmp(dir);
   }
+});
+
+const ACL_TIMEOUT_WARNING = 'Doctrine skipped output indexing because the Windows permissions check timed out.';
+const ACL_REFUSED_WARNING = 'Doctrine skipped output indexing because Windows could not verify private index permissions.';
+
+test('capture checks Windows permissions once and reports only a fixed warning on rejection', {
+  skip: process.platform !== 'win32',
+}, (t) => {
+  const dir = makeContextTmp();
+  t.after(() => rmTmp(dir));
+  const env = { IMPERIUM_CONTEXT_DIR: dir };
+  const request = input(path.join(dir, 'project'));
+  const source = 'ordinary output for this capture\n'.repeat(200);
+  const timeout = { error: { code: 'ETIMEDOUT', message: 'private Windows diagnostic' }, status: null };
+  const outcomes = [
+    () => timeout,
+    () => ({ status: 16 }),
+    (budget) => budget > 5000 ? { status: 10 } : timeout,
+    () => ({ status: 16 }),
+  ];
+  let attempt = 0;
+  const spawn = t.mock.method(childProcess, 'spawnSync', (executable, _args, options) => {
+    assert.equal(path.basename(executable).toLowerCase(), 'powershell.exe');
+    assert.ok(options.timeout < 10000);
+    const outcome = outcomes[attempt];
+    attempt += 1;
+    return outcome(options.timeout);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  });
+
+  const warnings = [];
+  const options = { reportPermissionFailure: (warning) => warnings.push(warning) };
+  const captureAttempt = (id) => capture({ ...request, tool_use_id: id }, source, env, 'codex', options);
+  const index = path.join(dir, 'context-index', 'codex');
+
+  assert.equal(captureAttempt('timed-out'), null);
+  assert.deepEqual(warnings, [ACL_TIMEOUT_WARNING]);
+  assert.equal(spawn.mock.callCount(), 1);
+  assert.deepEqual(fs.readdirSync(index), []);
+
+  assert.equal(captureAttempt('untrusted'), null);
+  assert.deepEqual(warnings, [ACL_TIMEOUT_WARNING, ACL_REFUSED_WARNING]);
+  assert.equal(spawn.mock.callCount(), 2);
+  assert.deepEqual(fs.readdirSync(index), []);
+
+  const saved = captureAttempt('slow-and-private');
+  assert.ok(saved?.preview.includes('Indexed tool output'));
+  assert.equal(warnings.length, 2);
+  assert.equal(spawn.mock.callCount(), 3);
+  const stores = fs.readdirSync(index);
+  assert.ok(stores.some((name) => name.includes(saved.key)));
+
+  assert.equal(captureAttempt('untrusted-after-success'), null);
+  assert.deepEqual(warnings, [ACL_TIMEOUT_WARNING, ACL_REFUSED_WARNING, ACL_REFUSED_WARNING]);
+  assert.equal(spawn.mock.callCount(), 4);
+  assert.deepEqual(fs.readdirSync(index), stores);
 });

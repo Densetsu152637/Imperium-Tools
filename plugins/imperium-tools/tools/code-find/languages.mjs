@@ -1,6 +1,7 @@
 // The supported languages, their syntax node kinds, and the source files that are in none of them.
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { extname, join } from 'node:path';
+import { readRepositoryFile } from './repository-path.mjs';
 
 const TS_IDS = ['identifier', 'property_identifier', 'shorthand_property_identifier', 'shorthand_property_identifier_pattern', 'type_identifier'];
 const TS_DECLS = [
@@ -72,12 +73,9 @@ const SKIPPED = new Set(['.git', 'node_modules', 'target', 'dist', 'build', 'ven
 
 /** Folder names that the root's .gitignore lists plainly; enough to keep this count from naming ignored output. */
 const ignoredNames = (root) => {
-  try {
-    const lines = readFileSync(join(root, '.gitignore'), 'utf8').split('\n').map((line) => line.trim().replace(/^\/|\/$/g, ''));
-    return lines.filter((line) => line && !/[*?![\]#/]/.test(line));
-  } catch {
-    return [];
-  }
+  const text = readRepositoryFile(root, '.', '.gitignore') ?? '';
+  const lines = text.split('\n').map((line) => line.trim().replace(/^\/|\/$/g, ''));
+  return lines.filter((line) => line && !/[*?![\]#/]/.test(line));
 };
 
 /** The files under `start`, build and dependency folders left out. Links are not followed. */

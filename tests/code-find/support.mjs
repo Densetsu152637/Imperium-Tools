@@ -24,7 +24,13 @@ export const keyOf = (args, cwd) => JSON.stringify([basename(cwd), ...args.filte
 export const replay = () => {
   const recorded = existsSync(RECORDING) ? JSON.parse(readFileSync(RECORDING, 'utf8')) : {};
   return (program, args, { cwd }) => {
-    const stdout = recorded[keyOf(args, cwd)];
+    const inlineIndex = args.indexOf('--inline-rules') + 1;
+    const rules = inlineIndex ? args[inlineIndex].split('\n---\n') : [];
+    const legacy = rules.filter((rule) => JSON.parse(rule).id !== 'pathmod-Rust');
+    const original = inlineIndex && legacy.length !== rules.length ? args.with(inlineIndex, legacy.join('\n---\n')) : args;
+    // The fixture recordings predate coverage queries. Live tests exercise both new rules.
+    const coverage = rules.length && rules.every((rule) => JSON.parse(rule).id.startsWith('gap-'));
+    const stdout = recorded[keyOf(args, cwd)] ?? recorded[keyOf(original, cwd)] ?? (coverage ? '' : undefined);
     if (stdout === undefined) throw new Error('no recording for this engine call: run tests/code-find/record.mjs');
     return { status: 0, stdout, stderr: '' };
   };

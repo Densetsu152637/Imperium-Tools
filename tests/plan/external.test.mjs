@@ -40,7 +40,7 @@ function fixture(t) {
   engine.commit();
   const game = repo('game');
   game.ok('add', 'level', '--title', 'Level', '--size', 'large');
-  return { tmp, env, engine, game };
+  return { tmp, env, engine, game, makeRepo: repo };
 }
 
 const DECLARE = ['external', 'add', 'engine', '--repo', 'acme/engine', '--path', 'docs/plan'];
@@ -115,6 +115,128 @@ test('check: a missing node is an error, an alias is followed, a cycle through b
   const cycle = errors(game).find((f) => f.code === 'external-cycle');
   assert.match(cycle?.message ?? '', /engine:mixer/);
   assert.match(cycle.message, /level/);
+});
+
+test('offline strict, ready, claim and view agree on linked cycles and missing inputs', (t) => {
+  const { game, engine, tmp } = fixture(t);
+  const revision = (repo) => repo.ok('revision').value;
+  game.ok('migrate', '--if-revision', revision(game));
+  game.ok(...DECLARE);
+  game.ok('external', 'link', 'engine', engine.root);
+  game.ok('add', 'build', '--title', 'Build', '--kind', 'task', '--status', 'done', '--depends', 'engine:audio');
+  game.ok('set', 'level', '--accept', 'Verify output', '--requires', 'producer:build', '--if-revision', revision(game));
+  assert.deepEqual(JSON.parse(ready(game).value), ['level']);
+
+  engine.ok('migrate', '--if-revision', revision(engine));
+  engine.ok('external', 'add', 'mygame', '--repo', 'acme/game', '--path', 'docs/plan');
+  engine.ok('add', 'bridge', '--title', 'Bridge', '--depends', 'mygame:level');
+  engine.ok('set', 'audio', '--accept', 'Use the bridge', '--requires', 'producer:bridge', '--if-revision', revision(engine));
+  engine.commit();
+  game.ok('add', 'missing', '--title', 'Missing input', '--kind', 'task', '--depends', 'engine:absent');
+  game.commit();
+
+  const result = game.ok('check', '--strict', '--json');
+  assert.equal(result.code, 1);
+  const strict = JSON.parse(result.value);
+  const cycle = strict.findings.find((item) => item.code === 'external-cycle' && item.id === 'level' && item.check === 1);
+  assert.deepEqual(cycle.path, ['level', 'build', 'engine:audio', 'engine:bridge', 'level']);
+  const missing = strict.findings.filter(({ code }) => code === 'external-missing');
+  assert.equal(missing.length, 1);
+  const rendered = JSON.parse(game.ok('view', '--out', path.join(tmp, 'linked-errors.html'), '--json').value);
+  const notice = rendered.notices.join('\n');
+  assert.ok(notice.includes(`The plan has ${strict.errors} error(s)`));
+  assert.ok(notice.includes(missing[0].message));
+  assert.deepEqual(JSON.parse(ready(game).value), []);
+  const claim = game.call(['claim', 'take', 'level', '--worktree', game.root]);
+  assert.equal(claim.ok, false);
+  assert.match(claim.error, /level check 1.*engine:bridge/);
+});
+
+test('the same repository and folder on another branch use that branch’s facts before a real return edge', (t) => {
+  const { game, engine, env, tmp } = fixture(t);
+  game.ok('set', 'level', 'status', 'done', '--force', '--note', 'ready on the release branch');
+  game.commit();
+  git(game.root, 'branch', 'release/fixture');
+  git(game.root, 'tag', 'main');
+  game.ok('set', 'level', 'status', 'pending');
+  game.ok('migrate', '--if-revision', game.ok('revision').value);
+  game.ok(...DECLARE);
+  game.ok('external', 'add', 'release', '--repo', 'Acme/Game', '--path', 'docs/plan', '--branch', 'release/fixture');
+  game.ok('external', 'link', 'engine', engine.root);
+  game.ok('external', 'link', 'release', game.root);
+  engine.ok('external', 'add', 'release', '--repo', 'ACME/GAME', '--path', 'docs/plan', '--branch', 'release/fixture');
+  engine.ok('dep', 'add', 'audio', 'release:level');
+  engine.commit();
+  game.ok('add', 'build', '--title', 'Build', '--kind', 'task', '--status', 'done', '--depends', 'engine:audio');
+  game.ok('set', 'level', '--accept', 'Verify output', '--requires', 'producer:build');
+  game.commit();
+  assert.deepEqual(JSON.parse(ready(game).value), ['level']);
+  assert.equal(game.ok('check', '--strict', '--json').code, 0);
+
+  const live = path.join(tmp, 'live-game');
+  game.ok('live', 'init', '--name', 'test-game', '--dir', live, '--base', 'main');
+  const liveReady = () => run(['ready', '--json', '--plan', '@test-game'], { env, cwd: game.root });
+  assert.deepEqual(JSON.parse(liveReady().value), ['level']);
+
+  engine.ok('external', 'add', 'main-game', '--repo', 'ACME/GAME', '--path', 'docs/plan', '--branch', 'main');
+  engine.ok('dep', 'add', 'audio', 'main-game:level');
+  engine.commit();
+  const found = errors(game).find((item) => item.code === 'external-cycle' && item.check === 1);
+  assert.deepEqual(found.path, ['level', 'build', 'engine:audio', 'level']);
+  assert.deepEqual(JSON.parse(ready(game).value), []);
+  assert.deepEqual(JSON.parse(liveReady().value), []);
+});
+
+test('a third declared plan with a differently cased address closes the offline cycle and appears in view', (t) => {
+  const { tmp, game, engine, makeRepo } = fixture(t);
+  const library = makeRepo('library');
+  library.ok('external', 'add', 'game', '--repo', 'ACME/GAME', '--path', 'docs/plan');
+  library.ok('add', 'asset', '--title', 'Asset', '--depends', 'game:level');
+  library.commit();
+  engine.ok('external', 'add', 'assets', '--repo', 'aCmE/LiBrArY', '--path', 'docs/plan');
+  engine.ok('dep', 'add', 'audio', 'assets:asset');
+  engine.commit();
+
+  game.ok('migrate', '--if-revision', game.ok('revision').value);
+  game.ok(...DECLARE);
+  game.ok('external', 'add', 'library', '--repo', 'Acme/Library', '--path', 'docs/plan');
+  game.ok('external', 'link', 'engine', engine.root);
+  game.ok('external', 'link', 'library', library.root);
+  game.ok('add', 'build', '--title', 'Build', '--kind', 'task', '--status', 'done', '--depends', 'engine:render');
+  game.ok('set', 'level', '--accept', 'Verify output', '--requires', 'producer:build');
+  game.commit();
+  engine.ok('dep', 'add', 'render', 'audio');
+  engine.commit();
+
+  const cycle = 'level -> build -> engine:render -> engine:audio -> library:asset -> level';
+  const strict = game.ok('check', '--strict', '--json');
+  assert.equal(strict.code, 1);
+  assert.ok(JSON.parse(strict.value).findings.some((item) => item.code === 'external-cycle' && item.check === 1 && item.path.join(' -> ') === cycle));
+  assert.deepEqual(JSON.parse(ready(game).value), []);
+  const claim = game.call(['claim', 'take', 'level', '--worktree', game.root]);
+  assert.match(claim.error, /level check 1.*library:asset/);
+  const out = game.ok('view', '--out', path.join(tmp, 'plan.html'), '--json');
+  assert.ok(JSON.parse(out.value).notices.some((notice) => notice.includes(cycle)));
+});
+
+test('a Markdown import that completes a linked acceptance cycle writes no plan or revision files', (t) => {
+  const { tmp, game, engine } = fixture(t);
+  game.ok('migrate', '--if-revision', game.ok('revision').value);
+  game.ok(...DECLARE);
+  game.ok('external', 'link', 'engine', engine.root);
+  game.ok('set', 'level', '--accept', 'Verify output', '--requires', 'producer:build');
+  engine.ok('external', 'add', 'game', '--repo', 'ACME/GAME', '--path', 'docs/plan');
+  engine.ok('dep', 'add', 'audio', 'game:level');
+  engine.commit();
+
+  const md = path.join(tmp, 'staged.md');
+  fs.writeFileSync(md, ['# Plan', '', '## Stage 1', '', '| ID | Status | Depends on |', '| -- | ------ | ---------- |', '| build | pending | engine:audio |', ''].join('\n'));
+  const bytes = () => [fs.readFileSync(path.join(game.dir, 'plan.json')), fs.readFileSync(path.join(game.dir, 'nodes', 'level.json')), fs.readdirSync(path.join(game.dir, 'nodes'))];
+  const before = bytes();
+  const failed = game.call(['import-md', md]);
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /cycle.*engine:audio.*nothing was imported/);
+  assert.deepEqual(bytes(), before);
 });
 
 test('refresh: facts from the linked checkout or gh are stored, used with their age, and nothing else is read', (t) => {

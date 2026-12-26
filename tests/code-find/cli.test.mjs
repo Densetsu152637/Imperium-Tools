@@ -2,15 +2,25 @@
 // except where a test is marked live.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, join, parse } from 'node:path';
+import { basename, delimiter, dirname, join, parse, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { locate, openEngine, spawnEngine } from '../../plugins/imperium-tools/tools/code-find/engine.mjs';
+import { dependencyImportName, localDependencies } from '../../plugins/imperium-tools/tools/code-find/cargo-dependencies.mjs';
+import { insideCanonicalRoot, pathSlashes, readRepositoryFile, repositoryPath } from '../../plugins/imperium-tools/tools/code-find/repository-path.mjs';
+import { rustModuleGraph, rustUses } from '../../plugins/imperium-tools/tools/code-find/rust-imports.mjs';
 import { main } from '../../plugins/imperium-tools/tools/code-find.mjs';
 import { findProgram } from '../../plugins/imperium-tools/tools/find-program.mjs';
 import { ask, FIXTURES, realEngine, replay } from './support.mjs';
+
+test('path containment compares canonical Windows folder names with their actual case', () => {
+  const root = 'C:\\work\\Code';
+  assert.equal(insideCanonicalRoot(root, 'C:\\work\\Code\\src\\lib.rs', '\\'), true);
+  assert.equal(insideCanonicalRoot(root, 'C:\\work\\code\\src\\lib.rs', '\\'), false);
+  assert.equal(insideCanonicalRoot(root, 'C:\\work\\Code-old\\src\\lib.rs', '\\'), false);
+});
 
 const TOOL = fileURLToPath(new URL('../../plugins/imperium-tools/tools/code-find.mjs', import.meta.url));
 const RUST = join(FIXTURES, 'rust');
@@ -24,6 +34,73 @@ const file = (folder, name, content = '') => {
   writeFileSync(join(folder, name), content);
   return join(folder, name);
 };
+test('repository path spelling converts only native separators', () => {
+  assert.equal(pathSlashes(String.raw`src\..\literal.rs`, '/'), String.raw`src\..\literal.rs`);
+  assert.equal(pathSlashes(String.raw`src\literal.rs`, '\\'), 'src/literal.rs');
+});
+
+test('the Cargo library name and the explicit local alias each apply in their importer', (t) => {
+  const root = temporary(t);
+  file(root, 'core/Cargo.toml', '[package]\nname = "local-core"\n[lib]\nname = "core_api"\n');
+  file(root, 'plain/Cargo.toml', '[dependencies]\nlocal-core = { path = "../core" }\n');
+  file(root, 'renamed/Cargo.toml', '[dependencies]\ncore-alias = { package = "local-core", path = "../core" }\n');
+  const names = (pkg) => localDependencies(root, pkg).map((dep) => dependencyImportName(root, dep));
+  assert.deepEqual(names('plain'), ['core_api']);
+  assert.deepEqual(names('renamed'), ['core_alias']);
+});
+
+test('a local Cargo alias shadows another package library with the same name', (t) => {
+  const root = temporary(t);
+  const importer = file(root, 'app/Cargo.toml', '[package]\nname = "app"\n[dependencies]\ncore = { package = "core-provider", path = "../provider" }\n');
+  file(root, 'provider/Cargo.toml', '[package]\nname = "core-provider"\n');
+  file(root, 'unrelated/Cargo.toml', '[package]\nname = "unrelated"\n[lib]\nname = "core"\n');
+  const declaration = 'pub mod api;';
+  const modules = ['provider', 'unrelated'].map((pkg) => {
+    const path = pkg + '/src/lib.rs';
+    file(root, path, declaration + '\n');
+    file(root, pkg + '/src/api.rs', 'pub fn run() {}\n');
+    return { path, text: declaration, start: 0, rule: 'mod' };
+  });
+  const use = { path: 'app/src/main.rs', text: 'use core::api::run;', inline: [], rule: 'use' };
+  file(root, use.path, use.text + '\n');
+  const graph = rustModuleGraph(root, modules);
+  const refersTo = (pkg) => rustUses(root, pkg + '/src/api.rs', false, graph)(use);
+
+  assert.equal(refersTo('provider'), true);
+  assert.equal(refersTo('unrelated'), false);
+  writeFileSync(importer, '[package]\nname = "app"\n');
+  assert.equal(refersTo('unrelated'), true);
+});
+
+test('repository reads refuse a path redirected outside the root', (t) => {
+  const root = temporary(t);
+  const outside = temporary(t, 'code-find-outside-');
+  file(root, 'inside.txt', 'inside');
+  file(outside, 'outside.txt', 'outside');
+  symlinkSync(outside, join(root, 'link'), 'junction');
+  assert.equal(readRepositoryFile(root, '.', 'inside.txt'), 'inside');
+  assert.equal(readRepositoryFile(root, '.', 'link/outside.txt'), null);
+  assert.equal(readRepositoryFile(root, '.', relative(root, join(outside, 'outside.txt'))), null);
+});
+
+test('repository reads accept a differently cased spelling of the Windows root', { skip: process.platform !== 'win32' }, (t) => {
+  const root = temporary(t);
+  const alias = join(dirname(root), basename(root).replace('code find ', 'CODE FIND '));
+  if (!existsSync(alias)) {
+    t.skip('the test volume distinguishes directory case');
+    return;
+  }
+  file(root, 'src/Library.rs', 'inside');
+  const outside = temporary(t, 'code-find-outside-');
+  file(outside, 'outside.rs', 'outside');
+  symlinkSync(outside, join(root, 'link'), 'junction');
+
+  assert.equal(repositoryPath(alias, 'src', 'library.rs'), 'src/Library.rs');
+  assert.equal(readRepositoryFile(alias, 'src', 'library.rs'), 'inside');
+  assert.equal(readRepositoryFile(alias, '.', 'link/outside.rs'), null);
+  assert.equal(readRepositoryFile(alias, '.', relative(root, join(outside, 'outside.rs'))), null);
+});
+
 const program = (folder, name) => {
   const path = file(folder, name);
   chmodSync(path, 0o755);
@@ -148,12 +225,6 @@ test('a name that only a module carries is said to be one, with what the module 
   assert.doesNotMatch(ask(RUST, 'def run', { json: false }).out, /only a module/);
 });
 
-test('a Rust file nothing imports is said to be possibly reached through #[path]', (t) => {
-  const run = ask(join(FIXTURES, 'twins-rust'), 'importers crates/two/src/check.rs', { exec: version('0.51.4'), json: false });
-  assert.equal(run.code, 1);
-  assert.match(run.out, /A module reached through `#\[path\]` is not followed\./);
-});
-
 test('an empty answer says what was searched and that text search may find more', () => {
   const run = ask(RUST, 'def nothing', { exec: version('0.51.4'), json: false });
   assert.equal(run.code, 1);
@@ -262,7 +333,7 @@ test('the engine gets an explicit project file and no rewrite option', () => {
     return replay()(path, args, options);
   };
   ask(RUST, 'callers check', { exec });
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   for (const args of calls.slice(1)) {
     assert.match(args[args.indexOf('-c') + 1], /code-find[\\/]sgconfig\.yml$/);
     assert.equal(args[args.indexOf('--custom-languages') + 1], 'ignore');
@@ -304,4 +375,145 @@ test('live: --in and --lang narrow the search', { skip }, () => {
   const paths = (extra) => JSON.parse(ask(RUST, 'callers check', { exec: spawnEngine, program: real, extra }).out).results.map(({ path }) => path);
   assert.deepEqual([...new Set(paths(['--in', 'src/store']))], ['src/store/mod.rs']);
   assert.deepEqual(paths(['--lang', 'python']), []);
+});
+
+test('live: an inherited dependency rename resolves to the workspace package', { skip }, (t) => {
+  const root = temporary(t);
+  file(root, 'Cargo.toml', '[workspace]\nmembers = ["app", "core"]\n[workspace.dependencies]\nshared-core = { "pack\\u0061ge" = "example-core", "path" = "\\u0063ore" }\nremote-core = { package = "example-core", version = "0.1.0" }\n');
+  file(root, 'app/Cargo.toml', '[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nshared-core = { "workspace" = true }\nremote-core.workspace = true\n');
+  file(root, 'core/Cargo.toml', '[package]\nname = "example-core"\nversion = "0.1.0"\n');
+  file(root, 'core/src/lib.rs', 'pub mod api;\n');
+  file(root, 'core/src/api.rs', 'pub fn run() {}\n');
+  file(root, 'app/src/main.rs', 'use shared_core::api::run;\nuse remote_core::api::run as remote;\nfn main() { run(); remote(); }\n');
+
+  const run = ask(root, 'importers core/src/api.rs', { exec: spawnEngine, program: real });
+  assert.equal(run.code, 0, run.error || run.out);
+  assert.deepEqual(JSON.parse(run.out).results.map(({ path, line }) => [path, line]), [
+    ['app/src/main.rs', 1], ['core/src/lib.rs', 1],
+  ]);
+});
+
+test('live: a Rust path attribute associates the declared module name with its source file', { skip }, (t) => {
+  const root = temporary(t);
+  file(root, 'src/lib.rs', '#[path = "platform/\\x73elected.rs"]\nmod r#type;\nmod caller;\n');
+  file(root, 'src/platform/selected.rs', 'pub fn run() {}\n');
+  file(root, 'src/type.rs', 'pub fn run() {}\n');
+  file(root, 'src/caller.rs', 'use crate::{r#type::run};\n');
+
+  const options = { exec: spawnEngine, program: real };
+  const run = ask(root, 'importers src/platform/selected.rs', options);
+  assert.equal(run.code, 0, run.error || run.out);
+  assert.deepEqual(JSON.parse(run.out).results.map(({ path, line }) => [path, line]), [
+    ['src/caller.rs', 1], ['src/lib.rs', 2],
+  ]);
+  assert.equal(ask(root, 'importers src/type.rs', options).code, 1);
+  file(root, 'unrelated/broken.rs', 'fn @@@ {\n');
+  const calls = [];
+  const exec = (program, args, settings) => {
+    calls.push(args);
+    return spawnEngine(program, args, settings);
+  };
+  const scoped = ask(root, 'importers src/platform/selected.rs', { ...options, exec, extra: ['--in', 'src/caller.rs'] });
+  assert.equal(scoped.code, 0, scoped.error || scoped.out);
+  assert.deepEqual(JSON.parse(scoped.out).results.map(({ path }) => path), ['src/caller.rs']);
+  const useScans = calls.filter((args) => args.some((value) => value.includes('"id":"use-Rust"')));
+  assert.equal(useScans.length, 1);
+  assert.equal(useScans[0].at(-1), 'src/caller.rs');
+  assert.ok(!calls.some((args) => args.at(-1) === '.'), JSON.stringify(calls));
+  file(root, 'src/lib.rs', '#[path = "platform/selected.rs"]\nmod r#type;\nmod caller;\nfn @@@ {\n');
+  const partial = ask(root, 'importers src/platform/selected.rs', { ...options, extra: ['--in', 'src/caller.rs'] });
+  assert.equal(partial.code, 3, partial.error || partial.out);
+  assert.ok(JSON.parse(partial.out).notes.some((note) => /PARTIAL: .*src\/lib\.rs/.test(note)));
+});
+
+for (const renamed of [true, false]) test('live: scoped imports find a relocated dependency by ' + (renamed ? 'its Cargo alias' : 'its library target name'), { skip }, (t) => {
+  const root = temporary(t);
+  const importer = 'app/src/main.rs';
+  const library = '-core/src/lib.rs';
+  const target = 'shared/backend.rs';
+  file(root, target, 'pub fn run() {}\n');
+  file(root, '-core/Cargo.toml', '[package]\nname = "local-core"\nversion = "0.1.0"\n[lib]\nname = "core_api"\n');
+  const alternative = (actual, variant) =>
+    process.platform === 'win32' && existsSync(join(root, variant)) ? variant : actual;
+  const dependencyPath = alternative('-core', '-CoRe');
+  const modulePath = alternative(target, 'shared/BACKEND.rs');
+  file(root, 'Cargo.toml', [
+    '[workspace]',
+    'members = ["app", "-core"]',
+    '[workspace.dependencies]',
+    renamed ? 'core-alias = { package = "local-core", path = "' + dependencyPath + '" }' : '',
+  ].join('\n'));
+  const dependency = renamed ? 'core-alias.workspace = true' : 'local-core = { path = "../' + dependencyPath + '" }';
+  file(root, 'app/Cargo.toml', '[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\n' + dependency + '\n');
+  file(root, library, '#[path = "../../' + modulePath + '"]\npub mod backend;\n');
+  const name = renamed ? 'core_alias' : 'core_api';
+  file(root, importer, 'use ' + name + '::backend::run;\nfn main() { run(); }\n');
+
+  const options = { exec: spawnEngine, program: real };
+  const question = 'importers ' + target;
+  const unscoped = ask(root, question, options);
+  assert.equal(unscoped.code, 0, unscoped.error || unscoped.out);
+  const all = JSON.parse(unscoped.out).results;
+  assert.deepEqual(all.map(({ path }) => path), [library, importer]);
+  const scoped = ask(root, question, { ...options, extra: ['--in', importer] });
+  assert.equal(scoped.code, 0, scoped.error || scoped.out);
+  assert.deepEqual(JSON.parse(scoped.out).results, all.filter(({ path }) => path === importer));
+});
+
+test('live: scoped Rust metadata preserves literal POSIX path backslashes', { skip: skip || process.platform === 'win32' }, (t) => {
+  const parent = temporary(t);
+  const root = join(parent, 'repo');
+  const literal = String.raw`..\..\module.rs`;
+  const target = 'src/' + literal;
+  file(parent, 'module.rs', 'fn @@@ {\n');
+  file(root, target, 'pub fn run() {}\n');
+  file(root, 'src/lib.rs', '#[path = r"' + literal + '"]\nmod backend;\nmod caller;\n');
+  file(root, 'src/caller.rs', 'use crate::backend::run;\n');
+  assert.equal(repositoryPath(root, 'src', literal), target);
+  const paths = [];
+  const exec = (program, args, settings) => {
+    if (args[0] === 'scan') paths.push(...args.slice(args.indexOf('-j') + 2));
+    return spawnEngine(program, args, settings);
+  };
+  const run = ask(root, 'importers ' + target, { exec, program: real, extra: ['--in', 'src/caller.rs'] });
+  assert.equal(run.code, 0, run.error || run.out);
+  assert.deepEqual(JSON.parse(run.out).results.map(({ path }) => path), ['src/caller.rs']);
+  assert.ok(paths.includes(target), JSON.stringify(paths));
+  assert.ok(paths.every((path) => repositoryPath(root, '.', path) !== null), JSON.stringify(paths));
+});
+
+test('live: a syntax error names the affected file and marks an answer partial', { skip }, (t) => {
+  const root = temporary(t);
+  file(root, 'good.rs', 'fn target() {}\n');
+  file(root, 'broken.rs', 'fn @@@ {\n');
+  const options = { exec: spawnEngine, program: real };
+  const run = ask(root, 'def target', options);
+  assert.equal(run.code, 3, run.error || run.out);
+  const answer = JSON.parse(run.out);
+  assert.equal(answer.partial, true);
+  assert.deepEqual(answer.results.map(({ path }) => path), ['good.rs']);
+  assert.ok(answer.notes.some((note) => /pars/i.test(note) && note.includes('broken.rs')), answer.notes.join('\n'));
+  assert.match(ask(root, 'def target', { ...options, json: false }).out, /PARTIAL: .*broken\.rs/i);
+  assert.equal(ask(root, 'def target', { ...options, extra: ['--in', 'good.rs'] }).code, 0);
+});
+
+test('live: path attributes cannot select a module outside the repository', { skip }, (t) => {
+  const outside = temporary(t, 'code-find-outside-');
+  file(outside, 'module.rs', 'pub fn run() {}\n');
+  const root = temporary(t);
+  symlinkSync(outside, join(root, 'link'), 'junction');
+  const relativeOutside = relative(join(root, 'src'), outside).replaceAll('\\', '/');
+  file(root, 'src/lib.rs', [
+    '#[path = "../link/module.rs"]',
+    'mod linked;',
+    '#[path = "' + relativeOutside + '/module.rs"]',
+    'mod escaped;',
+    'use crate::{linked, escaped};',
+  ].join('\n'));
+  file(root, 'src/linked.rs', 'pub fn run() {}\n');
+  file(root, 'src/escaped.rs', 'pub fn run() {}\n');
+  for (const name of ['linked', 'escaped']) {
+    const run = ask(root, 'importers src/' + name + '.rs', { exec: spawnEngine, program: real });
+    assert.equal(run.code, 1, run.error || run.out);
+  }
 });

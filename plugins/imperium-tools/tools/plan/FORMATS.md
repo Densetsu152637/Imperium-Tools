@@ -23,11 +23,10 @@ A change to the lock would let two copies write at once. It needs its own plan a
 
 ## Plan files
 
-- `plan.json` and `nodes/<id-slug>.json`: UTF-8 JSON with sorted keys, two-space indent, LF and a final newline. The schema version is `schema` in `plan.json`, now `1`.
-- **Reading:** a tool with plan schema N reads N and N-1. Only schema 1 exists, so the code for this comes with the first bump.
-- **Writing:** editing an N-1 plan keeps it at N-1. A command that needs a new field says to run `plan.mjs migrate`.
-- **Migration:** only the explicit `migrate` command, with `--dry-run`, run once every copy that uses the plan can read N. The command comes with the first bump.
-- A tool refuses a newer plan with a message and changes nothing.
+- `plan.json` and `nodes/<id-slug>.json` use UTF-8 JSON, sorted keys, two-space indent, LF and a final newline. The `schema` in `plan.json` is 1 for new plans. The tool reads schemas 1 and 2.
+- Edits keep the plan at its current schema. Acceptance requirements and the artifact registry require schema 2. Update every copy that schedules or writes the plan before running `migrate --dry-run` and then `migrate --if-revision <revision>`.
+- Schema 2 acceptance items may add `requires`, an array of `{ "producer": "<node ID>" }` or `{ "artifact": "<name>", "version": "<exact version>" }`. An explicitly empty array classifies the item as independent. Omission keeps legacy review semantics. `plan.json` may add `artifacts`, an array of `{ "artifact": "<name>", "version": "<exact version>", "producer": "<node ID>" }` records with optional `retired: true`.
+- Older copies refuse to schedule or edit a newer plan. The lock, transaction, live history and claim-store formats are independent of the plan schema.
 
 ## Claim store
 
@@ -44,9 +43,12 @@ One SQLite file per plan, `<key>.sqlite` in `~/.imperium-tools/plan-state/`, or 
 
 ## Live plans
 
-- **Registry:** `live.json` in the same folder: `{ "format": 1, "plans": { "<key>": { "name", "worktree", "plan", "base" } } }`. Written by rename under a lock file `.plan.lock` in that folder, which follows the rules of the plan lock.
-- **Marker:** `plan-live.json` in the private Git folder of the live worktree: `{ "format": 1, "key", "inside", "name", "worktree", "plan", "base" }`, where `inside` is the plan's path in the repository. A plan with a marker that the registry does not know refuses every write, and so do the copies of the same plan in other worktrees of that repository.
-- **Publish lock:** `<key>.publish.lock` beside the claim store, with the content and the recovery of the plan lock. `publish`, `live adopt` and `history --verify` hold it from the first step to the last. The plan lock is never held while the network is used.
+- **Registry.** `live.json` in the state folder has `format: 1` and a `plans` object keyed by the plan key. Every entry has `name`, `worktree`, `plan` and `base`. A primary entry adds `mode: "primary"`, `branch: "refs/heads/main"` and `auditBase`, the original detached HEAD commit. Its `base` is `main`. The tool replaces the registry by rename under the state folder’s `.plan.lock`.
+- **Detached marker.** A format-1 `plan-live.json` in the linked worktree’s private Git folder has `key`, `inside`, `name`, `worktree`, `plan` and `base`. The `inside` field is the repository-relative plan folder.
+- **Primary marker.** A format-2 `plan-live.json` in the repository’s common Git directory has `planKey`, `inside` and the primary registry entry’s fields. It protects the same relative graph folder in linked worktrees even without the registry. Writing the canonical graph requires the matching primary entry, marker, computed key and checked-out branch.
+- **Retired marker.** After cutover begins the detached worktree’s marker uses format 3. It keeps the original detached marker’s location fields, uses `planKey` in place of `key`, and adds `primaryPlan` and `primaryAuditBase`. Both primary and retired markers omit the authorizing legacy `key`. A stale registry that names the detached copy cannot authorize a write or publication.
+- **Cutover order.** Under the registry, publish and two graph locks, compare the copies and check active claims against their linked worktrees. Verify that the primary graph, its scoped Git index and its Git-normalized working bytes match the commit on local main. Then replace the detached marker, install the primary marker and switch the registry in that order. If interrupted, retry against the same state and graph bytes. Restore the primary entry after a completed switch. [Primary checkout recovery](primary.md#registry-recovery).
+- **Publish lock.** `<key>.publish.lock` beside the claim store follows the plan lock format and recovery rules. `publish`, `live adopt` and `history --verify` hold it throughout. The graph lock is released before remote operations.
 - **Batches:** `refs/plan/batches/<name>/<n>` in the plan's repository points at the commit of a batch, the highest `n` at the newest. They are local and never pushed under that name. The ref is written in one transaction with `HEAD`, before the push. A new batch that is to be pushed replaces the refs before it. When `HEAD` moves, the refs before it go to `refs/plan/batches-settled/<name>/<n>`: their contents have had their time, but the end of the batch branch may be one of them. That end always has one of these refs or is below the newest batch. A content on the target branch counts as our own arrival if one of these commits, or an earlier one below them in the same pull request, changed that file to exactly that content, has the `HEAD` of the live worktree as its first parent, and is no older batch than one whose content was there before. Without the refs, `publish` asks. `refs/plan/batch-ends`, `batch-begun` and `batch-unclear` of release 0.2.0 are not used any more.
 - **Digest of a question:** the first 12 characters of the SHA-256 of the JSON list `[[<file>, <blob ID on the target branch or null>, <blob ID in the live plan or null>], ...]`, in the order of the IDs that were shown.
 - **Batch commit:** the first parent is the target branch. The second, if there is one, is the earlier end of `plan/<name>-batch`, so a normal push is enough. The `HEAD` of the live worktree is the commit of the target branch at the last publish.
