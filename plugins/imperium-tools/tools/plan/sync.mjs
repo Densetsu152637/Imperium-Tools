@@ -343,13 +343,16 @@ export function completeCommand(ctx, pos, f) {
   return judged(ctx, pos[1], (s, k) => complete(s, pos[1], { prs: f.prs && csv(f.prs), revert: last(f, 'revert-cleared'), note: last(f, 'note') }, k.facts, ctx.now));
 }
 
-/** Record the pull requests on every open member of a forest, all or none. `accept` stays one node at a time. */
+/** Record the pull requests on every open member of a forest, all of them in review, or on none. `accept` stays one node at a time. */
 function completeForest(ctx, forest, f) {
   return editing(ctx, (state) => {
     const members = state.plan.forests && membersOf(state.plan, state.nodes).get(forest);
     if (!members) return err(`no forest ${forest}`);
     const open = members.filter((n) => n.status !== 'done');
     if (!open.length) return err(`forest ${forest} has no open member`);
+    // A member that was never built must not count as delivered, or what depends on it is released.
+    const unbuilt = open.filter((n) => n.status !== 'in review');
+    if (unbuilt.length) return err(`nothing was recorded: every open member of ${forest} has to be in review, but ${unbuilt.map((n) => `${n.id} is ${n.status}`).join(', ')}`);
     const facts = known(ctx, state);
     if (!facts.ok) return facts;
     const texts = [];

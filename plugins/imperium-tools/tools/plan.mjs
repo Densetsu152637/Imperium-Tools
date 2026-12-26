@@ -277,8 +277,8 @@ const COMMANDS = {
     const done = extra.requires !== undefined || readPlanDoc(ctx.dir)?.forests ? editingSchedule(ctx, edit)
       : groupChange ? editingScheduleGroup(ctx, id, edit) : editingNode(ctx, id, edit);
     if (!done.ok || !f.pr || !ctx.live) return done;
-    const ended = handInFor(ctx, id);
-    const note = !ended.ok ? ended.error : ended.value ? `this ended the claim of ${ended.value.holder}` : null;
+    const ended = handInFor(ctx, id, f.pr);
+    const note = !ended.ok ? ended.error : ended.value ? ended.value.kept ?? `this ended the claim of ${ended.value.holder}` : null;
     return ok({ ...done.value, notes: note ? [note] : [] });
   },
   'replace-check': replaceCheckCommand,

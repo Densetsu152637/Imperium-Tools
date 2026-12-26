@@ -392,10 +392,13 @@ Every edit needs `--if-revision` and is entered in the revision log. An edit tha
 
 | Command | Does |
 |---|---|
-| `ready --forests [--running F,...]` | Forests that can start now, the one with the longest remaining chain behind it first: nodes in build order, files, parent forests, how many running forests share a file with it, and what it unblocks. Claimed forests count as running. No file gets more than `forests.shareLimit` running and listed writers. |
+| `ready --forests [--running F,...]` | Forests that can start now, the one with the longest remaining chain behind it first: nodes in build order, files, parent forests, how many running forests share a file with it, and what it unblocks. Claimed forests count as running, and so do forests in progress, in review or with an unmerged pull request. A forest whose open members all have a pull request that is not closed is not listed. No file gets more than `forests.shareLimit` running and listed writers. |
 | `claim take --forest <F>` | One claim for the worktree over every open member, or none. A dependency inside the forest does not hold it back. The branch is the forest's `branch`, else `forest/<f>`. |
-| `claim takeover --forest <F> --note <why>` | Hand-over to a fresh agent, in the same folder or another. `claim renew` shows the current member, the note and that member's latest notes. |
+| `claim takeover --forest <F> --note <why>` | Hand-over to a fresh agent, in the same folder or another. It is refused while somebody worked in the claim's folder in the last 15 minutes: stop that agent first, then add `--force`. In the same folder, `update` and `claim end` are refused until `claim renew` ran. `claim renew` shows the current member, the note and that member's latest notes. |
 | `update --node <ID> ...` | Report about one member; later updates without `--node` go to the same one. `--check` and `--if-node` need `--node`. |
-| `claim end --pr <ref>`, `complete --forest <F> --prs <ref,...>` | Record the pull request on every open member. `accept` stays one node at a time. |
+| `claim end --pr <ref>`, `complete --forest <F> --prs <ref,...>` | Record the pull request on every open member. `complete --forest` is refused unless every open member is in review. `accept` stays one node at a time. |
+| `set <member> --pr <ref>` | In a live plan this ends a forest claim only when every open member it covers records that pull request; otherwise the claim stays and a note says so. |
+
+After `claim reset`, `claim reconcile` also looks for the forest's branch (`branch`, else `forest/<f>`), so work on a forest is seen.
 
 A plain `claim take <ID>` keeps the usual readiness rules, also for a forest member, and plain `ready` marks the forest of each row.

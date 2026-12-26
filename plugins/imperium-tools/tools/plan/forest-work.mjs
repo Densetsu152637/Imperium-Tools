@@ -35,11 +35,20 @@ export function readyForests(ctx, state, running, { repos = [] } = {}) {
   const children = new Map([...open.keys()].map((id) => [id, [...links].filter(([, parents]) => parents.has(id)).map(([child]) => child)]));
   const depth = chains(children, (id) => open.has(id));
   const claimed = new Set([...context.value.claims.keys()].map((id) => nodes.get(id)?.forest).filter(Boolean));
-  const busy = [...new Set([...running, ...claimed])].filter((id) => open.has(id));
+  /** The pull requests of a node that are not closed, recorded or matched. One that was never read counts as open. */
+  const pullsOf = (node) => {
+    const match = context.value.matches.byNode.get(node.id);
+    const stateOf = new Map([...match.recorded, ...match.matched].map((x) => [x.ref, x.pull.state]));
+    const foreign = new Set(match.foreign.map((x) => x.ref));
+    return [...new Set([...node.prs, ...match.matched.map((x) => x.ref)])].filter((ref) => !foreign.has(ref)).map((ref) => stateOf.get(ref) ?? 'OPEN').filter((s) => s !== 'CLOSED');
+  };
+  // A claim is not the only sign of work: after the hand-in, the status and the pull request still hold the files.
+  const atWork = [...open].filter(([, { list }]) => ['in progress', 'in review'].includes(forestStatus(list)) || list.some((n) => pullsOf(n).includes('OPEN'))).map(([id]) => id);
+  const busy = [...new Set([...running, ...claimed, ...atWork])].filter((id) => open.has(id));
   const wanted = repos.map((r) => canonicalRepo(plan, r));
 
   const startableNow = [...open].filter(([id, { forest, list }]) => {
-    if (busy.includes(id) || ['in progress', 'in review'].includes(forestStatus(list))) return false;
+    if (busy.includes(id) || list.every((n) => pullsOf(n).length)) return false;
     if (wanted.length && !wanted.includes(canonicalRepo(plan, forest.repo))) return false;
     const together = new Set(list.map((n) => n.id));
     return list.every((n) => !obstacle(ctx, state, n, context.value, together));

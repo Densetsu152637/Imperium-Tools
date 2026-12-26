@@ -126,6 +126,7 @@ function claimFor(ctx, nodeId, f, before, forestId) {
       const sameFolder = group && old.value?.worktree === at.top;
       const kept = old.value ? extraOf(old.value) : {};
       const extra = group ? {
+        ...(sameFolder ? { unrenewed: true } : {}),
         forest: { id: forestId, members: targets.map((n) => n.id) },
         current: targets.some((n) => n.id === kept.current) ? kept.current : id,
         ...(old.value ? { handover: clean(last(f, 'note'), MAX_NOTE) } : {}),
@@ -171,13 +172,9 @@ function takeover(ctx, [, , id], f) {
     const claim = forest === undefined ? activeClaim(db, id) : forestClaim(db, forest);
     if (!claim) return err(`${forest ?? id} has no active claim; use claim take`);
     if (forest === undefined && extraOf(claim).forest) return err(`${id} is claimed with its forest; use claim takeover --forest ${extraOf(claim).forest.id}`);
-    // A forest changes hands between agents in one folder: the earlier agent has stopped, so its recent work is expected.
-    if (forest !== undefined && claim.worktree === top) {
-      endClaim(db, claim, 'taken-over', ctx.now, note);
-      return ok(claim);
-    }
     // The claim file of a folder serves whoever works there, so in the same folder the old agent would get the new token.
-    if (claim.worktree === top) return { ...err(`${top} is the folder of the claim that you take over. An agent that still runs there would simply go on with the new claim. Name another worktree with --worktree; the earlier work is on branch ${claim.branch}`), data: { code: 'same-folder' } };
+    // A forest does change hands in one folder; there the quiet check asks that the earlier agent has stopped.
+    if (forest === undefined && claim.worktree === top) return { ...err(`${top} is the folder of the claim that you take over. An agent that still runs there would simply go on with the new claim. Name another worktree with --worktree; the earlier work is on branch ${claim.branch}`), data: { code: 'same-folder' } };
     const quiet = checkQuiet(ctx, claim, f, 'takes over');
     if (!quiet.ok) return quiet;
     endClaim(db, claim, 'taken-over', ctx.now, note);
@@ -185,10 +182,15 @@ function takeover(ctx, [, , id], f) {
   }, forest);
 }
 
+/** After a hand-over in one folder, nothing is reported or handed in before `claim renew`: the next caller may be the agent that was replaced. */
+const handedOver = (claim) => (extraOf(claim).unrenewed
+  ? notAllowed('this claim was handed over to a fresh agent. If you are that agent, run claim renew first. If you were replaced, stop work, change nothing and report that to the coordinating session', { code: 'handed-over', node: claim.node })
+  : null);
+
 /** What an agent needs at the start, and after a pause: is the claim still mine, and what does the node say now? */
 const renew = (ctx, _pos, f) => withOwnClaim(ctx, f, (db, claim) => {
-  touchClaim(db, claim, ctx.now);
-  const extra = extraOf(claim);
+  const { unrenewed, ...extra } = extraOf(claim);
+  touchClaim(db, claim, ctx.now, unrenewed ? { extra } : {});
   const current = extra.current ?? claim.node;
   const own = readNodeFile(ctx.dir, current);
   const checks = (own?.node.acceptance ?? []).map((a, i) => `  ${i + 1}. [${a.done || isPendingCheckoff(a) ? 'x' : ' '}] ${clean(a.text, 400)}`);
@@ -205,6 +207,8 @@ const renew = (ctx, _pos, f) => withOwnClaim(ctx, f, (db, claim) => {
 function end(ctx, _pos, f) {
   if (f.pr?.length > 1) return usageErr('claim end takes one --pr; the coordinating session can record more');
   return withLock(ctx.dir, () => withOwnClaim(ctx, f, (db, claim) => {
+    const replaced = handedOver(claim);
+    if (replaced) return replaced;
     const pr = last(f, 'pr') ?? claim.announced_pr;
     if (!pr) return usageErr('claim end needs --pr <owner/repo#N>. To give the node back without one, use claim release');
     if (!REF_RE.test(pr)) return err(`${clean(pr)} is not a pull request reference (owner/repo#N)`);
@@ -264,17 +268,27 @@ function signsOfWork(ctx, state, { facts, matches }) {
     }
   }
   const signs = new Map();
+  const branches = new Set([...trees.keys(), ...Object.values(facts.repos).flatMap((r) => Object.keys(r.branches))]);
+  /** The branches of a forest that exist: its own, and the numbered ones of later claims. */
+  const forestBranches = (id) => {
+    const forest = state.plan.forests?.find((x) => x.id === id);
+    if (!forest) return [];
+    const base = forest.branch ?? `forest/${slug(forest.id)}`;
+    return [...branches].filter((b) => b === base || (b.startsWith(`${base}-`) && /^[0-9]+$/.test(b.slice(base.length + 1)))).sort();
+  };
   for (const n of [...state.nodes.values()].sort((a, b) => idCompare(a.id, b.id))) {
     if (n.status === 'done') continue;
     const name = `node/${slug(n.id)}`;
     const m = matches.byNode.get(n.id);
+    const names = [name, ...forestBranches(n.forest)];
     const hints = [
       ...(['in progress', 'in review'].includes(n.status) ? [`status ${n.status}`] : []),
       ...[...m.recorded, ...m.matched].filter((x) => x.pull.state === 'OPEN').map((x) => `open pull request ${x.ref}`),
-      ...Object.values(facts.repos).filter((r) => Object.hasOwn(r.branches, name)).map((r) => `branch ${name} in ${r.name}`),
-      ...(trees.has(name) ? [`worktree ${trees.get(name)}`] : []),
+      ...names.flatMap((b) => Object.values(facts.repos).filter((r) => Object.hasOwn(r.branches, b)).map((r) => `branch ${b} in ${r.name}`)),
+      ...names.filter((b) => trees.has(b)).map((b) => `worktree ${trees.get(b)}`),
     ];
-    if (hints.length) signs.set(n.id, { hints, worktree: trees.get(name) ?? `unknown folder of ${n.id}`, branch: name });
+    const used = names.find((b) => trees.has(b)) ?? names.find((b) => branches.has(b)) ?? name;
+    if (hints.length) signs.set(n.id, { hints, worktree: trees.get(used) ?? `unknown folder of ${n.id}`, branch: used });
   }
   return signs;
 }
@@ -329,10 +343,20 @@ export function claimCommand(ctx, pos, f) {
   return action(ctx, pos, f);
 }
 
-/** After the coordinating session recorded a pull request itself: it replaces the claim of a holder that is gone. */
-export function handInFor(ctx, id) {
+/**
+ * After the coordinating session recorded pull requests itself: that replaces the claim of a holder that is gone. A forest
+ * claim ends only when every open member it covers records one of them; until then the value is { kept: why }.
+ */
+export function handInFor(ctx, id, prs) {
   return onClaims(ctx, (db) => {
     const claim = activeClaim(db, id);
+    if (claim && extraOf(claim).forest) {
+      const open = membersOfClaim(claim).map((m) => readNodeFile(ctx.dir, m)?.node).filter((n) => n && n.status !== 'done');
+      if (!prs.some((pr) => open.every((n) => n.prs.includes(pr)))) {
+        const lacking = open.filter((n) => !prs.some((pr) => n.prs.includes(pr))).map((n) => n.id);
+        return ok({ kept: `the claim of ${claim.holder} on forest ${extraOf(claim).forest.id} stays: ${lacking.join(', ') || 'not every member'} does not record ${prs.join(', ')}` });
+      }
+    }
     if (claim) endClaim(db, claim, 'handed-in', ctx.now, 'the pull request was recorded by the coordinating session');
     return ok(claim ? describe(claim, ctx.now) : null);
   });
@@ -419,6 +443,8 @@ export function updateCommand(ctx, pos, f) {
   const notes = (f.note ?? []).map((n) => clean(n, Infinity)).filter(Boolean);
   if (notes.some((n) => [...n].length > MAX_NOTE)) return usageErr(`a note may have ${MAX_NOTE} characters`);
   return withLock(ctx.dir, () => withOwnClaim(ctx, f, (db, claim) => {
+    const replaced = handedOver(claim);
+    if (replaced) return replaced;
     let memory = extraOf(claim);
     const members = membersOfClaim(claim);
     const named = pos[1] ?? last(f, 'node');
