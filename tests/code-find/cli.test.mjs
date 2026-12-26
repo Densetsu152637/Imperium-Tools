@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { locate, openEngine, spawnEngine } from '../../plugins/imperium-tools/tools/code-find/engine.mjs';
 import { dependencyImportName, localDependencies } from '../../plugins/imperium-tools/tools/code-find/cargo-dependencies.mjs';
 import { insideCanonicalRoot, pathSlashes, readRepositoryFile, repositoryPath } from '../../plugins/imperium-tools/tools/code-find/repository-path.mjs';
+import { rustModuleGraph, rustUses } from '../../plugins/imperium-tools/tools/code-find/rust-imports.mjs';
 import { main } from '../../plugins/imperium-tools/tools/code-find.mjs';
 import { findProgram } from '../../plugins/imperium-tools/tools/find-program.mjs';
 import { ask, FIXTURES, realEngine, replay } from './support.mjs';
@@ -46,6 +47,29 @@ test('the Cargo library name and the explicit local alias each apply in their im
   const names = (pkg) => localDependencies(root, pkg).map((dep) => dependencyImportName(root, dep));
   assert.deepEqual(names('plain'), ['core_api']);
   assert.deepEqual(names('renamed'), ['core_alias']);
+});
+
+test('a local Cargo alias shadows another package library with the same name', (t) => {
+  const root = temporary(t);
+  const importer = file(root, 'app/Cargo.toml', '[package]\nname = "app"\n[dependencies]\ncore = { package = "core-provider", path = "../provider" }\n');
+  file(root, 'provider/Cargo.toml', '[package]\nname = "core-provider"\n');
+  file(root, 'unrelated/Cargo.toml', '[package]\nname = "unrelated"\n[lib]\nname = "core"\n');
+  const declaration = 'pub mod api;';
+  const modules = ['provider', 'unrelated'].map((pkg) => {
+    const path = pkg + '/src/lib.rs';
+    file(root, path, declaration + '\n');
+    file(root, pkg + '/src/api.rs', 'pub fn run() {}\n');
+    return { path, text: declaration, start: 0, rule: 'mod' };
+  });
+  const use = { path: 'app/src/main.rs', text: 'use core::api::run;', inline: [], rule: 'use' };
+  file(root, use.path, use.text + '\n');
+  const graph = rustModuleGraph(root, modules);
+  const refersTo = (pkg) => rustUses(root, pkg + '/src/api.rs', false, graph)(use);
+
+  assert.equal(refersTo('provider'), true);
+  assert.equal(refersTo('unrelated'), false);
+  writeFileSync(importer, '[package]\nname = "app"\n');
+  assert.equal(refersTo('unrelated'), true);
 });
 
 test('repository reads refuse a path redirected outside the root', (t) => {

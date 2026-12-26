@@ -106,6 +106,13 @@ const resolve = (from, module, path, libraries, child) => {
   return libraries.includes(first === '' ? rest[0] : first) ? { own: false, segments: first === '' ? rest.slice(1) : rest } : null;
 };
 
+const dependencyBindings = (root, pkg, crateNames = (folder) => cargoNames(root, folder)) =>
+  localDependencies(root, pkg).flatMap((dependency) => {
+    const target = crateNames(dependency.folder);
+    if (dependency.packageName && dependency.packageName !== target.name) return [];
+    return [{ name: dependencyImportName(root, dependency, target), folder: dependency.folder }];
+  });
+
 /** Conventional module source files that can supply the context for a scoped search. */
 export const rustModuleSeeds = (root, paths, matches) => {
   const sources = paths.flatMap((path) => {
@@ -116,8 +123,8 @@ export const rustModuleSeeds = (root, paths, matches) => {
   const uses = Map.groupBy(matches.filter(({ rule }) => rule === 'use'), ({ path }) => packageOf(root, path));
   const dependencySources = [...uses].flatMap(([pkg, statements]) => {
     const names = new Set(statements.flatMap(({ text }) => usePaths(text).map(([first, second]) => first || second)));
-    return localDependencies(root, pkg)
-      .filter((dependency) => names.has(dependencyImportName(root, dependency)))
+    return dependencyBindings(root, pkg)
+      .filter(({ name }) => names.has(name))
       .map(({ folder }) => posix.join(folder, 'src/lib.rs'));
   });
   return [...new Set([...sources, ...dependencySources]
@@ -144,18 +151,22 @@ export const rustUses = (root, target, isFolder, graph) => {
   const child = (place, module, name) =>
     graph.child(place, module, name) || (!place.relocated && hasChild(root, place, module, name));
   const dependencies = new Map();
+  const bindings = new Map();
   const names = new Map();
+  const crateNames = (pkg) => {
+    if (!names.has(pkg)) names.set(pkg, cargoNames(root, pkg));
+    return names.get(pkg);
+  };
   const libraries = (from, wanted) => {
     if (wanted.crate !== wanted.pkg + '|src' || !(wanted.visible ?? isPublic(root, wanted))) return [];
-    if (!names.has(wanted.pkg)) names.set(wanted.pkg, cargoNames(root, wanted.pkg));
-    const target = names.get(wanted.pkg);
     const key = JSON.stringify([from.pkg, wanted.pkg]);
     if (!dependencies.has(key)) {
-      const local = localDependencies(root, from.pkg).filter(({ folder, packageName }) =>
-        folder === wanted.pkg && (!packageName || packageName === target.name),
-      );
-      const referenced = local.length ? local.map((dependency) => dependencyImportName(root, dependency, target)) : [target.library];
-      dependencies.set(key, referenced.filter(Boolean));
+      if (!bindings.has(from.pkg)) bindings.set(from.pkg, dependencyBindings(root, from.pkg, crateNames));
+      const declared = bindings.get(from.pkg);
+      const local = declared.filter(({ folder }) => folder === wanted.pkg).map(({ name }) => name);
+      const { library } = crateNames(wanted.pkg);
+      const inferred = library && !declared.some(({ name }) => name === library) ? [library] : [];
+      dependencies.set(key, local.length ? local : inferred);
     }
     return dependencies.get(key);
   };
