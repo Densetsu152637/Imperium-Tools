@@ -67,19 +67,37 @@ def options(without) -> list[str]:
     return [part for name in without for part in ("--without", name)]
 
 
+def assert_macos_socket_ready(ready: dict[str, object], pid: int, *, seatbelt: bool) -> None:
+    """Check the socket worker's own readiness, Seatbelt setup and file proof."""
+    if ready.get("ready") is not True or ready.get("pid") != pid:
+        pytest.fail("macOS socket worker did not confirm its own readiness", pytrace=False)
+    locks = ready.get("locks")
+    if not isinstance(locks, dict):
+        pytest.fail("macOS socket worker did not report protections", pytrace=False)
+    if locks.get("seatbelt") is not seatbelt:
+        expected = "applied" if seatbelt else "absent"
+        pytest.fail(f"macOS socket worker did not report Seatbelt {expected}", pytrace=False)
+    if locks.get("probe") is not seatbelt:
+        expected = "locked" if seatbelt else "unlocked"
+        pytest.fail(f"macOS socket worker did not report the {expected} file proof", pytrace=False)
+
+
 def ask(action: str, without=(), limits: Limits | None = None, **request):
     """One action in one fresh probe worker: `(reply or None if it was killed, exit status)`.
     The descriptor, process and file-size limits are left out unless the action reads them, so
-    that they cannot be what refuses."""
+    that they cannot be what refuses. The macOS socket case checks that worker's lock report.
+    """
     if action != "rlimits":
         without = (*without, "rlimits")
     spawner = make_spawner("lock_probe.py", *options(without))
     proc = spawner.spawn(limits or Limits())
     try:
-        ready = read_frame(proc.stdout, REPLY_CAP)
-        spawner.arm(proc)
-        proc.stdin.write(encode_frame({"action": action, **request}, REQUEST_CAP))
-        proc.stdin.close()
+        with proc.stdin:
+            ready = read_frame(proc.stdout, REPLY_CAP)
+            if MAC and action == "socket":
+                assert_macos_socket_ready(ready, proc.pid, seatbelt="seatbelt" not in without)
+            spawner.arm(proc)
+            proc.stdin.write(encode_frame({"action": action, **request}, REQUEST_CAP))
         rest = proc.stdout.read()
         status = proc.wait(WORKER_TIMEOUT)
     finally:
@@ -184,7 +202,7 @@ def test_seatbelt_refuses_bare_socket_creation() -> None:
 @pytest.mark.skipif(not MAC, reason="Seatbelt is macOS")
 def test_bare_socket_creation_succeeds_without_seatbelt() -> None:
     """The same destination-free fixture succeeds in the permission control."""
-    assert_done("socket", ask("socket", NO_LOCK["darwin"]))
+    assert_done("socket", ask("socket", ("seatbelt",)))
 
 
 @pytest.mark.parametrize("action", ["connect", "process", "signal_front"])
