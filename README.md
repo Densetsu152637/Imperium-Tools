@@ -2,7 +2,7 @@
 
 Standalone tools for working with AI coding agents: small programs with a clear input and output that keep facts out of the model's context until they are needed. They work on their own, and other Imperium projects carry a pinned, verified copy of a release.
 
-**Version 0.3.0** brings these tools, first imported from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine), and a second plugin, `imperium-cas`: exact maths as a command-line tool ([its README](plugins/imperium-cas/tools/cas/README.md)). What changed: [changelog](CHANGELOG-0.3.md).
+**Version 0.4.0** adds `hardware-trace`, and plans that can live in the primary checkout. The repository holds two plugins: `imperium-tools`, whose first tools came from [Imperium-Doctrine](https://github.com/Densetsu152637/Imperium-Doctrine), and `imperium-cas`, exact maths as a command-line tool ([its README](plugins/imperium-cas/tools/cas/README.md)). What changed: [changelog](CHANGELOG-0.4.md).
 
 | Skill | Tool | Reference |
 | ----- | ---- | --------- |
