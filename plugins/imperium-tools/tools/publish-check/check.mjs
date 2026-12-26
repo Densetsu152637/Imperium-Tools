@@ -19,15 +19,19 @@ const NO_DIFF_HELPERS = ['--no-ext-diff', '--no-textconv'];
 // Read per call, without the variables that would send Git to another repository than `repo`.
 /** A path with forward slashes. */
 const slashed = (p) => String(p).split('\\').join('/');
-const gitEnv = () => ({ ...withoutGitLocation(), GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C' });
+function gitEnv() {
+  // GIT_CONFIG redirects only git config. All commands in the check need the same configuration view.
+  const inherited = Object.fromEntries(Object.entries(withoutGitLocation()).filter(([key]) => !/^GIT_CONFIG$/i.test(key)));
+  return { ...inherited, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C' };
+}
 
-function git(repo, args, { env = gitEnv(), raw = false, strictUtf8 = false, input } = {}) {
+function git(repo, args, { env, raw = false, input } = {}) {
   try {
     const flags = ['-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false'];
     const bytes = execFileSync(programPath('git'), [...flags, ...args], {
       cwd: repo, env, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
     });
-    if (strictUtf8 && !isUtf8(bytes)) return err('git returned non-UTF-8 output');
+    if (!isUtf8(bytes)) return err('git returned non-UTF-8 output');
     const output = bytes.toString('utf8');
     return ok(raw ? output : output.trim());
   } catch (e) {
@@ -36,8 +40,7 @@ function git(repo, args, { env = gitEnv(), raw = false, strictUtf8 = false, inpu
   }
 }
 
-const norm = (p) => slashed(p).replace(/^\.\//, '');
-const explicitClaim = process.platform === 'win32' ? norm : (p) => String(p).replace(/^\.\//, '');
+const normalizeClaim = (file) => (process.platform === 'win32' ? slashed(file) : String(file)).replace(/^\.\//, '');
 const bounded = (list) => [...new Set(list)].sort().slice(0, LIST_MAX);
 
 // The report renders two unquoted push arguments. Keep both names literal and reject refspecs and options.
@@ -118,7 +121,7 @@ export function runCheck(o) {
   const explicit = o.base !== undefined;
   const env = explicit ? { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: '1' } : gitEnv();
   const historyFlags = explicit ? ['-c', 'core.commitGraph=false'] : [];
-  const readGitAt = (folder, args, options) => git(folder, [...historyFlags, ...args], { ...options, env, strictUtf8: explicit });
+  const readGitAt = (folder, args, options) => git(folder, [...historyFlags, ...args], { ...options, env });
   const readGit = (args, options) => readGitAt(repo, args, options);
   const head = checkedOutHead(readGit, remote, branch);
   if (!head.ok) return head;
@@ -142,13 +145,11 @@ export function runCheck(o) {
     ? readGit(['diff', '--name-only', '-z', '--no-renames', '--no-relative', ...NO_DIFF_HELPERS,
       '--ignore-submodules=none', comparison.value.commit, head.value, '--'], { raw: true })
     : readGit(base
-      ? ['diff', '--name-only', ...NO_DIFF_HELPERS, `${base}...${head.value}`]
-      : ['show', '--name-only', ...NO_DIFF_HELPERS, '--format=', head.value]);
+      ? ['diff', '--name-only', '-z', ...NO_DIFF_HELPERS, `${base}...${head.value}`]
+      : ['show', '--name-only', '-z', ...NO_DIFF_HELPERS, '--format=', head.value], { raw: true });
   if (!changed.ok) return err(`git diff: ${changed.error}`);
-  const inCommit = comparison.value
-    ? changed.value.split('\0').filter(Boolean)
-    : changed.value.split('\n').filter(Boolean).map(norm);
-  const claimed = claimedPaths.map(explicit ? explicitClaim : norm);
+  const inCommit = changed.value.split('\0').filter(Boolean);
+  const claimed = claimedPaths.map(normalizeClaim);
   const pointer = checkResult ? checkResult(claimedResult, o.pointer, o.env ?? process.env) : { match: true, problem: null };
   const pr = checkPr(o.prBody, o.attribution);
   if (!pr.ok) return err(pr.error);

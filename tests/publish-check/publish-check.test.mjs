@@ -2,7 +2,7 @@
 // pointer against result file, PR body fields, and that nothing is pushed.
 import '../quiet-git.mjs';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -262,7 +262,8 @@ describe('publish-check with an explicit first-push base', () => {
 
   const options = () => ({ repo: checkout, branch, reviewedHead: head, claimedPaths: paths, base: integration });
   const cli = fileURLToPath(new URL('../../plugins/imperium-tools/tools/publish-check.mjs', import.meta.url));
-  const cliArgs = () => ['--repo', checkout, '--branch', branch, '--reviewed-head', head, '--base', integration,
+  const cliArgs = (target = integration) => ['--repo', checkout, '--branch', branch, '--reviewed-head', head,
+    ...(target ? ['--base', target] : []),
     ...paths.flatMap((name) => ['--claimed-path', name])];
 
   before(() => {
@@ -323,6 +324,22 @@ describe('publish-check with an explicit first-push base', () => {
     assert.deepEqual(partial.value.pathsInCommitNotClaimed, ['release-only.txt']);
     const exact = runCheck({ ...options(), reviewedHead, claimedPaths: [...claimedPaths, 'release-only.txt'] });
     assert.equal(exact.value.ready, true);
+  });
+
+  test('both comparison modes preserve leading whitespace in tracked paths', (t) => {
+    t.after(() => git(checkout, 'reset', '--hard', head));
+    const spaced = ' leading space.txt';
+    const reviewedHead = commitFile(checkout, spaced);
+    for (const target of [undefined, integration]) {
+      const expected = target ? paths : [...paths, 'release-only.txt'];
+      const exact = runCheck({ ...options(), base: target, reviewedHead, claimedPaths: [...expected, spaced] });
+      assert.equal(exact.ok, true, exact.error);
+      assert.equal(exact.value.ready, true);
+      const trimmed = runCheck({ ...options(), base: target, reviewedHead, claimedPaths: [...expected, spaced.trim()] });
+      assert.equal(trimmed.ok, true, trimmed.error);
+      assert.equal(trimmed.value.ready, false);
+      assert.deepEqual(trimmed.value.pathsInCommitNotClaimed, [spaced]);
+    }
   });
 
   test('path claims preserve literal POSIX backslashes and support native Windows separators', (t) => {
@@ -525,6 +542,40 @@ describe('publish-check with an explicit first-push base', () => {
     assert.match(result.error, /another fetch mapping can write/);
   });
 
+  test('an absent literal destination is allowed and a dangling symbolic destination cannot claim the topic', (t) => {
+    const destination = 'refs/remotes/other/not-yet-fetched';
+    git(checkout, 'remote', 'add', 'other', upstream);
+    t.after(() => {
+      git(checkout, 'symbolic-ref', '-d', destination);
+      git(checkout, 'remote', 'remove', 'other');
+    });
+    git(checkout, 'config', '--add', 'remote.other.fetch', `+refs/heads/main:${destination}`);
+    assert.equal(runCheck(options()).value.ready, true);
+    git(checkout, 'symbolic-ref', destination, topicRef);
+
+    const checked = runCheck(options());
+    assert.equal(checked.ok, false);
+    assert.match(checked.error, /another fetch mapping can write refs\/remotes\/origin\/feat\/train-check/);
+  });
+
+  test('GIT_CONFIG cannot hide a conflicting tracking mapping from the checker', (t) => {
+    const alternate = path.join(root, 'publish-config-without-collision');
+    const actual = git(checkout, 'rev-parse', '--path-format=absolute', '--git-path', 'config');
+    fs.copyFileSync(actual, alternate);
+    git(checkout, 'remote', 'add', 'other', upstream);
+    t.after(() => {
+      git(checkout, 'config', '--replace-all', 'remote.other.fetch', '+refs/heads/*:refs/remotes/other/*');
+      git(checkout, 'remote', 'remove', 'other');
+    });
+    git(checkout, 'config', '--add', 'remote.other.fetch', `+refs/heads/main:${integrationRef}`);
+
+    const checked = spawnSync(process.execPath, [cli, ...cliArgs()], {
+      env: { ...ENV, GIT_CONFIG: alternate }, encoding: 'utf8',
+    });
+    assert.equal(checked.status, 2, checked.stdout);
+    assert.match(checked.stderr, /another fetch mapping can write/);
+  });
+
   test('all configured fetch and push addresses must match after Git rewrites', (t) => {
     const fetchKey = 'remote.origin.url';
     const pushKey = 'remote.origin.pushurl';
@@ -641,6 +692,72 @@ describe('publish-check with an explicit first-push base', () => {
     assert.match(used.error, /external Git clean filter/);
     assert.equal(fs.existsSync(marker), false);
   });
+
+  test('GIT_CONFIG cannot hide an active clean filter from either status mode', (t) => {
+    const key = 'filter.publish-config-probe.clean';
+    const alternate = path.join(root, 'publish-config-without-filter');
+    const actual = git(checkout, 'rev-parse', '--path-format=absolute', '--git-path', 'config');
+    fs.copyFileSync(actual, alternate);
+    const attr = path.join(checkout, '.gitattributes');
+    const tracked = path.join(checkout, paths[0]);
+    const original = fs.readFileSync(tracked);
+    const marker = path.join(root, 'config-filter-ran');
+    const helper = path.join(root, 'config-filter.cjs');
+    const quote = (file) => `"${file.replaceAll('\\', '/')}"`;
+    write(helper, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');`);
+    write(attr, `${paths[0]} filter=publish-config-probe\n`);
+    fs.writeFileSync(tracked, Buffer.alloc(original.length, 0x78));
+    git(checkout, 'config', key, `${quote(process.execPath)} ${quote(helper)}`);
+    t.after(() => {
+      fs.rmSync(attr);
+      fs.writeFileSync(tracked, original);
+      git(checkout, 'config', '--unset', key);
+    });
+
+    for (const target of [integration, null]) {
+      const checked = spawnSync(process.execPath, [cli, ...cliArgs(target)], {
+        env: { ...ENV, GIT_CONFIG: alternate }, encoding: 'utf8',
+      });
+      assert.equal(checked.status, 2, checked.stdout);
+      assert.match(checked.stderr, /external Git clean filter/);
+      assert.equal(fs.existsSync(marker), false);
+    }
+  });
+
+  test('an undecodable POSIX filename never reaches status or its path-specific filter',
+    { skip: process.platform === 'win32' }, (t) => {
+      const byteOrigin = path.join(root, 'byte-path-origin');
+      const byteCheckout = path.join(root, 'byte-path-checkout');
+      git(root, 'init', '-q', byteOrigin);
+      commitFile(byteOrigin, 'baseline.txt');
+      git(root, 'clone', '-q', byteOrigin, byteCheckout);
+      git(byteCheckout, 'checkout', '-qb', 'feat/byte-path');
+      const name = Buffer.concat([Buffer.from('byte-'), Buffer.from([0x80]), Buffer.from('.txt')]);
+      const filename = Buffer.concat([Buffer.from(byteCheckout + path.sep), name]);
+      fs.writeFileSync(filename, 'base');
+      t.after(() => fs.rmSync(filename, { force: true }));
+      write(path.join(byteCheckout, '.gitattributes'), '"byte-\\200.txt" filter=publish-byte-probe\n');
+      git(byteCheckout, 'add', '--all');
+      git(byteCheckout, 'commit', '-qm', 'Add byte path');
+      const reviewedHead = git(byteCheckout, 'rev-parse', 'HEAD');
+      const input = Buffer.concat([name, Buffer.from([0])]);
+      const attrs = execFileSync('git', ['check-attr', '-z', '--stdin', 'filter'], {
+        cwd: byteCheckout, env: ENV, input,
+      });
+      assert.deepEqual(attrs, Buffer.concat([input, Buffer.from('filter\0publish-byte-probe\0')]));
+
+      const marker = path.join(root, 'byte-filter-ran');
+      const helper = path.join(root, 'byte-filter.cjs');
+      write(helper, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');`);
+      git(byteCheckout, 'config', 'filter.publish-byte-probe.clean', `"${process.execPath}" "${helper}"`);
+      fs.writeFileSync(filename, 'edit');
+      for (const target of [undefined, 'main']) {
+        const checked = runCheck({ repo: byteCheckout, branch: 'feat/byte-path', reviewedHead, base: target });
+        assert.equal(checked.ok, false);
+        assert.match(checked.error, /non-UTF-8/);
+        assert.equal(fs.existsSync(marker), false);
+      }
+    });
 
   test('status checks populated submodules for process filters and disables their monitor', () => {
     const nestedOrigin = path.join(root, 'status-submodule-remote');

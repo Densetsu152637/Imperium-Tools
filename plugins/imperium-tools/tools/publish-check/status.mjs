@@ -22,7 +22,7 @@ function checkFilters(git, files, drivers) {
   if (!drivers.size || !files.length) return ok(null);
   const input = files.map((file) => file.name).join('\0') + '\0';
   const attrs = git(['check-attr', '-z', '--stdin', 'filter'], { raw: true, input });
-  if (!attrs.ok) return err('cannot inspect filter attributes on tracked paths');
+  if (!attrs.ok) return err(`cannot inspect filter attributes on tracked paths: ${attrs.error}`);
   const fields = attrs.value.split('\0');
   if (fields.pop() !== '' || fields.length !== files.length * 3) {
     return err('cannot verify filter attributes on all tracked paths');
@@ -55,7 +55,7 @@ function checkWorktree(readGitAt, folder) {
   const drivers = configuredFilters(git);
   if (!drivers.ok) return drivers;
   const index = git(['ls-files', '--stage', '-z'], { raw: true });
-  if (!index.ok) return err('cannot inspect tracked paths for status');
+  if (!index.ok) return err(`cannot inspect tracked paths for status: ${index.error}`);
   const files = index.value.split('\0').filter(Boolean).map((row) => {
     const separator = row.indexOf('\t');
     return { name: row.slice(separator + 1), submodule: row.startsWith('160000 ') };
@@ -77,9 +77,12 @@ function checkWorktree(readGitAt, folder) {
 /** Verify that status can inspect the worktree and populated submodules without invoking configured clean filters. */
 export function verifyStatusFilters(readGitAt, repo) {
   const root = readGitAt(repo, ['rev-parse', '--show-toplevel'], { raw: true });
-  if (!root.ok) return err('cannot locate the worktree for status');
+  if (!root.ok) return err(`cannot locate the worktree for status: ${root.error}`);
+  const lineEnding = process.platform === 'win32' ? /\r?\n$/ : /\n$/;
+  const worktree = root.value.replace(lineEnding, '');
+  if (!path.isAbsolute(worktree)) return err('cannot verify the absolute worktree path for status');
   try {
-    const folder = fs.realpathSync(root.value.replace(/\r?\n$/, ''));
+    const folder = fs.realpathSync(worktree);
     return checkWorktree(readGitAt, folder);
   } catch {
     return err('cannot inspect the worktree for external Git clean filters');

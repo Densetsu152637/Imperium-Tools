@@ -80,13 +80,40 @@ function excluded(mappings, name, source) {
     && mapRef(source, ref.source.slice(1), '') !== null);
 }
 
-function symbolicDestinations(git) {
-  const refs = git(['for-each-ref', '--format=%(refname)%00%(symref)']);
-  if (!refs.ok) return err('cannot verify symbolic fetch destinations for --base');
-  return ok(new Map(refs.value.split('\n').map((row) => row.split('\0')).filter(([, target]) => target)));
+function resolveDestination(git, destination) {
+  const seen = new Set();
+  let ref = destination;
+  while (!seen.has(ref)) {
+    seen.add(ref);
+    const symbolic = git(['symbolic-ref', '--quiet', '--no-recurse', ref], { raw: true });
+    if (symbolic.ok) {
+      const target = symbolic.value.replace(/\r?\n$/, '');
+      if (!target.startsWith('refs/') || !git(['check-ref-format', target]).ok) {
+        return err(`cannot verify symbolic fetch destination ${destination}`);
+      }
+      ref = target;
+      continue;
+    }
+    const exists = git(['show-ref', '--exists', ref]);
+    if ((exists.ok && symbolic.status === NOT_SYMBOLIC) || exists.status === REF_MISSING) return ok(ref);
+    return err(`cannot verify fetch destination ${destination}`);
+  }
+  return err(`symbolic fetch destination ${destination} contains a cycle`);
 }
 
-function verifyTracking(mappings, aliases, remote, branch, trackingRef) {
+function literalDestinations(git, mappings) {
+  // Ref enumeration omits dangling aliases, including aliases of the absent topic ref.
+  const names = new Set(mappings.map(({ destination }) => destination).filter((name) => name && !name.includes('*')));
+  const targets = new Map();
+  for (const name of names) {
+    const resolved = resolveDestination(git, name);
+    if (!resolved.ok) return resolved;
+    targets.set(name, resolved.value);
+  }
+  return ok(targets);
+}
+
+function verifyTracking(mappings, targets, remote, branch, trackingRef) {
   const source = `refs/heads/${branch}`;
   const destinations = mappings.filter((ref) => ref.name === remote && ref.destination)
     .map((ref) => mapRef(source, ref.source, ref.destination)).filter((ref) => ref !== null);
@@ -98,9 +125,7 @@ function verifyTracking(mappings, aliases, remote, branch, trackingRef) {
     if (!mapping.destination) continue;
     // Git skips symbolic destinations in wildcard expansion. A literal fetch destination
     // can follow a symbolic ref and write its resolved target.
-    const destination = mapping.destination.includes('*')
-      ? mapping.destination
-      : aliases.get(mapping.destination) ?? mapping.destination;
+    const destination = targets.get(mapping.destination) ?? mapping.destination;
     const origin = mapRef(trackingRef, destination, mapping.source);
     if (origin !== null && !excluded(mappings, mapping.name, origin) && (mapping.name !== remote || origin !== source)) {
       return err(`another fetch mapping can write ${trackingRef}`);
@@ -149,10 +174,10 @@ export function explicitBase(git, { remote, branch, base, head }) {
 
   const ref = `refs/remotes/${remote}/${base}`;
   const mappings = fetchMappings(settings.value);
-  const aliases = symbolicDestinations(git);
-  if (!aliases.ok) return aliases;
+  const targets = literalDestinations(git, mappings);
+  if (!targets.ok) return targets;
   for (const [name, trackingRef] of [[base, ref], [branch, topicRef]]) {
-    const tracking = verifyTracking(mappings, aliases.value, remote, name, trackingRef);
+    const tracking = verifyTracking(mappings, targets.value, remote, name, trackingRef);
     if (!tracking.ok) return tracking;
   }
 
