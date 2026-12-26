@@ -175,6 +175,18 @@ def test_seatbelt_refuses_to_reach_out(action, listener):
     assert_denied(action, ask(action, port=listener, pid=os.getpid()))
 
 
+@pytest.mark.skipif(not MAC, reason="Seatbelt is macOS")
+def test_seatbelt_refuses_bare_socket_creation() -> None:
+    """A descriptor request without a destination is a separate case from connecting."""
+    assert_denied("socket", ask("socket"))
+
+
+@pytest.mark.skipif(not MAC, reason="Seatbelt is macOS")
+def test_bare_socket_creation_succeeds_without_seatbelt() -> None:
+    """The same destination-free fixture succeeds in the permission control."""
+    assert_done("socket", ask("socket", NO_LOCK["darwin"]))
+
+
 @pytest.mark.parametrize("action", ["connect", "process", "signal_front"])
 def test_without_the_lock_the_worker_can_reach_out(action, listener):
     if WINDOWS and action == "process":
