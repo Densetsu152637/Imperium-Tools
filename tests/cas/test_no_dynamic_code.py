@@ -88,7 +88,9 @@ R2_EXCEPTIONS = {
     "parent.py": {"_exit"},  # the front without its caller ends at once
     "worker.py": {"_exit"},  # the audit hook and every exit: no interpreter shutdown runs
     "lockdown.py": {"_exit"},  # a worker without its front ends at once
-    "pool.py": {"__name__"},  # an error is reported by its type's name, never its text
+    # An error is reported by its type's name, never its text; `sys._base_executable` is the only
+    # name of the interpreter behind a Windows venv's redirector.
+    "pool.py": {"__name__", "_base_executable"},
 }
 
 BASE_IMPORTS = {"re", "math", "dataclasses", "typing"}

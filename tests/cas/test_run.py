@@ -8,8 +8,10 @@ import json
 import os
 import subprocess
 import sys
+import sysconfig
 import threading
 import time
+import venv
 from pathlib import Path
 
 import pytest
@@ -376,3 +378,41 @@ def test_a_control_character_does_not_start_a_new_line():
         latex=False,
     )
     assert out == "a: math: a b c [2J\ncomplete: 1 of 1, 1 failed\n"
+
+
+@pytest.mark.parametrize("broker, expected", [(True, 2), (False, 4)])
+def test_under_a_broker_no_more_than_two_workers_run_at_once(monkeypatch, broker, expected):
+    monkeypatch.setattr(runner.os, "cpu_count", lambda: 8)
+    if broker:
+        monkeypatch.setenv("IMPERIUM_CAS_BROKER", "1,2")
+    else:
+        monkeypatch.delenv("IMPERIUM_CAS_BROKER", raising=False)
+    assert runner.worker_count() == expected
+
+
+def test_a_front_started_from_a_virtual_environment_calculates(tmp_path):
+    """A caller may start the package with a venv's `python`. On Windows that is a redirector
+    which starts a second process, and a worker's job allows one."""
+    folder = tmp_path / "venv"
+    venv.create(folder, symlinks=os.name != "nt")
+    if sys.platform == "win32":
+        python, site = folder / "Scripts" / "python.exe", folder / "Lib" / "site-packages"
+    else:
+        version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+        python, site = folder / "bin" / "python", folder / "lib" / version / "site-packages"
+    source = Path(cli.__file__).resolve().parents[1]
+    (site / "paths.pth").write_text(
+        f"{source}\n{sysconfig.get_paths()['purelib']}\n", encoding="utf-8"
+    )
+    request = {
+        "schema": "cas-request/1",
+        "calculations": [{"id": "a", "function": "simplify", "args": {"expression": "x+x"}}],
+    }
+    done = subprocess.run(  # noqa: S603 - the venv made above
+        [str(python), "-I", "-B", "-m", "imperium_cas", "run", "--json"],
+        input=json.dumps(request).encode(),
+        capture_output=True,
+        timeout=WORKER_TIMEOUT,
+    )
+    assert json.loads(done.stdout)["results"][0]["ok"], done.stdout
+    assert done.returncode == 0
