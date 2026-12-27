@@ -1,5 +1,13 @@
 # Changelog 0.5
 
+### 0.5.1
+
+What is new for you:
+
+- **The calculator works from a virtual environment on Windows.** A program that started it with a virtual environment's `python` got `the worker exited with status 101` for every calculation.
+- **Under a broker the calculator runs at most two calculations at once,** so a long batch no longer fails as if a protection were missing.
+- Plans are unchanged.
+
 ### 0.5.0
 
 What is new for you:
