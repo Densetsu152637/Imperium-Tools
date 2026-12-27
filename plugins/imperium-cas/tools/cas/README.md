@@ -55,7 +55,7 @@ Each worker locks itself after it has warmed up and before it reads the expressi
 
 ## For other programs
 
-The app and other callers may start the Python package directly: `python -I -B -m imperium_cas run|status|functions`, the workers are `imperium_cas.worker` with `--cpu-seconds` and `--memory-mib`, front and worker speak length-prefixed frames (`framing.py`), `--outer NAME` states the confinement built around the front and `IMPERIUM_CAS_BROKER` names the broker. Requests follow the schema `cas-request/1`, results `cas-result/1`. Exit statuses of the package: 0, 10, 2, 4 as above.
+The app and other callers may start the Python package directly: `python -I -B -m imperium_cas run|status|functions`, the workers are `imperium_cas.worker` with `--cpu-seconds` and `--memory-mib`, front and worker speak length-prefixed frames (`framing.py`), `--outer NAME` states the confinement built around the front and `IMPERIUM_CAS_BROKER` names the broker. Requests follow the schema `cas-request/1`, results `cas-result/1`. Exit statuses of the package: 0, 10, 2, 4 as above. On Windows a front started from a virtual environment starts its workers with the base interpreter, told to use that environment's packages, because a worker's job allows one process.
 
 ## Protections
 

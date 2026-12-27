@@ -610,7 +610,9 @@ def test_another_confinement_behind_the_interface_changes_no_text(tmp_path):
 def test_the_real_spawner_gives_the_worker_the_production_environment(monkeypatch):
     monkeypatch.setenv("CAS_SECRET", "not for a worker")
     spawner = runner.standalone_spawner()
-    assert spawner.command == [sys.executable, "-I", "-B", "-m", "imperium_cas.worker"]
+    # From a Windows venv the base interpreter is started: the venv's is a second process.
+    python = BASE_PYTHON if sys.platform == "win32" else sys.executable
+    assert spawner.command == [python, "-I", "-B", "-m", "imperium_cas.worker"]
     command = isolated_command("lock_probe")
     workers = os.path.join(TESTS, "workers")
     command[-1] = f"import sys; sys.path.append({workers!r})\n{command[-1]}"

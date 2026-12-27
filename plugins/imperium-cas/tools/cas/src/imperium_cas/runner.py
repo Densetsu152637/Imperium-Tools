@@ -24,13 +24,17 @@ from .pool import (
 
 CALL_SECONDS = 100.0
 WORKERS = 4
+# Under the broker (Windows) the server's job allows three processes: the front and two workers.
+# A third worker would not start, and the whole call would report a missing protection.
+BROKER_WORKERS = 2
 # The only variable a worker gets, and only on Windows, where Python's own start may need it.
 PASSED_ON = ("SYSTEMROOT",)
 BROKER = "IMPERIUM_CAS_BROKER"
 
 
 def worker_count() -> int:
-    return max(1, min(WORKERS, os.cpu_count() or 1))
+    limit = BROKER_WORKERS if broker_is_set() else WORKERS
+    return max(1, min(limit, os.cpu_count() or 1))
 
 
 def broker_is_set() -> bool:
