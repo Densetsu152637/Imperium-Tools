@@ -12,7 +12,7 @@ Fixes #
 
 <!-- Tick one box and delete the other. -->
 
-- [ ] Node PR into the current `release/<version>` train: before merge into the train, the cheap lane must be green (Ubuntu only: the repository check and every `tests/**/*.test.mjs` file); CI may run more.
+- [ ] Node PR into the current `release/<version>` train: no hosted CI runs; before merge into the train, the repository check and every `tests/**/*.test.mjs` file must pass locally.
 - [ ] Train PR into `main`: the full lane must be green on the train head (the repository check, and every `tests/**/*.test.mjs` file on Ubuntu, Windows and macOS).
 
 ## Changes
@@ -21,7 +21,7 @@ Fixes #
 
 ## Validation
 
-<!-- Release-train policy. Node PR into the current release/<version> train: before merge into the train, the cheap lane must be green (Ubuntu only: the repository check and every tests/**/*.test.mjs file); CI may run more. Train PR into main: the full lane must be green on the train head (the repository check, and every tests/**/*.test.mjs file on Ubuntu, Windows and macOS). The gate check covers either lane. -->
+<!-- Release-train policy. Node PR into the current release/<version> train: no hosted CI runs; before merge into the train, the repository check and every tests/**/*.test.mjs file must pass locally. Train PR into main: the full lane must be green on the train head (the repository check, and every tests/**/*.test.mjs file on Ubuntu, Windows and macOS). The gate check covers the train PR. -->
 
 <!-- List the checks that ran and their result. Checks not run, and why: name each one and the reason. -->
 

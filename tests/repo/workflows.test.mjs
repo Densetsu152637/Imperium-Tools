@@ -101,6 +101,10 @@ test('a retargeted pull request reruns, and same-head events do not cancel', () 
   assert.match(ci, /\n  cancel-in-progress: >-\n    \$\{\{ github\.event_name == 'pull_request'\n        && \(github\.event\.action == 'synchronize' \|\| github\.event\.changes\.base != null\) \}\}\n/);
 });
 
+test('a pull request into a release train starts no run, and no other base is filtered out', () => {
+  assert.match(ci, /\n  pull_request:\n    types: \[[^\]]+\]\n    branches-ignore: \['release\/\*\*'\]\n  workflow_dispatch:\n/);
+});
+
 test('the release check is manual and publishes nothing', () => {
   assert.match(release, /\non:\n  workflow_dispatch:\n/);
   assert.doesNotMatch(release, /\n  (push|pull_request|pull_request_target|schedule|release|workflow_run|workflow_call):/);

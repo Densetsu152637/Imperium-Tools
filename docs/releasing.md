@@ -1,6 +1,6 @@
 # Releasing
 
-One version covers the whole repository. Work is merged into `release/<version>`; the train pull request then goes from that branch to `main`. Nothing publishes automatically.
+One version covers the whole repository. Work is merged into `release/<version>`; the train pull request then goes from that branch to `main`. A node pull request into `release/**` runs no hosted CI: the train pull request runs the full tests. Nothing publishes automatically.
 
 Before the train pull request, every plugin manifest names the version, and `CHANGELOG-<x.y>.md` has a `### <version>` heading with the release's entries. An empty block, or one that still says "(unreleased)", fails the release check.
 
