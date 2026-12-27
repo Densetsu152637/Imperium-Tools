@@ -1,10 +1,10 @@
 name: CI
 on:
-  # A pull request into a release train (release/**) runs the cheap lane on Ubuntu only. .github/ci-scope.mjs
-  # decides; anything else runs on every system. `edited` reruns a pull request retargeted from a train to
-  # main, so cheap results never stand for it.
+  # A pull request into a release train (release/**) starts no hosted CI; the train's own pull request runs
+  # the full tests on every system. `edited` starts CI for a pull request retargeted from a train to main.
   pull_request:
     types: [opened, synchronize, reopened, edited]
+    branches-ignore: ['release/**']
   workflow_dispatch:
   push:
     branches: ['train/**']
