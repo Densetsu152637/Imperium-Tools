@@ -340,6 +340,16 @@ test('an agent can report a blocker and lift its own, but not one of the coordin
 
 /** A command line for every row of the table of rights. */
 const EXAMPLES = {
+  'forest add': ['forest', 'add', 'F1'],
+  'forest set': ['forest', 'set', 'F1'],
+  'forest pin': ['forest', 'pin', 'F1'],
+  'forest unpin': ['forest', 'unpin', 'F1'],
+  'forest rm': ['forest', 'rm', 'F1'],
+  'forest move': ['forest', 'move', 'F1'],
+  'forest join': ['forest', 'join', 'F1'],
+  'forest split': ['forest', 'split', 'F1'],
+  'forest promote': ['forest', 'promote', 'F1'],
+  'forest group --apply': ['forest', 'group', '--apply'],
   migrate: ['migrate'], 'replace-check': ['replace-check', 'A', '1'],
   'gate set': ['gate', 'set', 'G'], 'group set': ['group', 'set', 'default'],
   'artifact register': ['artifact', 'register', 'pkg@1'], 'artifact retire': ['artifact', 'retire', 'pkg@1'],
@@ -486,7 +496,7 @@ test('the history names actor, fields and revisions, never text, and survives a 
 test('a flag that takes a value declares whether it names items by number, and anything not plain needs --if-node', () => {
   // A new flag has to be put into one of these two groups here as well, on purpose.
   const numbered = ['check', 'evidence', 'met', 'part', 'uncheck', 'unmet'];
-  const plain = ['expect', 'goal', 'producer', 'requires', 'text', 'accept', 'accept-history', 'actor', 'alias-map', 'as', 'base', 'blocked', 'branch', 'depends', 'digest', 'dir', 'discard', 'free', 'from', 'group', 'held', 'holder', 'if-graph', 'if-node', 'if-revision', 'issue', 'kind', 'made-at', 'made-from', 'max-seconds', 'name',
+  const plain = ['forest', 'running', 'to', 'tree', 'keep', 'max', 'pairs', 'expect', 'goal', 'producer', 'requires', 'text', 'accept', 'accept-history', 'actor', 'alias-map', 'as', 'base', 'blocked', 'branch', 'depends', 'digest', 'dir', 'discard', 'free', 'from', 'group', 'held', 'holder', 'if-graph', 'if-node', 'if-revision', 'issue', 'kind', 'made-at', 'made-from', 'max-seconds', 'name',
     'node', 'note', 'notes', 'out', 'part-title', 'path', 'plan', 'pr', 'prs', 'reason', 'repo', 'requested', 'revert-cleared', 'since', 'size', 'source-ref', 'status', 'take', 'title', 'title-covered', 'token', 'worktree'].filter((f) => f !== 'blocked');
   assert.deepEqual(Object.keys(VALUE_FLAGS).sort(), [...numbered, ...plain].sort());
   for (const [flag, kind] of Object.entries(VALUE_FLAGS)) assert.equal(kind, numbered.includes(flag) ? 'number' : 'plain', flag);

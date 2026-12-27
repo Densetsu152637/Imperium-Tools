@@ -9,6 +9,8 @@ import { err, ok, usageErr } from './result.mjs';
 export const TABLE = Object.freeze({
   show: 'any', status: 'any', list: 'any', ready: 'any', revision: 'any', oversplit: 'any', check: 'any', render: 'any', view: 'any', history: 'any', 'migrate --dry-run': 'any',
   sync: 'any', 'gate show': 'any', 'group show': 'any', 'artifact list': 'any', 'repo show': 'any', 'external list': 'any', 'external link': 'any', 'external refresh': 'any', repair: 'any', 'claim list': 'any', 'live list': 'any',
+  'forest show': 'any', 'forest list': 'any', 'forest off': 'any', 'forest group': 'any',
+  ...Object.fromEntries(['add', 'set', 'pin', 'unpin', 'rm', 'move', 'join', 'split', 'promote', 'group --apply'].map((a) => [`forest ${a}`, 'root'])),
   update: 'claim', 'claim renew': 'claim', 'claim end': 'claim', 'claim release': 'claim',
   init: 'root', migrate: 'root', add: 'root', set: 'root', 'replace-check': 'root', dep: 'root', merge: 'root', split: 'root', 'move-to-issue': 'root', complete: 'root', accept: 'root', 'import-md': 'root',
   'gate add': 'root', 'gate open': 'root', 'gate close': 'root', 'gate set': 'root', 'group set': 'root', 'artifact register': 'root', 'artifact retire': 'root', 'repo alias': 'root', 'repo rm': 'root', 'external add': 'root', 'external remove': 'root',
@@ -17,13 +19,14 @@ export const TABLE = Object.freeze({
   'live adopt': 'root', 'live register-primary': 'root', publish: 'root', 'history --verify': 'root',
 });
 /** Commands with a second word, and flags that select a different right. */
-const WITH_ACTION = ['gate', 'group', 'artifact', 'repo', 'external', 'claim', 'live'];
-const RIGHT_FLAGS = { migrate: ['dry-run'], sync: ['apply', 'accept-history'], repair: ['keep-current'], history: ['verify'] };
+const WITH_ACTION = ['forest', 'gate', 'group', 'artifact', 'repo', 'external', 'claim', 'live'];
+const RIGHT_FLAGS = { migrate: ['dry-run'], sync: ['apply', 'accept-history'], repair: ['keep-current'], history: ['verify'], forest: ['apply'] };
 
 /** { name, who }: the row of the table for a command line. `who` is undefined when there is none. */
 export function rightOf(cmd, action, flags) {
   const flag = RIGHT_FLAGS[cmd]?.find((f) => flags[f]);
-  const name = flag ? `${cmd} --${flag}` : WITH_ACTION.includes(cmd) ? `${cmd} ${action ?? ''}`.trim() : cmd;
+  const words = WITH_ACTION.includes(cmd) ? `${cmd} ${action ?? ''}`.trim() : cmd;
+  const name = flag ? `${cmd === 'forest' ? words : cmd} --${flag}` : WITH_ACTION.includes(cmd) ? `${cmd} ${action ?? ''}`.trim() : cmd;
   return { name, who: Object.hasOwn(TABLE, name) ? TABLE[name] : undefined };
 }
 
@@ -37,6 +40,11 @@ export const notAllowed = (message, data = {}) => ({ ...err(message), exit: RIGH
 export function readRole(cmd, values = []) {
   if (cmd === 'merge') {
     const at = values.length > 1 ? values.lastIndexOf('root') : -1;
+    return ok({ isRoot: at >= 0, as: values.filter((_, i) => i !== at) });
+  }
+  if (cmd === 'forest') {
+    // `forest split` has a flag of this name for its new forest.
+    const at = values.lastIndexOf('root');
     return ok({ isRoot: at >= 0, as: values.filter((_, i) => i !== at) });
   }
   if (values.some((v) => v !== 'root')) return usageErr(`${cmd} has no such flag`);

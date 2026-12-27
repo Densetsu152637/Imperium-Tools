@@ -2,10 +2,14 @@
 import { err, idCompare, ok } from './result.mjs';
 
 export const REQUIREMENTS_SCHEMA_VERSION = 2;
+/** The schema of a plan with forests. plan.forestBase keeps the schema it had before. */
+export const FOREST_SCHEMA_VERSION = 3;
+export const baseSchema = (plan) => (plan?.schema === FOREST_SCHEMA_VERSION ? plan.forestBase : plan?.schema);
+export const requirementsOn = (plan) => baseSchema(plan) === REQUIREMENTS_SCHEMA_VERSION;
 
 /** Require a deliberate migration before writing fields older tools cannot schedule. */
 export function needsRequirementsSchema(plan) {
-  return plan.schema === REQUIREMENTS_SCHEMA_VERSION ? ok(null) : err('acceptance requirements need schema 2; run migrate --dry-run, then migrate');
+  return requirementsOn(plan) ? ok(null) : err('acceptance requirements need schema 2; run migrate --dry-run, then migrate');
 }
 
 /** Parse an exact artifact name and version, without interpreting the version as a range. */
