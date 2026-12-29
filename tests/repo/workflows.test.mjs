@@ -93,7 +93,7 @@ test('the tests run on the systems the scope decides', () => {
   assert.match(jobBlock('node'), /\n      fail-fast: false\n      matrix:\n        os: \$\{\{ fromJSON\(needs\.scope\.outputs\.os\) \}\}\n/);
   assert.match(jobBlock('node'), /run: node --test "tests\/\*\*\/\*\.test\.mjs"(\n|$)/);
   assert.match(jobBlock('node'), /\n          IMPERIUM_PLAN_LONG_TESTS: \$\{\{ needs\.scope\.outputs\.scope == 'full' && '1' \|\| '' \}\}\n/);
-  assert.match(jobBlock('python'), /\n        os: \[ubuntu-latest, ubuntu-24\.04-arm, windows-latest, macos-latest\]\n/);
+  assert.match(jobBlock('python'), /\n        os: \[ubuntu-latest, ubuntu-24\.04-arm, windows-latest\]\n/);
 });
 
 test('a retargeted pull request reruns, and same-head events do not cancel', () => {

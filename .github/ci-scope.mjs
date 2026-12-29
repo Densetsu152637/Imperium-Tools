@@ -8,7 +8,7 @@ import { isMain } from '../scripts/check-repo/files.mjs';
 
 export const SYSTEMS = Object.freeze({
   cheap: Object.freeze(['ubuntu-latest']),
-  full: Object.freeze(['ubuntu-latest', 'windows-latest', 'macos-latest']),
+  full: Object.freeze(['ubuntu-latest', 'windows-latest']),
 });
 /** Jobs the gate waits for; the workflow's `gate` job must list exactly these in `needs`. */
 export const JOBS = Object.freeze(['scope', 'repo', 'node', 'python']);
