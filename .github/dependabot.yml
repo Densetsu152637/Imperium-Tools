@@ -1,0 +1,26 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    target-branch: main
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["actions/*"]
+      # The workflow tests allow only one reviewed setup-uv commit.
+      setup-uv:
+        patterns: ["astral-sh/setup-uv"]
+
+  - package-ecosystem: uv
+    directory: "/plugins/imperium-cas/tools/cas"
+    target-branch: main
+    schedule:
+      interval: weekly
+    groups:
+      # The runtime tests require exact versions of these packages.
+      cas-runtime:
+        patterns: ["sympy", "mpmath"]
+      cas-tooling:
+        patterns: ["*"]
+        exclude-patterns: ["sympy", "mpmath"]
