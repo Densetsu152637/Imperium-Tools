@@ -11,8 +11,8 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
-    "hypothesis==6.170.17",
-    "ruff==0.17.6",
+    "hypothesis==6.179.0",
+    "ruff==0.17.8",
     "jsonschema==4.26.0",
 ]
 
