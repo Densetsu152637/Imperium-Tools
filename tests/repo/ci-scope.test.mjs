@@ -30,7 +30,7 @@ test('only a pull request into release/** is cheap', () => {
   ];
   for (const input of full) assert.equal(decideScope(input), 'full', JSON.stringify(input));
   assert.deepEqual(SYSTEMS.cheap, ['ubuntu-latest']);
-  assert.deepEqual(SYSTEMS.full, ['ubuntu-latest', 'windows-latest', 'macos-latest']);
+  assert.deepEqual(SYSTEMS.full, ['ubuntu-latest', 'windows-latest']);
 });
 
 // The gate takes no scope: the same rule holds in both lanes.

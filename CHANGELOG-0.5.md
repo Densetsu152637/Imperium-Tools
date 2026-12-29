@@ -1,5 +1,9 @@
 # Changelog 0.5
 
+### Unreleased
+
+- CI pauses macOS testing until the owner explicitly resumes it. Ubuntu and Windows tests continue.
+
 ### 0.5.1
 
 What is new for you:

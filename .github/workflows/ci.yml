@@ -88,11 +88,11 @@ jobs:
           IMPERIUM_REQUIRE_AST_GREP: '1'
         run: node --test "tests/**/*.test.mjs"
   python:
-    # The CAS tests. Limits and confinement differ by system, so every run takes all four.
+    # Run CAS on both Ubuntu architectures and Windows. The owner has paused macOS tests.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
     runs-on: ${{ matrix.os }}
     # In issue #51, Windows spent 25m30s in pytest and 6m24s in removal tests. Its 35-minute cap
     # cancelled the real-call check, so allow 60 minutes for that check and runner variability.
