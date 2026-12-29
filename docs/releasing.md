@@ -21,3 +21,12 @@ The maintainer then does these by hand:
 7. Update the pinned copies in the projects that carry them.
 
 A published tag is never moved or deleted. A fault gets a new version.
+
+## Dependency updates
+
+After `.github/dependabot.yml` lands on the default branch, check the Dependabot update logs for both weekly scans. Version proposals target `main` and require review and the hosted gate. This configuration does not merge them.
+
+- Review GitHub Actions changes for full commit pins. Review `astral-sh/setup-uv` separately because `tests/repo/workflows.test.mjs` accepts only the approved commit.
+- Review the CAS project and its `uv.lock` together. Keep SymPy and mpmath separate from tooling updates. Check the runtime closure and hashes before approving a version change in `tests/cas/lock.test.mjs`. A proposal changing a protected pin will fail CI until the corresponding test is updated after review.
+
+The Node tools have no npm manifest. The Go and Rust manifests are search fixtures. Maintain the ast-grep version and asset hashes in `.github/fetch-ast-grep.mjs` manually. The plan tool names other Imperium repositories as roadmap references. Neither scan updates those references or coordinates releases across repositories.

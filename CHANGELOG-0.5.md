@@ -2,6 +2,7 @@
 
 ### Unreleased
 
+- Dependabot proposes weekly GitHub Actions and CAS dependency updates for review.
 - CI pauses macOS testing until the owner explicitly resumes it. Ubuntu and Windows tests continue.
 
 ### 0.5.1
